@@ -32,6 +32,7 @@ namespace Replay
 
 structure Context where
   newConstants : Std.HashMap Name ConstantInfo
+  collectRejections : Bool := false
 
 structure State where
   env : Kernel.Environment
@@ -39,6 +40,7 @@ structure State where
   pending : NameSet := {}
   postponedConstructors : NameSet := {}
   postponedRecursors : NameSet := {}
+  rejected : NameSet := {}
 
 abbrev M := ReaderT Context <| StateRefT State IO
 
@@ -55,11 +57,29 @@ def isTodo (name : Name) : M Bool := do
 def throwKernelException (ex : Kernel.Exception) : M Unit := do
   throw <| .userError <| (← ex.toMessageData {} |>.toString)
 
+def reject (names : List Name) (message : IO.Error) : M Unit := do
+  if (← read).collectRejections then
+    modify fun s => { s with rejected := names.foldl (fun acc n => acc.insert n) s.rejected }
+  else
+    throw message
+
+def isDeclarationRejection : Kernel.Exception → M Bool
+  | .deterministicTimeout | .excessiveMemory | .deepRecursion | .interrupted => pure false
+  | .unknownConstant _ n => do
+    -- Missing references in the export are not type errors. A refused dependency, however, was
+    -- deliberately not installed in the environment.
+    return (← read).newConstants.contains n || (← get).rejected.contains n
+  | _ => pure true
+
 /-- Add a declaration, possibly throwing a `Kernel.Exception`. -/
 def addDecl (d : Declaration) : M Unit := do
   match (← get).env.addDeclCore 0 0 d (cancelTk? := none) with
   | .ok env => modify fun s => { s with env := env }
-  | .error ex => throwKernelException ex
+  | .error ex =>
+    if (← read).collectRejections && (← isDeclarationRejection ex) then
+      modify fun s => { s with rejected := d.getNames.foldl (fun acc n => acc.insert n) s.rejected }
+    else
+      throwKernelException ex
 
 mutual
 /--
@@ -149,8 +169,8 @@ def checkPostponedConstructors : M Unit := do
   for ctor in (← get).postponedConstructors do
     match (← get).env.find? ctor, (← read).newConstants[ctor]? with
     | some (.ctorInfo info), some (.ctorInfo info') =>
-      if ! (info == info') then throw <| IO.userError s!"Invalid constructor {ctor}"
-    | _, _ => throw <| IO.userError s!"No such constructor {ctor}"
+      if info != info' then reject [ctor] <| .userError s!"Invalid constructor {ctor}"
+    | _, _ => reject [ctor] <| .userError s!"No such constructor {ctor}"
 
 /--
 Check that all postponed recursors are identical to those generated
@@ -160,12 +180,28 @@ def checkPostponedRecursors : M Unit := do
   for ctor in (← get).postponedRecursors do
     match (← get).env.find? ctor, (← read).newConstants[ctor]? with
     | some (.recInfo info), some (.recInfo info') =>
-      if ! (info == info') then throw <| IO.userError s!"Invalid recursor {ctor}"
-    | _, _ => throw <| IO.userError s!"No such recursor {ctor}"
+      if info != info' then reject [ctor] <| .userError s!"Invalid recursor {ctor}"
+    | _, _ => reject [ctor] <| .userError s!"No such recursor {ctor}"
 
 end Replay
 
 open Replay
+
+private def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
+    (collectRejections : Bool) : IO (Kernel.Environment × NameSet) := do
+  let mut remaining : NameSet := ∅
+  for (n, ci) in newConstants.toList do
+    -- We skip unsafe constants, and also partial constants.
+    -- Later we may want to handle partial constants.
+    if !ci.isUnsafe && !ci.isPartial then
+      remaining := remaining.insert n
+  let (_, s) ← StateRefT'.run (s := { env, remaining }) do
+    ReaderT.run (r := { newConstants, collectRejections }) do
+      for n in remaining do
+        replayConstant n
+      checkPostponedConstructors
+      checkPostponedRecursors
+  return (s.env, s.rejected)
 
 /--
 "Replay" some constants into a `Kernel.Environment`, sending them to the kernel for checking.
@@ -174,20 +210,14 @@ Throws a `IO.userError` if the kernel rejects a constant,
 or if there are malformed recursors or constructors for inductive types.
 -/
 public def replay (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment) :
-    IO Kernel.Environment := do
-  let mut remaining : NameSet := ∅
-  for (n, ci) in newConstants.toList do
-    -- We skip unsafe constants, and also partial constants.
-    -- Later we may want to handle partial constants.
-    if !ci.isUnsafe && !ci.isPartial then
-      remaining := remaining.insert n
-  let (_, s) ← StateRefT'.run (s := { env, remaining }) do
-    ReaderT.run (r := { newConstants }) do
-      for n in remaining do
-        replayConstant n
-      checkPostponedConstructors
-      checkPostponedRecursors
-  return s.env
+    IO Kernel.Environment :=
+  Prod.fst <$> replayCore newConstants env false
+
+/-- Like `replay`, but accumulates rejected declarations without adding them to the environment.
+    Errors that prevent replay from completing still throw. -/
+public def replayWithRejections (newConstants : Std.HashMap Name ConstantInfo)
+    (env : Kernel.Environment) : IO (Kernel.Environment × NameSet) :=
+  replayCore newConstants env true
 
 end Kernel.Environment
 

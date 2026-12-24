@@ -40,3 +40,24 @@ for f in LeanCheckerTests/*.lean; do
         fi
     fi
 done
+
+export_file="$TMP_DIR/report-rejections.jsonl"
+report="$TMP_DIR/rejection-report.json"
+cp report-rejections.ndjson "$export_file"
+if leanchecker --from-export --report-rejections "$export_file" > "$report"; then
+    fail "leanchecker accepted the planted invalid proofs"
+else
+    [[ $? == 1 ]] || fail "leanchecker did not report a declaration rejection"
+fi
+[[ $(cat "$report") == '{"failed":["first","second"]}' ]] || fail "incorrect report: $(cat "$report")"
+
+grep -v '"value":1' report-rejections.ndjson > "$export_file"
+leanchecker --from-export --report-rejections "$export_file" > "$report" ||
+    fail "leanchecker rejected the clean control"
+[[ $(cat "$report") == '{"failed":[]}' ]] || fail "incorrect report: $(cat "$report")"
+
+printf 'not an export\n' > "$export_file"
+if leanchecker --from-export --report-rejections "$export_file" > "$report"; then
+    fail "leanchecker accepted a malformed export"
+fi
+[[ ! -s "$report" ]] || fail "leanchecker reported a declaration for a malformed export"

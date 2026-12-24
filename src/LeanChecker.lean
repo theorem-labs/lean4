@@ -7,6 +7,7 @@ import Lean.CoreM
 import Lean.Replay
 import Lake.Load.Manifest
 import LeanExport.Parse
+import Lean.Data.Json
 
 open Lean
 
@@ -57,10 +58,19 @@ def getCurrentModule : IO Name := do
     -- `← getRootPackage` from `Lake`, but I can't make that work with the monads involved.
     return manifest.name.capitalize
 
-def checkExport (args : List String) (silent : Bool) : IO UInt32 := do
+def checkExport (args : List String) (silent : Bool) (reportRejections := false) : IO UInt32 := do
   let [exportFile] := args |
     throw <| IO.userError s!"Exactly one export file expected but got: {args}"
   IO.FS.withFile exportFile .read fun handle => do
+    if reportRejections then
+      -- parseStream consumes but does not validate the header.
+      let line ← handle.getLine
+      IO.ofExcept do
+        let header ← (← Json.parse line).getObjVal? "meta"
+        let version ← (← header.getObjVal? "format").getObjValAs? String "version"
+        unless version.startsWith "3.1." do
+          throw s!"Unsupported export format: {version}"
+      handle.rewind
     let exportEnv ← LeanExport.parseStream (.ofHandle handle)
     let env ← Lean.mkEmptyEnvironment
     let mut kernelEnv := env.toKernelEnv
@@ -69,6 +79,15 @@ def checkExport (args : List String) (silent : Bool) : IO UInt32 := do
     -- multiple times leads to errors.
     let quotTargets := [`Quot.mk, `Quot.lift, `Quot.ind]
     let kernelConstMap := quotTargets.foldl (init := origConstMap) (·.erase ·)
+    if reportRejections then
+      let (checked, rejected) ← kernelEnv.replayWithRejections kernelConstMap
+      let rejected := (`Quot :: quotTargets).foldl (init := rejected) fun bad name =>
+        match origConstMap[name]? with
+        | some info => if checked.find? name != some info then bad.insert name else bad
+        | none => bad
+      let failed := (rejected.toArray.filter origConstMap.contains).map (·.toString (escape := false))
+      IO.println (Json.mkObj [("failed", toJson (failed.qsort (· < ·)))]).compress
+      return if failed.isEmpty then 0 else 1
     try
       kernelEnv ← kernelEnv.replay kernelConstMap
       println "Lean default kernel accepts the solution" silent
@@ -141,6 +160,10 @@ You can also use `leanchecker --fresh Mathlib.Data.Nat.Prime.Basic`
 to replay all the constants (both imported and defined in that file) into a fresh environment.
 This can only be used on a single file.
 
+With `--from-export --report-rejections FILE`, stdout is one JSON object with a `failed` array
+of declaration names. Exit status is 0 if the array is empty, 1 for a nonempty array, and 2
+for an error that prevents checking the export (with no report).
+
 This is not an external verifier, simply a tool to detect "environment hacking".
 -/
 unsafe def main (args : List String) : IO UInt32 := do
@@ -150,6 +173,14 @@ unsafe def main (args : List String) : IO UInt32 := do
   let (flags, args) := args.partition fun s => s.startsWith "-"
   let loadExport := "--from-export" ∈ flags
   let silent := "--silent" ∈ flags
+  if "--report-rejections" ∈ flags then
+    try
+      unless loadExport do
+        throw <| IO.userError "--report-rejections requires --from-export"
+      return ← checkExport args silent true
+    catch e =>
+      IO.eprintln e
+      return 2
   if loadExport then
     checkExport args silent
   else
