@@ -63,12 +63,20 @@ def checkExport (args : List String) (silent : Bool) (reportRejections := false)
     throw <| IO.userError s!"Exactly one export file expected but got: {args}"
   IO.FS.withFile exportFile .read fun handle => do
     if reportRejections then
-      -- parseStream consumes but does not validate the header.
       let line ← handle.getLine
       IO.ofExcept do
-        let header ← (← Json.parse line).getObjVal? "meta"
+        let json ← Json.parse line
+        let .obj fields := json | throw "Expected an export metadata record"
+        let [("meta", header)] := fields.toList | throw "Expected exactly one export metadata record"
         let version ← (← header.getObjVal? "format").getObjValAs? String "version"
-        unless version.startsWith "3.1." do
+        let lean ← header.getObjVal? "lean"
+        let _ : String ← lean.getObjValAs? String "githash"
+        let _ : String ← lean.getObjValAs? String "version"
+        let exporter ← header.getObjVal? "exporter"
+        let _ : String ← exporter.getObjValAs? String "name"
+        let _ : String ← exporter.getObjValAs? String "version"
+        let ["3", "1", patch] := version.splitOn "." | throw s!"Unsupported export format: {version}"
+        unless patch.toNat?.any (fun n => toString n == patch) do
           throw s!"Unsupported export format: {version}"
       handle.rewind
     let exportEnv ← LeanExport.parseStream (.ofHandle handle)
@@ -163,6 +171,7 @@ This can only be used on a single file.
 With `--from-export --report-rejections FILE`, stdout is one JSON object with a `failed` array
 of declaration names. Exit status is 0 if the array is empty, 1 for a nonempty array, and 2
 for an error that prevents checking the export (with no report).
+`leanchecker --from-export --report-rejections-version` prints the protocol version.
 
 This is not an external verifier, simply a tool to detect "environment hacking".
 -/
@@ -173,6 +182,9 @@ unsafe def main (args : List String) : IO UInt32 := do
   let (flags, args) := args.partition fun s => s.startsWith "-"
   let loadExport := "--from-export" ∈ flags
   let silent := "--silent" ∈ flags
+  if loadExport && "--report-rejections-version" ∈ flags && args.isEmpty then
+    IO.println "1"
+    return 0
   if "--report-rejections" ∈ flags then
     try
       unless loadExport do

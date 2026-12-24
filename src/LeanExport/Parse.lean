@@ -27,6 +27,8 @@ namespace LeanExport
 public structure ExportedEnv where
   constMap : Std.HashMap Lean.Name Lean.ConstantInfo
   constOrder : Array Lean.Name
+  /-- Each inductive type, constructor and recursor maps to the first type in its export record. -/
+  inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
   deriving Inhabited
 
 namespace Parse
@@ -42,11 +44,10 @@ structure State where
   recursorRuleMap : Std.HashMap Nat Lean.RecursorRule := {}
   constMap : Std.HashMap Lean.Name Lean.ConstantInfo := {}
   constOrder : Array Lean.Name := #[]
+  trackInductiveBlocks : Bool := false
+  inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
 
 abbrev M := StateT State <| IO
-
-def M.run (x : M α) (stream : IO.FS.Stream) : IO (α × State) := do
-  StateT.run x { stream := stream }
 
 @[inline]
 def fail (msg : String) : M α :=
@@ -459,9 +460,15 @@ def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   let some (.arr types) := data["types"]? | fail s!"Inductive invalid, no `types`"
   let some (.arr ctors) := data["ctors"]? | fail s!"Inductive invalid, no `ctors`"
   let some (.arr recs) := data["recs"]? | fail s!"Inductive invalid, no `recs`"
+  let start := (← get).constOrder.size
   types.forM parseInductInfo
   ctors.forM parseCtorInfo
   recs.forM parseRecInfo
+  if (← get).trackInductiveBlocks then
+    let order := (← get).constOrder
+    let some root := order[start]? | fail "Empty inductive block"
+    for i in [start:order.size] do
+      modify fun s => {s with inductiveBlocks := s.inductiveBlocks.insert order[i]! root}
 
 def parseItem (line : String) : M Unit := do
   let obj ← parseJsonObj line
@@ -517,12 +524,13 @@ def parseFile : M Unit := do
 
 end Parse
 
-public def parseStream (stream : IO.FS.Stream) : IO ExportedEnv := do
-  let (_, state) ← Parse.M.run Parse.parseFile stream
-  let { constMap, constOrder, .. } := state
+public def parseStream (stream : IO.FS.Stream) (trackInductiveBlocks := false) : IO ExportedEnv := do
+  let (_, state) ← StateT.run Parse.parseFile { stream, trackInductiveBlocks }
+  let { constMap, constOrder, inductiveBlocks, .. } := state
   return {
     constMap,
     constOrder,
+    inductiveBlocks,
   }
 
 -- We cannot turn pure Strings into Streams?

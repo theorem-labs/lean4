@@ -61,3 +61,24 @@ if leanchecker --from-export --report-rejections "$export_file" > "$report"; the
     fail "leanchecker accepted a malformed export"
 fi
 [[ ! -s "$report" ]] || fail "leanchecker reported a declaration for a malformed export"
+
+refuse_export() {
+    local code=0
+    leanchecker --from-export --report-rejections "$1" > "$report" || code=$?
+    [[ $code == 2 && ! -s "$report" ]] || fail "expected no report for $1 (exit $code): $(cat "$report")"
+}
+refuse_export report-fixtures/bad-version.ndjson
+refuse_export report-fixtures/format-only.ndjson
+tail -n +2 report-rejections.ndjson > "$export_file"
+refuse_export "$export_file"
+head -n 1 report-rejections.ndjson >> "$export_file"
+refuse_export "$export_file"
+: > "$export_file"
+refuse_export "$export_file"
+{ cat report-rejections.ndjson; head -n 1 report-rejections.ndjson; } > "$export_file"
+refuse_export "$export_file"
+
+leanchecker --from-export --report-rejections report-fixtures/numeral.ndjson > "$report" ||
+    fail "the stock numeral limit rejected the numeral fixture"
+[[ $(cat "$report") == '{"failed":[]}' ]] || fail "incorrect numeral control: $(cat "$report")"
+LEAN_NAT_MAX_SIZE=16 refuse_export report-fixtures/numeral.ndjson

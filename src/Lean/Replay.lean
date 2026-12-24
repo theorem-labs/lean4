@@ -64,7 +64,7 @@ def reject (names : List Name) (message : IO.Error) : M Unit := do
     throw message
 
 def isDeclarationRejection : Kernel.Exception → M Bool
-  | .deterministicTimeout | .excessiveMemory | .deepRecursion | .interrupted => pure false
+  | .deterministicTimeout | .excessiveMemory | .deepRecursion | .interrupted | .resourceLimit _ => pure false
   | .unknownConstant _ n => do
     -- Missing references in the export are not type errors. A refused dependency, however, was
     -- deliberately not installed in the environment.
@@ -187,7 +187,7 @@ end Replay
 
 open Replay
 
-private def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
+def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
     (collectRejections : Bool) : IO (Kernel.Environment × NameSet) := do
   let mut remaining : NameSet := ∅
   for (n, ci) in newConstants.toList do
