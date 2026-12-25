@@ -387,10 +387,13 @@ def resolve(cfg: Config, ws: str, env: dict) -> None:
 
 
 def module_paths(ws: str, mod: str) -> list[str]:
+    """The build files Lake wrote for `mod`. Every file is in scope, unknown suffixes included,
+    except `<mod>.trace.lock`: the per-module lock is synchronization state, not an output."""
     out = []
     for sub in ("lib/lean", "ir"):
         d = os.path.join(ws, ".lake", "build", sub, LIB)
-        out += glob.glob(os.path.join(glob.escape(d), glob.escape(mod) + ".*"))
+        out += [p for p in glob.glob(os.path.join(glob.escape(d), glob.escape(mod) + ".*"))
+                if not p.endswith(".trace.lock")]
     return sorted(out)
 
 
@@ -1132,8 +1135,8 @@ def snapshot_first_cohort(ctx: RunContext) -> dict:
     os.makedirs(cache2)
     build = os.path.join(ctx.ws, ".lake", "build")
     if os.path.isdir(build):
-        shutil.copytree(build, os.path.join(ws2, ".lake", "build"), symlinks=True,
-                        ignore=shutil.ignore_patterns("*.lock"))
+        # An exact copy: module_paths applies the same rules to the copy and to the live checkout.
+        shutil.copytree(build, os.path.join(ws2, ".lake", "build"), symlinks=True)
     for sub in ("outputs", "artifacts"):
         p = os.path.join(ctx.cache_dir, sub)
         if os.path.isdir(p):
