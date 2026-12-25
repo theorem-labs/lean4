@@ -419,7 +419,16 @@ class Checkout:
 
     def norm_sha256(self, path: str) -> str:
         with open(path, "rb") as f:
-            return sha256_bytes(normalize(f.read(), self.roots))
+            data = normalize(f.read(), self.roots)
+        if path.endswith(".trace"):
+            # Lake's compile log includes the private staging directory used for the outputs.
+            data = re.sub(
+                rb"(@WS@/\.lake/build/(?:lib/lean|ir)/[^ \t\r\n\"\\]*?)"
+                rb"\.lake-output\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp/",
+                rb"\1.lake-output.@TMP@/",
+                data,
+            )
+        return sha256_bytes(data)
 
     def files(self, mod: str) -> dict[str, str]:
         return {suffix_of(self.ws, p): self.norm_sha256(p) for p in module_paths(self.ws, mod)}
