@@ -163,6 +163,22 @@ def Package.getReleaseUrl (self : Package) : JobM String := do
       error s!"no release tag found for revision{rev}"
   return s!"{repoUrl}/releases/download/{tag}/{self.buildArchive}"
 
+/--
+Unpacks the build archive `file` of the package into its build directory, and removes the shared-cache mark from each
+trace there (`removeRemoteCacheMarksUnder`): `lake pack` keeps each trace as it is. The walk runs also when the unpack
+fails, which can leave the members tar extracted before it stopped. The unpack fails when the walk throws or returns
+`false`, and otherwise with the untar's error, if any. An optional fetch of a release archive
+(`mkOptBuildArchiveFacetConfig`) goes on after that failure, so a marked trace that the walk could neither replace nor
+remove keeps its mark.
+-/
+public def Package.unpackBuildArchive (self : Package) (file : FilePath) : LogIO PUnit := do
+  try
+    untar file self.buildDir
+  finally
+    if (← self.buildDir.pathExists) then
+      unless (← removeRemoteCacheMarksUnder self.buildDir) do
+        error s!"{file}: the shared-cache mark could not be removed from every unpacked trace"
+
 /-- Tries to download and unpack a build archive for the package from a URL. -/
 def Package.fetchBuildArchive
   (self : Package) (url : String) (archiveFile : FilePath)
@@ -174,7 +190,7 @@ def Package.fetchBuildArchive
     download url archiveFile headers
   unless upToDate && (← self.buildDir.pathExists) do
     updateAction .unpack
-    untar archiveFile self.buildDir
+    self.unpackBuildArchive archiveFile
 
 @[inline]
 def Package.mkOptBuildArchiveFacetConfig

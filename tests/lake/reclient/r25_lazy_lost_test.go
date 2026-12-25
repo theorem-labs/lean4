@@ -1,0 +1,872 @@
+package fixtureloopback
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/bazelbuild/remote-apis-sdks/go/pkg/digest"
+	repb "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+func r25LostStats(t *testing.T, out string, executed int) {
+	t.Helper()
+	want := fmt.Sprintf("0 cached (0 from manifest), %d executed, 0 local;", executed)
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing accounting %q:\n%s", want, out)
+	}
+}
+
+func r25LostRowAction(t *testing.T, row nativeRouteRow, action string) {
+	t.Helper()
+	if row.Action == nil || *row.Action != action {
+		t.Fatalf("%s row = %+v, want action %s", row.Target, row, action)
+	}
+}
+
+func r25LostMarkers(t *testing.T, root, module string) []string {
+	t.Helper()
+	markers, err := filepath.Glob(lostReaderFile(root, module, "trace") + ".remote-rejected-*")
+	integrityOK(t, err)
+	return markers
+}
+
+// Reproxy's Execute retrier is the SDK default, RetryTransient: retry.Attempts(6),
+// and retry.TransientOnly retries INTERNAL (remote-apis-sdks 7804cbc610af, as
+// pinned by reclient release/2026-12-21.1: go/pkg/client/client.go and
+// go/pkg/retry/retry.go). A done Operation with status INTERNAL is sent six times.
+const reproxyTransientExecuteAttempts = 6
+
+// An eager replay belongs to the producer's own job. Count a worker run,
+// including a deadline or a completed run followed by a failed download,
+// but not an INTERNAL request failure.
+func TestR25EagerLostOutputReplayAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy, result, code, diagnostic string
+		exit, executed, replays                int
+	}{
+		{name: "recovered", policy: "fail", result: "executed", executed: 1, replays: 1},
+		{name: "deadline-fail", policy: "fail", result: "timeout", diagnostic: "the build service's run of P.B failed", exit: 1, executed: 1, replays: 1},
+		{name: "deadline-wait", policy: "wait", result: "timeout", diagnostic: "the build service's run of P.B failed", exit: 1, executed: 1, replays: 1},
+		{name: "different-digest", policy: "fail", result: "executed", diagnostic: "P.B: cannot recover", exit: 1, executed: 1, replays: 1},
+		{name: "internal", policy: "fail", result: "error", code: "INTERNAL", diagnostic: "rebuilding P.B on the build service failed", exit: 1, replays: reproxyTransientExecuteAttempts},
+		{name: "outage-after-replay", policy: "fail", result: "error", code: "materialize", diagnostic: "materializing P.B from the build service failed", exit: 75, executed: 1, replays: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startLostReaderCase(t)
+			root := lostReaderTree(t, lostReaderA)
+			f.mustRun(t, root, lostReaderEnv, "build", "+P.C")
+			seed := f.requireCompiles(t, 0, "A", "B", "C")
+			b := seed[1].output(t, "olean")
+			file := lostReaderFile(root, "B", "olean")
+			trace := lostReaderFile(root, "B", "trace")
+			before := integrityRead(t, trace)
+			integrityAbsent(t, file)
+			if len(r25LostMarkers(t, root, "B")) != 0 {
+				t.Fatal("the seed already has a rejected record")
+			}
+			f.lose(b)
+
+			var replays, outageReads atomic.Int32
+			var replayAnswered atomic.Bool
+			read := f.fake.CAS.byteStreamFault
+			f.fake.CAS.byteStreamFault = func(d digest.Digest) error {
+				if tc.name == "outage-after-replay" && replayAnswered.Load() && d == b {
+					outageReads.Add(1)
+					return status.Error(codes.Unavailable, "fixture lost contact after the producer answered")
+				}
+				return read(d)
+			}
+			worker := f.fake.handler
+			f.fake.handler = func(req *repb.ExecuteRequest) (*repb.ExecuteResponse, error) {
+				if digest.NewFromProtoUnvalidated(req.GetActionDigest()).String() != seed[1].action {
+					return worker(req)
+				}
+				replays.Add(1)
+				if !req.GetSkipCacheLookup() {
+					t.Error("recovery of P.B did not bypass the action cache")
+				}
+				switch tc.name {
+				case "deadline-fail", "deadline-wait":
+					return sessionReply(codes.DeadlineExceeded, "fixture timed out replaying P.B"), nil
+				case "internal":
+					return sessionReply(codes.Internal, "fixture refused replaying P.B"), nil
+				}
+				response, err := worker(req)
+				if err != nil || response.GetStatus().GetCode() != 0 || response.GetResult().GetExitCode() != 0 {
+					return response, err
+				}
+				if tc.name == "different-digest" {
+					response = proto.CloneOf(response)
+					for _, file := range response.GetResult().GetOutputFiles() {
+						if file.GetPath() == "lib/"+lostReaderPackage+"/P/B.olean" {
+							file.Digest = f.CAS.Put([]byte("not the original B olean")).ToProto()
+						}
+					}
+				}
+				if tc.name == "outage-after-replay" {
+					f.probeUnavailable.Store(true)
+				}
+				replayAnswered.Store(true)
+				return response, nil
+			}
+
+			log := filepath.Join(t.TempDir(), "replay.jsonl")
+			workerCompiles := f.cachePolicyCase.compiles.Load()
+			out, err := runSessionBuild(t, f.cachePolicyCase, root, t.TempDir(), tc.policy,
+				[]string{"LAKE_REMOTE_EXEC_LOG=" + log}, "+P.C")
+			if tc.exit == 0 {
+				if err != nil {
+					t.Fatalf("eager recovery failed: %v\n%s", err, out)
+				}
+			} else {
+				nativeRouteExit(t, out, err, tc.exit)
+			}
+			requireSessionLaunches(t, out, "P.B", 1)
+			requireSessionLaunches(t, out, "P.A", 0)
+			requireSessionLaunches(t, out, "P.C", 0)
+			f.requireMiss(t, b)
+			if replays.Load() != int32(tc.replays) {
+				t.Fatalf("got %d Execute requests for the original P.B action, want %d\n%s", replays.Load(), tc.replays, out)
+			}
+			if n := f.cachePolicyCase.compiles.Load() - workerCompiles; tc.code == "INTERNAL" && n != 0 {
+				t.Fatalf("the refused replay ran %d worker compiles, want none\n%s", n, out)
+			}
+			if tc.diagnostic != "" && !strings.Contains(out, tc.diagnostic) {
+				t.Fatalf("missing %q:\n%s", tc.diagnostic, out)
+			}
+			r25LostStats(t, out, tc.executed)
+			rows := nativeRouteLog(t, log)
+			logOutcomeAssert(t, rows, "P.A", "local-cache", "")
+			row := logOutcomeAssert(t, rows, "P.B", tc.result, tc.code)
+			if tc.code == "INTERNAL" && len(row.Outputs) != 0 {
+				t.Fatalf("the refused replay reported outputs %v", row.Outputs)
+			}
+			if tc.result == "executed" || tc.code == "materialize" {
+				r25LostRowAction(t, row, seed[1].action)
+			}
+			if tc.exit == 0 {
+				logOutcomeAssert(t, rows, "P.C", "local-cache", "")
+				integrityEqual(t, file, f.blob(t, b))
+			} else {
+				logOutcomeAssert(t, rows, "P.C", "import-failed", "")
+				integrityAbsent(t, file)
+				integrityAbsent(t, file+".hash")
+			}
+			if tc.name == "different-digest" {
+				if !strings.Contains(out, "run `lake build P.B`") || len(r25LostMarkers(t, root, "B")) != 1 || row.Outputs["olean"] == b.String() || row.Outputs["olean"] == "" {
+					t.Fatalf("the different result did not retire B and report its returned digest: %+v\n%s", row, out)
+				}
+				integrityAbsent(t, trace)
+			} else if tc.exit != 0 {
+				integrityEqual(t, trace, before)
+			}
+			if tc.name == "outage-after-replay" && (!replayAnswered.Load() || outageReads.Load() == 0 || row.Outputs["olean"] != b.String()) {
+				t.Fatalf("the outage did not preserve the completed replay's result: reads=%d, row=%+v\n%s", outageReads.Load(), row, out)
+			}
+		})
+	}
+}
+
+func TestR25EagerLostKeptOutputReportsTheReplay(t *testing.T) {
+	f := startLostReaderCase(t)
+	root := lostReaderTree(t, lostReaderA)
+	flags := []string{"LAKE_USAGE_CUTOFF=1", "LAKE_USAGE_CUTOFF_KEEP=1", "LAKE_REMOTE_EXEC_FALLBACK=fail", "LAKE_ARTIFACT_CACHE=0", "LAKE_RESTORE_ARTIFACTS=0", "LAKE_REMOTE_EXEC_LAZY=0", "LAKE_REMOTE_EXEC_SKIP_CACHE=0"}
+	f.mustRun(t, root, flags, "build", "+P.C")
+	seed := f.requireCompiles(t, 0, "A", "B", "C")
+	il := seed[1].output(t, "ilean")
+	oldAction, oldRecord, oldInputs := lostReaderAction(t, root, "B")
+	a := filepath.Join(root, "P", "A.lean")
+	edit := strings.Replace(lostReaderA, "unused : Nat := 0", "unused : Nat := 1", 1)
+	integrityOK(t, os.WriteFile(a, []byte(edit), 0644))
+	keepLog := filepath.Join(t.TempDir(), "keep.jsonl")
+	f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+keepLog), "build", "+P.C")
+	logOutcomeAssert(t, nativeRouteLog(t, keepLog), "P.B", "kept", "")
+	_, keptRecord, keptInputs := lostReaderAction(t, root, "B")
+	if oldAction != seed[1].action || !bytes.Equal(oldRecord, keptRecord) || bytes.Equal(oldInputs, keptInputs) {
+		t.Fatal("the unused edit did not keep B's original service record under new inputs")
+	}
+
+	integrityOK(t, os.WriteFile(a, []byte(lostReaderA), 0644))
+	file := lostReaderFile(root, "B", "ilean")
+	integrityOK(t, os.Remove(file))
+	if err := os.Remove(file + ".hash"); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	f.lose(il)
+	before := len(f.compilesAfter(t, 0))
+	log := filepath.Join(t.TempDir(), "replay.jsonl")
+	out := f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+log), "build", "+P.C")
+	f.requireMiss(t, il)
+	var replays int
+	for _, call := range f.compilesAfter(t, before) {
+		if call.module == "B" {
+			replays++
+			if !call.skipCache || call.action != oldAction || call.output(t, "ilean") != il {
+				t.Fatalf("kept B did not recover its original result: %+v", call)
+			}
+		}
+	}
+	row := logOutcomeAssert(t, nativeRouteLog(t, log), "P.B", "executed", "")
+	r25LostRowAction(t, row, oldAction)
+	if replays != 1 || !strings.Contains(out, " executed, 0 local;") {
+		t.Fatalf("expected one B replay and no local compilation, got %d B runs:\n%s", replays, out)
+	}
+	integrityEqual(t, file, f.blob(t, il))
+}
+
+// A module found by stamp or at an artifact-cache path still needs a
+// registered producer when both the service blob and the local bytes go away.
+func TestR25LostInputReplaysRegisteredProducerWithoutLocalBytes(t *testing.T) {
+	const rel = "lib/" + lazyFaultPackage + "/P/A.olean"
+	for _, mode := range []string{"held", "stamp", "cache-path"} {
+		t.Run(mode, func(t *testing.T) {
+			type input struct {
+				key        digest.Digest
+				localPaths []string
+			}
+			var armed atomic.Pointer[input]
+			var dropped, replayed atomic.Bool
+			var c *cachePolicyCase
+			c = startCachePolicyCase(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+				res, err := next(ctx, req)
+				find, ok := req.(*repb.FindMissingBlobsRequest)
+				fault := armed.Load()
+				if err != nil || !ok || fault == nil {
+					return res, err
+				}
+				for _, candidate := range find.GetBlobDigests() {
+					if digest.NewFromProtoUnvalidated(candidate) != fault.key {
+						continue
+					}
+					if dropped.CompareAndSwap(false, true) {
+						for _, file := range fault.localPaths {
+							if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+								return nil, status.Errorf(codes.Internal, "remove selected local input %s: %v", file, err)
+							}
+						}
+					}
+					break
+				}
+				return res, nil
+			}))
+			root := lazyFaultTree(t, "")
+			file := lostReaderFile(root, "A", "olean")
+			flags := append(slices.Clone(lazyFaultNoCache), "LAKE_REMOTE_EXEC_LAZY=1")
+			calls := observeNativeRoute(c, nil)
+			seedRoot := root
+			seedEnv := append(slices.Clone(flags), "LAKE_REMOTE_EXEC_FALLBACK=fail")
+			switch mode {
+			case "stamp":
+				flags = append(flags, "LAKE_ARTIFACT_CACHE=1", "LAKE_RESTORE_ARTIFACTS=1")
+				seedEnv = append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LAZY=0", "LAKE_REMOTE_EXEC_FALLBACK=fail")
+			case "cache-path":
+				flags = append(flags, "LAKE_ARTIFACT_CACHE=1", "LAKE_RESTORE_ARTIFACTS=0")
+				if out, err := c.run(t, root, false, flags, "build", "+P.A"); err != nil {
+					t.Fatalf("write the ordinary artifact cache: %v\n%s", err, out)
+				}
+				if archivePromotionRecord(t, root, "A") != "" {
+					t.Fatal("the ordinary cache-path seed already had a service record")
+				}
+				seedRoot = lazyFaultTree(t, "")
+			}
+			lazyFaultBuild(t, c, seedRoot, seedEnv, "+P.A")
+			seed := nativeRouteAction(t, calls(), "src/P/A.lean")
+			key := seed.output(t, rel)
+			fault := &input{key: key}
+			if mode != "held" {
+				for _, path := range integrityFiles(t, filepath.Join(c.cache, "artifacts"), ".olean") {
+					if digest.NewFromBlob(integrityRead(t, path)) == key {
+						fault.localPaths = append(fault.localPaths, path)
+					}
+				}
+				if len(fault.localPaths) != 1 {
+					t.Fatalf("expected a single matching artifact-cache entry, got %v", fault.localPaths)
+				}
+			}
+			if mode == "stamp" {
+				if digest.NewFromBlob(integrityRead(t, file)) != key {
+					t.Fatal("the stamped output differs from the producer's result")
+				}
+				fault.localPaths = append(fault.localPaths, file)
+			} else if mode == "held" {
+				integrityAbsent(t, file)
+			} else if _, err := os.Stat(file); err == nil {
+				fault.localPaths = append(fault.localPaths, file)
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+
+			worker := c.fake.handler
+			c.fake.handler = func(req *repb.ExecuteRequest) (*repb.ExecuteResponse, error) {
+				result, err := worker(req)
+				if err != nil || result.GetStatus().GetCode() != 0 || result.GetResult().GetExitCode() != 0 {
+					return result, err
+				}
+				if mode == "cache-path" && armed.Load() == nil {
+					action, cmd := new(repb.Action), new(repb.Command)
+					if err := c.fake.object(req.GetActionDigest(), action); err != nil {
+						return nil, err
+					}
+					if err := c.fake.object(action.GetCommandDigest(), cmd); err != nil {
+						return nil, err
+					}
+					if lazyFaultHashForA(cmd) {
+						// Let promotion hash the producer before B sees the missing input.
+						c.fake.CAS.missing.Store(&fault.key)
+						armed.Store(fault)
+					}
+				}
+				if req.GetSkipCacheLookup() && digest.NewFromProtoUnvalidated(req.GetActionDigest()) == seed.id && dropped.Load() {
+					replayed.Store(true)
+					c.fake.CAS.missing.Store(nil)
+				}
+				return result, nil
+			}
+			if mode != "cache-path" {
+				c.fake.CAS.missing.Store(&fault.key)
+				armed.Store(fault)
+			} else {
+				// Force the ordinary A's promotion to reach the worker before arming
+				// the loss (an action-cache result alone does not run the hash hook).
+				flags = append(flags, "LAKE_REMOTE_EXEC_SKIP_CACHE=1")
+			}
+			before := len(calls())
+			log := filepath.Join(t.TempDir(), "replay.jsonl")
+			out, err := runSessionBuild(t, c, root, t.TempDir(), "fail", append(flags, "LAKE_REMOTE_EXEC_LOG="+log), "+P.B")
+			if err != nil || !dropped.Load() || !replayed.Load() {
+				t.Fatalf("B did not recover via A's registered producer: missing=%t replayed=%t err=%v\n%s", dropped.Load(), replayed.Load(), err, out)
+			}
+			aRuns := 1
+			if mode == "cache-path" {
+				aRuns++ // Ordinary output promotion and a recovery after the loss.
+			}
+			requireSessionLaunches(t, out, "P.A", aRuns)
+			requireSessionLaunches(t, out, "P.B", 2)
+			runs := lazyFaultModuleCalls(calls()[before:])
+			if len(runs) != aRuns+1 || runs[aRuns-1].id != seed.id || runs[aRuns-1].output(t, rel) != key {
+				t.Fatalf("expected the original producer before the only B Execute: %+v\n%s", runs, out)
+			}
+			importer := nativeRouteAction(t, runs, "src/P/B.lean")
+			nativeRouteInput(t, c, importer, rel, key)
+			rows := nativeRouteLog(t, log)
+			if mode == "stamp" {
+				r25LostRowAction(t, logOutcomeAssert(t, rows, "P.A", "stamp", ""), seed.id.String())
+			} else if mode == "held" {
+				r25LostRowAction(t, logOutcomeAssert(t, rows, "P.A", "local-cache", ""), seed.id.String())
+			}
+			logOutcomeAssert(t, rows, "P.B", "executed", "")
+			if !strings.Contains(out, " executed, 0 local;") || mode != "cache-path" && len(rows) != 2 {
+				t.Fatalf("the producer replay replaced the job's row or compiled locally: %+v\n%s", rows, out)
+			}
+			if mode != "cache-path" {
+				r25LostStats(t, out, 2)
+			}
+			integrityAbsent(t, lostReaderFile(root, "B", "olean"))
+		})
+	}
+}
+
+func TestR25LostUnpreparedReaderDoesNotRebuildEitherImport(t *testing.T) {
+	f := startLostReaderCase(t)
+	root := lostReaderTree(t, lostReaderA)
+	f.mustRun(t, root, lostReaderEnv, "build", "+P.C")
+	seed := f.requireCompiles(t, 0, "A", "B", "C")
+	a, b := seed[0].output(t, "olean"), seed[1].output(t, "olean")
+	f.mustRun(t, root, lostReaderEnv, "build", "+P.A:olean")
+	aFile, bFile := lostReaderFile(root, "A", "olean"), lostReaderFile(root, "B", "olean")
+	aBytes := f.blob(t, a)
+	integrityEqual(t, aFile, aBytes)
+	integrityAbsent(t, bFile)
+	f.lose(a, b)
+	state := lostReaderTraceState(t, root)
+	executes, readsA := f.buildExecutes(), f.BlobReads(a)
+	out, err := f.run(t, root, true, lostReaderEnv, "env", f.lean, "P/C.lean")
+	requireLostReaderDiagnostic(t, out, err, root, "B", "olean")
+	f.requireMiss(t, b)
+	if f.buildExecutes() != executes || f.BlobReads(a) != readsA ||
+		!maps.Equal(lostReaderTraceState(t, root), state) {
+		t.Fatalf("reader compiled, downloaded the present A, or changed the trace state:\n%s", out)
+	}
+	integrityEqual(t, aFile, aBytes)
+	integrityAbsent(t, bFile)
+	log := filepath.Join(t.TempDir(), "replay.jsonl")
+	out = f.mustRun(t, root, append(slices.Clone(lostReaderEnv), "LAKE_REMOTE_EXEC_LOG="+log), "build", "+P.C")
+	if f.buildExecutes() != executes {
+		t.Fatalf("a lazy build of the original target unexpectedly sent an action:\n%s", out)
+	}
+	r25LostRowAction(t, logOutcomeAssert(t, nativeRouteLog(t, log), "P.B", "local-cache", ""), seed[1].action)
+	integrityAbsent(t, bFile)
+}
+
+func TestR25LostKeptSetupFileUsesOnlyVerifiedEnabledCache(t *testing.T) {
+	for _, tc := range []struct {
+		name, cache, restore, packageCache string
+		remove, corrupt, reuse             bool
+	}{
+		{name: "deleted-entry", cache: "1", restore: "1", remove: true},
+		{name: "cache-path", cache: "1", restore: "0", reuse: true},
+		{name: "restore", cache: "1", restore: "1", reuse: true},
+		{name: "corrupt-entry", cache: "1", restore: "1", corrupt: true},
+		{name: "package-enables", cache: "0", restore: "0", packageCache: "true", reuse: true},
+		{name: "package-disables", cache: "1", restore: "1", packageCache: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startLostReaderCase(t)
+			root := lostReaderTree(t, lostReaderA)
+			base := append(slices.Clone(lostReaderEnv), "LAKE_USAGE_CUTOFF=1", "LAKE_USAGE_CUTOFF_KEEP=1")
+			seedEnv := append(slices.Clone(base), "LAKE_ARTIFACT_CACHE=1", "LAKE_RESTORE_ARTIFACTS=1")
+			f.mustRun(t, root, seedEnv, "build", "+P.B")
+			seed := f.requireCompiles(t, 0, "A", "B")
+			b := seed[1].output(t, "olean")
+			oldAction, oldRecord, oldInputs := lostReaderAction(t, root, "B")
+			newA := strings.Replace(lostReaderA, "unused : Nat := 0", "unused : Nat := 1", 1)
+			integrityOK(t, os.WriteFile(filepath.Join(root, "P", "A.lean"), []byte(newA), 0644))
+			keepLog := filepath.Join(t.TempDir(), "keep.jsonl")
+			f.mustRun(t, root, append(slices.Clone(seedEnv), "LAKE_REMOTE_EXEC_LOG="+keepLog), "build", "+P.B")
+			f.requireCompiles(t, 2, "A")
+			r25LostRowAction(t, logOutcomeAssert(t, nativeRouteLog(t, keepLog), "P.B", "kept", ""), oldAction)
+			_, keptRecord, keptInputs := lostReaderAction(t, root, "B")
+			if oldAction != seed[1].action || !bytes.Equal(oldRecord, keptRecord) || bytes.Equal(oldInputs, keptInputs) {
+				t.Fatal("the unused edit did not keep B's original action under changed imports")
+			}
+			file := lostReaderFile(root, "B", "olean")
+			want := f.blob(t, b)
+			integrityEqual(t, file, want)
+			hash := strings.TrimSpace(string(integrityRead(t, file+".hash")))
+			if hash == "" {
+				t.Fatal("the kept output has no Lake hash")
+			}
+			entry := filepath.Join(f.cache, "artifacts", hash+".olean")
+			integrityEqual(t, entry, want)
+			integrityOK(t, os.Remove(file))
+			integrityOK(t, os.Remove(file+".hash"))
+			if tc.remove || tc.corrupt {
+				integrityOK(t, os.Remove(entry))
+			}
+			var corrupt []byte
+			if tc.corrupt {
+				corrupt = bytes.Clone(want)
+				corrupt[len(corrupt)-1] ^= 1
+				integrityOK(t, os.WriteFile(entry, corrupt, 0644))
+			}
+			if tc.packageCache != "" {
+				config := filepath.Join(root, "lakefile.toml")
+				contents := append([]byte("enableArtifactCache = "+tc.packageCache+"\n"), integrityRead(t, config)...)
+				integrityOK(t, os.WriteFile(config, contents, 0644))
+			}
+			flags := append(slices.Clone(base), "LAKE_ARTIFACT_CACHE="+tc.cache, "LAKE_RESTORE_ARTIFACTS="+tc.restore)
+			f.lose(b)
+			before, reads := f.buildExecutes(), f.BlobReads(b)
+			if tc.remove {
+				out, err := f.run(t, root, true, flags, "setup-file", "P/C.lean", "--no-build", "--no-cache")
+				nativeRouteExit(t, out, err, 1)
+				requireReaderFailure(t, out, err, file+" ("+b.String()+") is missing from the build service; --no-build forbids rebuilding it")
+				if f.buildExecutes() != before || len(r25LostMarkers(t, root, "B")) != 0 {
+					t.Fatal("the no-build refusal sent an action or rejected the record")
+				}
+				integrityAbsent(t, file)
+				f.lose(b)
+			}
+			out, err := f.run(t, root, true, flags, "setup-file", "P/C.lean")
+			if tc.reuse {
+				if err != nil || f.buildExecutes() != before || f.BlobReads(b) != reads {
+					t.Fatalf("setup-file did not reuse verified cache bytes: %v\n%s", err, out)
+				}
+				if tc.restore == "0" {
+					integrityAbsent(t, file)
+					f.mustRun(t, root, flags, "build", "+P.B:olean")
+					fileInfo, err := os.Stat(file)
+					integrityOK(t, err)
+					entryInfo, err := os.Stat(entry)
+					integrityOK(t, err)
+					if !os.SameFile(fileInfo, entryInfo) || strings.TrimSpace(string(integrityRead(t, file+".hash"))) != hash {
+						t.Fatal("the explicit build did not link the cache entry and restore its hash")
+					}
+				}
+				if f.buildExecutes() != before || f.BlobReads(b) != reads {
+					t.Fatal("materializing the verified cache entry contacted the worker for B")
+				}
+				integrityEqual(t, file, want)
+				return
+			}
+			nativeRouteExit(t, out, err, 1)
+			requireReaderFailure(t, out, err, "run `lake build P.B`")
+			f.requireMiss(t, b)
+			integrityAbsent(t, file)
+			integrityAbsent(t, lostReaderFile(root, "B", "trace"))
+			if len(r25LostMarkers(t, root, "B")) != 1 {
+				t.Fatal("setup-file did not retire the incompatible kept record")
+			}
+			replay := f.requireCompiles(t, 3, "B")[0]
+			if replay.action == oldAction {
+				t.Fatalf("setup-file sent the kept action %s rather than today's B action", oldAction)
+			}
+			clean := lostReaderTree(t, newA)
+			cleanEnv := append(slices.Clone(seedEnv), "LAKE_CACHE_DIR="+t.TempDir(), "LAKE_REMOTE_EXEC_SKIP_CACHE=1")
+			f.mustRun(t, clean, cleanEnv, "build", "+P.B")
+			today := f.requireCompiles(t, 4, "A", "B")[1]
+			if replay.action != today.action {
+				t.Fatalf("setup-file tried B action %s, clean build used %s", replay.action, today.action)
+			}
+			if tc.corrupt {
+				integrityOK(t, filepath.WalkDir(filepath.Join(root, ".lake", "build"), func(path string, entry fs.DirEntry, err error) error {
+					if err != nil || !entry.Type().IsRegular() {
+						return err
+					}
+					data, err := os.ReadFile(path)
+					if err == nil && bytes.Equal(data, corrupt) {
+						return fmt.Errorf("setup-file published the bad cache bytes at %s", path)
+					}
+					return err
+				}))
+			}
+			f.mustRun(t, root, flags, "build", "+P.B")
+			before = f.buildExecutes()
+			f.mustRun(t, root, flags, "setup-file", "P/C.lean")
+			if f.buildExecutes() != before {
+				t.Fatal("setup-file executed an action after the named build recovered B")
+			}
+		})
+	}
+}
+
+func TestR25LostRejectedRecordRequiresPastCacheProofOfAllOutputs(t *testing.T) {
+	for _, mode := range []string{"same-action", "kept-transient", "kept-still-missing"} {
+		t.Run(mode, func(t *testing.T) {
+			f := startLostReaderCase(t)
+			root := lostReaderTree(t, lostReaderA)
+			flags := append(slices.Clone(lostReaderEnv), "LAKE_ARTIFACT_CACHE=1", "LAKE_RESTORE_ARTIFACTS=1")
+			if mode != "same-action" {
+				flags = append(flags, "LAKE_USAGE_CUTOFF=1", "LAKE_USAGE_CUTOFF_KEEP=1")
+			}
+			f.mustRun(t, root, flags, "build", "+P.B")
+			seed := f.requireCompiles(t, 0, "A", "B")
+			original := seed[1]
+			ilean := original.output(t, "ilean")
+			olean := original.output(t, "olean")
+			trace := lazyFaultTrace(t, root, "P/B")
+			const prefix = "lib/" + lostReaderPackage + "/P/B."
+			var injectDifferent, missingProof atomic.Bool
+			var proofRuns, missingProofs atomic.Int32
+			worker := f.fake.handler
+			f.fake.handler = func(req *repb.ExecuteRequest) (*repb.ExecuteResponse, error) {
+				action, cmd := new(repb.Action), new(repb.Command)
+				if err := f.fake.object(req.GetActionDigest(), action); err != nil {
+					return nil, err
+				}
+				if err := f.fake.object(action.GetCommandDigest(), cmd); err != nil {
+					return nil, err
+				}
+				args := cmd.GetArguments()
+				if req.GetSkipCacheLookup() && len(args) > 3 && args[2] == "lakehash.lean" &&
+					slices.Contains(args[3:], prefix+"olean") {
+					proofRuns.Add(1)
+					files, err := archivePromotionInputs(f.cachePolicyCase, action.GetInputRootDigest(), cmd.GetWorkingDirectory())
+					if err != nil {
+						return nil, err
+					}
+					for ext, output := range trace.Remote.Outputs {
+						found := false
+						for _, name := range args[3:] {
+							d, ok := files[name]
+							found = found || ok && d.String() == output.Digest
+						}
+						if !found {
+							t.Errorf("the past-cache hash probe omitted B's %s (%s): %v", ext, output.Digest, args)
+						}
+					}
+					if missingProof.Load() {
+						missingProofs.Add(1)
+						missing, err := status.New(codes.FailedPrecondition, "fixture lost the original B ilean").WithDetails(
+							&errdetails.PreconditionFailure{Violations: []*errdetails.PreconditionFailure_Violation{{
+								Type: "MISSING", Subject: "blobs/" + ilean.String(),
+							}}},
+						)
+						if err != nil {
+							return nil, err
+						}
+						return &repb.ExecuteResponse{Status: missing.Proto()}, nil
+					}
+				}
+				result, err := worker(req)
+				if err == nil && injectDifferent.Load() && req.GetSkipCacheLookup() &&
+					digest.NewFromProtoUnvalidated(req.GetActionDigest()).String() == original.action {
+					result = proto.CloneOf(result)
+					for _, file := range result.GetResult().GetOutputFiles() {
+						if file.GetPath() == prefix+"ilean" {
+							file.Digest = f.CAS.Put([]byte("incorrect replay ilean")).ToProto()
+						}
+					}
+				}
+				return result, err
+			}
+
+			a := filepath.Join(root, "P", "A.lean")
+			want := olean
+			ext := "olean"
+			if mode == "same-action" {
+				injectDifferent.Store(true)
+			} else {
+				changed := strings.Replace(lostReaderA, "unused : Nat := 0", "unused : Nat := 1", 1)
+				integrityOK(t, os.WriteFile(a, []byte(changed), 0644))
+				log := filepath.Join(t.TempDir(), "keep.jsonl")
+				f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+log), "build", "+P.B")
+				r25LostRowAction(t, logOutcomeAssert(t, nativeRouteLog(t, log), "P.B", "kept", ""), original.action)
+				want, ext = ilean, "ilean"
+			}
+			file := lostReaderFile(root, "B", ext)
+			integrityAbsent(t, file)
+			f.lose(want)
+			out, err := f.run(t, root, true, flags, "build", "+P.B:"+ext)
+			requireReaderFailure(t, out, err, "P.B: cannot recover")
+			f.requireMiss(t, want)
+			injectDifferent.Store(false)
+			markers := r25LostMarkers(t, root, "B")
+			if len(markers) != 1 || proofRuns.Load() != 0 {
+				t.Fatalf("the rejected replay did not leave a marker without a proof: %v, proofs=%d", markers, proofRuns.Load())
+			}
+			if mode != "same-action" {
+				integrityOK(t, os.WriteFile(a, []byte(lostReaderA), 0644))
+			} else {
+				// The mismatched execution replaced the remote cache entry.
+				// The service now answers with the original result again.
+				id, err := digest.NewFromString(original.action)
+				integrityOK(t, err)
+				f.fake.cache.Put(id, original.result)
+			}
+			missingProof.Store(mode == "kept-still-missing")
+			unread := map[digest.Digest]int{}
+			for ext, output := range trace.Remote.Outputs {
+				if ext == "olean" || ext == "usage" || ext == "resolved" {
+					continue
+				}
+				key, err := digest.NewFromString(output.Digest)
+				integrityOK(t, err)
+				unread[key] = f.BlobReads(key)
+			}
+			log := filepath.Join(t.TempDir(), "rebuild.jsonl")
+			f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+log), "build", "+P.B")
+			rows := nativeRouteLog(t, log)
+			b := rows["P.B"]
+			if (b.Result != "executed" && b.Result != "cached") || proofRuns.Load() != 1 {
+				t.Fatalf("reproducing the record did not try one past-cache proof: %+v, proofs=%d", b, proofRuns.Load())
+			}
+			lazyFaultRequireReads(t, f.cachePolicyCase, unread)
+			r25LostRowAction(t, b, original.action)
+			nextLog := filepath.Join(t.TempDir(), "next.jsonl")
+			if missingProof.Load() {
+				if _, err := os.Stat(markers[0]); err != nil || missingProofs.Load() != 1 {
+					t.Fatalf("a failed hash probe did not preserve the rejection: %v, missing proofs=%d", err, missingProofs.Load())
+				}
+				f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+nextLog), "build", "+P.B")
+				b = nativeRouteLog(t, nextLog)["P.B"]
+				if b.Result != "executed" && b.Result != "cached" {
+					t.Fatalf("the next build trusted the still-rejected B: %+v", b)
+				}
+				r25LostRowAction(t, b, original.action)
+			} else {
+				integrityAbsent(t, markers[0])
+				before := len(f.compilesAfter(t, 0))
+				f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+nextLog), "build", "+P.B")
+				r25LostRowAction(t, logOutcomeAssert(t, nativeRouteLog(t, nextLog), "P.B", "local-cache", ""), original.action)
+				f.requireCompiles(t, before)
+			}
+		})
+	}
+}
+
+func TestR25LazyShakeOutageKeepsItsCheckLineAndTrace(t *testing.T) {
+	const pkg = "lostshake"
+	c := startCachePolicyCase(t)
+	root := writeCacheTestTree(t, pkg, map[string]string{"P.lean": "module\npublic def p : Nat := 1\n"})
+	config := filepath.Join(root, "lakefile.toml")
+	integrityOK(t, os.WriteFile(config, []byte("name = \"lostshake\"\ndefaultTargets = [\"P\"]\n[[lean_lib]]\nname = \"P\"\n"), 0644))
+	calls := observeNativeRoute(c, nil)
+	flags := append(slices.Clone(lazyFaultNoCache), "LAKE_REMOTE_EXEC_LAZY=1", "LAKE_REMOTE_EXEC_FALLBACK=fail")
+	lazyFaultBuild(t, c, root, flags, "+P:elabArts")
+	seed := nativeRouteAction(t, calls(), "src/P.lean")
+	key := seed.output(t, "lib/"+pkg+"/P.olean")
+	base := filepath.Join(root, ".lake", "build", "lib", "lean", "P")
+	trace := integrityRead(t, base+".trace")
+	integrityAbsent(t, base+".olean")
+	start := len(calls())
+	var faults atomic.Int32
+	c.fake.CAS.byteStreamFault = func(d digest.Digest) error {
+		if d == key {
+			faults.Add(1)
+			c.probeUnavailable.Store(true)
+			return status.Error(codes.Unavailable, "fixture denied Shake's held import")
+		}
+		return nil
+	}
+	log := filepath.Join(t.TempDir(), "shake.jsonl")
+	out, err := c.run(t, root, true, append(flags, "LAKE_REMOTE_EXEC_LOG="+log), "shake", "P")
+	requireReaderFailure(t, out, err, "P: cannot fetch "+base+".olean")
+	if faults.Load() == 0 || len(lazyFaultModuleCalls(calls()[start:])) != 0 {
+		t.Fatalf("Shake did not encounter the outage as a reader, faults=%d\n%s", faults.Load(), out)
+	}
+	rows := nativeRouteLog(t, log)
+	row := logOutcomeAssert(t, rows, "P", "local-cache", "")
+	r25LostRowAction(t, row, seed.id.String())
+	if len(rows) != 1 || row.Outputs["olean"] != key.String() {
+		t.Fatalf("the import fetch changed the check's only row: %+v", rows)
+	}
+	integrityEqual(t, base+".trace", trace)
+	for _, ext := range []string{"olean", "olean.private", "olean.server", "ilean"} {
+		integrityAbsent(t, base+"."+ext)
+	}
+}
+
+func TestR25LostTraceReaderAfterSourceRevert(t *testing.T) {
+	for _, timeout := range []struct {
+		setting string
+		seconds int64
+	}{{"", 3600}, {"1234", 1234}} {
+		for _, tc := range []struct {
+			reader, edit string
+		}{
+			{"env", ""}, {"env", "A"}, {"env", "B"},
+			{"pack", "B"}, {"shake", "A"}, {"shake", "B"},
+		} {
+			t.Run(fmt.Sprintf("%ds/%s/edit-%s", timeout.seconds, tc.reader, tc.edit), func(t *testing.T) {
+				f := startLostReaderCase(t)
+				calls := observeNativeRoute(f.cachePolicyCase, nil)
+				root := lostReaderTree(t, lostReaderA)
+				flags := append(slices.Clone(lostReaderEnv), "LAKE_REMOTE_EXEC_TIMEOUT="+timeout.setting)
+				f.mustRun(t, root, flags, "build", "+P.C")
+				seed := f.requireCompiles(t, 0, "A", "B", "C")
+				b := seed[1].output(t, "olean")
+				bFile := lostReaderFile(root, "B", "olean")
+				want := f.blob(t, b)
+				integrityAbsent(t, bFile)
+				state := lostReaderTraceState(t, root)
+				executes := f.buildExecutes()
+				f.lose(b)
+				path := filepath.Join(root, "P", tc.edit+".lean")
+				var source []byte
+				if tc.edit != "" {
+					source = integrityRead(t, path)
+					integrityOK(t, os.WriteFile(path, append(bytes.Clone(source), []byte("\ndef readerEdit : Nat := 17\n")...), 0644))
+				}
+				envArgs := []string{"env", f.lean, "P/C.lean"}
+				args := envArgs
+				switch tc.reader {
+				case "pack":
+					args = []string{"pack", filepath.Join(t.TempDir(), "build.tar.gz")}
+				case "shake":
+					args = []string{"shake", "--force", "P.C"}
+				}
+				out, err := f.run(t, root, true, flags, args...)
+				requireLostReaderDiagnostic(t, out, err, root, "B", "olean")
+				f.requireMiss(t, b)
+				integrityAbsent(t, bFile)
+				if f.buildExecutes() != executes || !maps.Equal(lostReaderTraceState(t, root), state) {
+					t.Fatalf("the failed reader executed an action or changed the trace:\n%s", out)
+				}
+				if tc.edit != "" {
+					integrityOK(t, os.WriteFile(path, source, 0644))
+				}
+				for range 3 {
+					log := filepath.Join(t.TempDir(), "replay.jsonl")
+					f.mustRun(t, root, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LOG="+log), "build", "+P.C")
+					rows := nativeRouteLog(t, log)
+					r25LostRowAction(t, logOutcomeAssert(t, rows, "P.A", "local-cache", ""), seed[0].action)
+					r25LostRowAction(t, logOutcomeAssert(t, rows, "P.B", "local-cache", ""), seed[1].action)
+				}
+				f.mustRun(t, root, flags, "build", "--no-build", "+P.C")
+				f.lose(b)
+				out, err = f.run(t, root, true, flags, envArgs...)
+				requireLostReaderDiagnostic(t, out, err, root, "B", "olean")
+				f.requireMiss(t, b)
+				if f.buildExecutes() != executes {
+					t.Fatal("the builds or the reader after revert executed a build action")
+				}
+				f.mustRun(t, root, flags, "build", "+P.B:olean")
+				replay := f.requireCompiles(t, 3, "B")[0]
+				if !replay.skipCache || replay.action != seed[1].action {
+					t.Fatalf("explicit recovery did not replay the original B past the cache: %+v", replay)
+				}
+				integrityEqual(t, bFile, want)
+				executes = f.buildExecutes()
+				out = f.mustRun(t, root, flags, envArgs...)
+				if !strings.Contains(out, "reader result: 3") || f.buildExecutes() != executes {
+					t.Fatalf("the recovered reader failed to evaluate the original imports without compiling:\n%s", out)
+				}
+				for _, call := range calls() {
+					if !nativeRouteProbe(call.command) && call.action.GetTimeout().GetSeconds() != timeout.seconds {
+						t.Errorf("action %v timeout = %s, want %ds", call.command.GetArguments(), call.action.GetTimeout(), timeout.seconds)
+					}
+				}
+				if tc.reader == "shake" && tc.edit == "A" {
+					eager := startLostReaderCase(t)
+					checkout := lostReaderTree(t, lostReaderA)
+					eagerFlags := append(slices.Clone(flags), "LAKE_REMOTE_EXEC_LAZY=0")
+					eager.mustRun(t, checkout, eagerFlags, "build", "+P.C")
+					eagerSeed := eager.requireCompiles(t, 0, "A", "B", "C")
+					eager.lose(eagerSeed[1].output(t, "olean"))
+					path := filepath.Join(checkout, "P", "A.lean")
+					integrityOK(t, os.WriteFile(path, append(bytes.Clone(source), []byte("\ndef readerEdit : Nat := 17\n")...), 0644))
+					before := eager.buildExecutes()
+					state := lostReaderTraceState(t, checkout)
+					out, err := eager.run(t, checkout, true, eagerFlags, args...)
+					nativeRouteExit(t, out, err, 1)
+					if !maps.Equal(lostReaderTraceState(t, checkout), state) {
+						t.Fatal("eager Shake changed the checkout's traces")
+					}
+					integrityOK(t, os.WriteFile(path, source, 0644))
+					for range 3 {
+						log := filepath.Join(t.TempDir(), "eager-replay.jsonl")
+						eager.mustRun(t, checkout, append(slices.Clone(eagerFlags), "LAKE_REMOTE_EXEC_LOG="+log), "build", "+P.C")
+						rows := nativeRouteLog(t, log)
+						r25LostRowAction(t, logOutcomeAssert(t, rows, "P.A", "local-cache", ""), seed[0].action)
+						r25LostRowAction(t, logOutcomeAssert(t, rows, "P.B", "local-cache", ""), seed[1].action)
+					}
+					if eager.buildExecutes() != before {
+						t.Fatal("eager Shake or a build after reverting it executed a build action")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestR25NoBuildCannotReplaceHeldOutputDuringOutage(t *testing.T) {
+	f := startLostReaderCase(t)
+	root := lostReaderTree(t, lostReaderA)
+	f.mustRun(t, root, lostReaderEnv, "build", "+P.A")
+	a := f.requireCompiles(t, 0, "A")[0].output(t, "olean")
+	file := lostReaderFile(root, "A", "olean")
+	integrityAbsent(t, file)
+	state := lostReaderTraceState(t, root)
+	before := f.buildExecutes()
+	var faults atomic.Int32
+	f.fake.CAS.byteStreamFault = func(d digest.Digest) error {
+		if d == a {
+			faults.Add(1)
+			f.probeUnavailable.Store(true)
+			return status.Error(codes.Unavailable, "fixture made the held output unreachable")
+		}
+		return nil
+	}
+	out, err := f.run(t, root, true, lostReaderEnv, "build", "--no-build", "+P.A:olean")
+	nativeRouteExit(t, out, err, 75)
+	if faults.Load() == 0 || f.buildExecutes() != before || !maps.Equal(lostReaderTraceState(t, root), state) {
+		t.Fatalf("--no-build did not fail on the outage without compiling or changing traces: faults=%d\n%s", faults.Load(), out)
+	}
+	integrityAbsent(t, file)
+	integrityAbsent(t, file+".hash")
+}

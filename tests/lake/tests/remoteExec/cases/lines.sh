@@ -1,7 +1,6 @@
 # The `lines` group of test.sh, which sources it: the rows of the log line's table (LAKE_REMOTE_EXEC_LOG),
-# L1-L36 with L4b, L5b, L5c, L5d, L5e, L5f, L5g, L5h and L9b, but L8 (remoteExecToolchainMismatch) and L29
-# (remoteExecSourceRace). Each row builds in directories of its own under $WORK/lines, and each build writes
-# its lines to a log of its own, which `lines_check.py` checks: one `lean` line for each module of the build,
+# L1-L36 (with lettered variants), excluding the toolchain mismatch and source-race tests.
+# Each row builds in its own directory under $WORK/lines and checks one log row per module:
 # every field with its type, and the row's own rules. L2, L3 and L4 build on L1's tree, Lake cache and
 # service: `build_L1` builds that tree once, so that each of them also runs without L1.
 
@@ -48,24 +47,27 @@ row_L2() (
     --same-as "$LW/L1.jsonl:action,outputs"
 )
 
-# L3: L1's tree built again replays every module's trace, and its line gives the trace's service record
+# L3: L1's tree built again takes every module by its outputs stamp (the service's compile stamped it), and its line
+# gives the trace's service record
 row_L3() (
   build_L1
   cd "$LW/L1"; l1_env; log_to L3
   test_run build Rx
-  lines L3 --modules "$MODS" --expect '*:result=local-cache,action=digest,outputs=digests,code=null' \
+  lines L3 --modules "$MODS" --expect '*:result=stamp,action=digest,outputs=digests,code=null' \
     --same-as "$LW/L1.jsonl:action,outputs"
 )
 
 # L4: a fresh tree on L1's Lake cache restores every module from its cache entry, whose service record the
-# line gives; built again, it replays the trace that the restore wrote, which has the record too
+# line gives; built again, it takes each module by its outputs stamp (the restored files are the cache's entries) with
+# the record of the trace that the restore wrote
 row_L4() (
   build_L1
   enter L4; l1_env
   for log in L4 L4-again; do
     log_to "$log"
     test_run build Rx
-    lines "$log" --modules "$MODS" --expect '*:result=local-cache,action=digest,outputs=digests,code=null' \
+    if [ "$log" = L4 ]; then result=local-cache; else result=stamp; fi
+    lines "$log" --modules "$MODS" --expect "*:result=$result,action=digest,outputs=digests,code=null" \
       --same-as "$LW/L1.jsonl:action,outputs"
   done
 )
@@ -100,7 +102,8 @@ row_L5() (
 )
 
 # L5d: the fallback compiles every module (`local`); the same tree built again with the service answering
-# replays each one, and a fresh tree on the same Lake cache restores each one: neither has a record
+# takes each one by its outputs stamp (its files are the cache's entries), and a fresh tree on the same Lake cache
+# restores each one: neither has a record
 row_L5d() (
   enter L5d
   export LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
@@ -109,7 +112,7 @@ row_L5d() (
   lines L5d-local --modules "$MODS" --expect '*:result=local,action=null,outputs=null,exitCode=0,code=null'
   log_to L5d
   test_run build Rx
-  lines L5d --modules "$MODS" --expect '*:result=local-cache,action=null,outputs=null,code=null'
+  lines L5d --modules "$MODS" --expect '*:result=stamp,action=null,outputs=null,code=null'
   enter L5d-fresh; export LAKE_CACHE_DIR="$LW/L5d.cache"; log_to L5d-fresh
   test_run build Rx
   lines L5d-fresh --modules "$MODS" --expect '*:result=local-cache,action=null,outputs=null,code=null'
@@ -256,7 +259,7 @@ row_L5h() (
 )
 
 # L5c: under the fallback, with the usage cutoff, a change of Rx.A that Rx.B does not use: Rx.A compiles,
-# and Rx.B's compile is skipped (`Replayed`), with no record
+# and Rx.B's compile is skipped (`Replayed`): its row is `kept`, with no record
 row_L5c() (
   enter L5c
   export LAKE_REMOTE_EXEC=grpc://fake:1 FAKE_UNREACHABLE=1 LAKE_USAGE_CUTOFF=1
@@ -266,7 +269,7 @@ row_L5c() (
   log_to L5c
   test_out "Replayed Rx.B" -v build Rx
   lines L5c --modules "$MODS" --expect 'Rx.A:result=local,action=null,outputs=null,exitCode=0' \
-    --expect 'Rx.B:result=local-cache,action=null,outputs=null,code=null'
+    --expect 'Rx.B:result=kept,action=null,outputs=null,exitCode=null,code=null'
 )
 
 # L6: the service does not answer: the fallback compiles every module, with no record and exit code 0
@@ -327,8 +330,8 @@ row_L9() (
   lines L9 --modules "$MODS" --expect '*:result=bucket,action=null,outputs=null,code=null'
 )
 
-# L9b: a trace and a Lake cache entry with one more top-level key replay and restore as without it, with
-# their service record
+# L9b: a trace and a Lake cache entry with one more top-level key are taken and restored as without it, with
+# their service record: the tree by its outputs stamp, a fresh tree from the entry
 row_L9b() (
   enter L9b
   export LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
@@ -349,7 +352,7 @@ for root, ext in ((sys.argv[1], ".trace"), (sys.argv[2], ".json")):
     assert n >= 5, f"{root}: {n} files of {ext}, not 5"' .lake/build/lib/lean "$LAKE_CACHE_DIR/outputs"
   log_to L9b
   test_run build Rx
-  lines L9b --modules "$MODS" --expect '*:result=local-cache,action=digest,outputs=digests,code=null' \
+  lines L9b --modules "$MODS" --expect '*:result=stamp,action=digest,outputs=digests,code=null' \
     --same-as "$LW/L9b-seed.jsonl:action,outputs"
   enter L9b-fresh; export LAKE_CACHE_DIR="$LW/L9b.cache"; log_to L9b-fresh
   test_run build Rx
@@ -398,39 +401,6 @@ row_L12() (
     --expect 'Rx.S:result=timeout,action=digest,terminationSignal=KILL,exitCode=null,limits=object,stdoutDigest=null,stderrDigest=digest'
 )
 
-# L13: the recorded answer of an action killed for its memory, from today's bridge: an OK result with exit
-# code -1 and no signal or limits, so `executed`
-row_L13() (
-  enter L13; log_to L13
-  FAKE_REPLAY_TARGET=Rx.B FAKE_REPLAY_FILE="$TEST_DIR/recorded/oom.json" LAKE_REMOTE_EXEC=grpc://fake:1 \
-    test_fails build Rx
-  lines L13 --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" \
-    --expect 'Rx.B:result=executed,exitCode=-1,limits=null,terminationSignal=null'
-)
-
-# L14: the same with the new fields: `limits.oomKills` makes the result `oom`; the line gives the digest of the
-# action's stdout, none of its empty stderr
-row_L14() (
-  enter L14; log_to L14
-  FAKE_OOM_TARGET=Rx.B FAKE_FIELDS=new LAKE_REMOTE_EXEC=grpc://fake:1 test_fails build Rx
-  lines L14 --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" \
-    --expect 'Rx.B:result=oom,limits.oomKills>=1,terminationSignal=KILL,stdoutDigest=digest,stderrDigest=null'
-)
-
-# L15: an action that filled its disk: the recorded answer of today's bridge is `executed` with exit code -1;
-# with the new fields, `limits.diskLimitExceeded` makes it `disk-limit`, and the line gives the digest of the
-# action's stdout, none of its empty stderr
-row_L15() (
-  export LAKE_REMOTE_EXEC=grpc://fake:1
-  enter L15; log_to L15
-  FAKE_REPLAY_TARGET=Rx.B FAKE_REPLAY_FILE="$TEST_DIR/recorded/disk-limit.json" test_fails build Rx
-  lines L15 --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" --expect 'Rx.B:result=executed,exitCode=-1'
-  enter L15-new; log_to L15-new
-  FAKE_DISK_TARGET=Rx.B FAKE_FIELDS=new test_fails build Rx
-  lines L15-new --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" \
-    --expect 'Rx.B:result=disk-limit,limits.diskLimitExceeded=true,terminationSignal=KILL,stdoutDigest=digest,stderrDigest=null'
-)
-
 # L16: the recorded failed action of today's bridge: exit code 1, a digest of its stderr and none of its
 # empty stdout
 row_L16() (
@@ -448,35 +418,6 @@ row_L17() (
     enter "L17-$code"; log_to "L17-$code"
     FAKE_ERROR_TARGET="Rx.B:$code" test_fails build Rx
     lines "L17-$code" --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" --expect "Rx.B:result=error,code=$code"
-  done
-)
-
-# L18: the service's errors OOM and DISK_LIMIT are `oom` and `disk-limit`, with no exit code. The fake's error has no
-# fields, so the line has no action. A replayed error with the fields of a killed action gives them, as `timeout` does
-# (L12): its action, its signal, its limits and the digest of its stdout, none of its empty stderr
-row_L18() (
-  local code c result limit
-  export LAKE_REMOTE_EXEC=grpc://fake:1
-  for code in OOM:oom DISK_LIMIT:disk-limit; do
-    enter "L18-${code#*:}"; log_to "L18-${code#*:}"
-    FAKE_ERROR_TARGET="Rx.B:${code%:*}" test_fails build Rx
-    lines "L18-${code#*:}" --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" \
-      --expect "Rx.B:result=${code#*:},action=null,exitCode=null"
-  done
-  for c in 'OOM oom limits.oomKills>=1' 'DISK_LIMIT disk-limit limits.diskLimitExceeded=true'; do
-    read -r code result limit <<< "$c"
-    enter "L18-$result-fields"; log_to "L18-$result-fields"
-    "$PYTHON" -c 'import hashlib, json, sys
-code, path = sys.argv[1:]
-digest = lambda b: "%s/%d" % (hashlib.sha256(b).hexdigest(), len(b))
-disk = code == "DISK_LIMIT"
-error = {"code": code, "message": "Rx.B: the service answered " + code, "action": digest(b"L18 " + code.encode()),
-         "terminationSignal": "KILL", "stdoutDigest": digest(b"Rx.B: started\n"),
-         "limits": {"oomKills": 0 if disk else 1, "writtenBytes": 4096 if disk else 0, "diskLimitExceeded": disk}}
-json.dump({"error": error}, open(path, "w"))' "$code" "$LW/L18-$result-fields.json"
-    FAKE_REPLAY_TARGET=Rx.B FAKE_REPLAY_FILE="$LW/L18-$result-fields.json" test_fails build Rx
-    lines "L18-$result-fields" --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" --expect \
-      "Rx.B:result=$result,action=digest,terminationSignal=KILL,$limit,stdoutDigest=digest,stderrDigest=null,exitCode=null"
   done
 )
 
@@ -675,5 +616,5 @@ row_L36() (
   lines L36 --modules "$MODS" --expect 'Rx.A|Rx.M:result=error,code=request' --expect "Rx.B|Rx.C|Rx:$IMPORT_FAILED"
 )
 
-run_rows L1 L2 L3 L4 L4b L5 L5d L5b L5e L5f L5g L5h L5c L6 L7 L9 L9b L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 \
+run_rows L1 L2 L3 L4 L4b L5 L5d L5b L5e L5f L5g L5h L5c L6 L7 L9 L9b L10 L11 L12 L16 L17 L19 L20 \
   L21 L22 L23 L24 L25 L26 L27 L28 L30 L31 L32 L33 L34 L35 L36

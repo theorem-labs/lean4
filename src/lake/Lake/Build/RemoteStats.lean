@@ -18,7 +18,7 @@ namespace Lake
 
 /-- The state of the build service for a build's end-of-build line (contract C5.1). -/
 public inductive RemoteState
-  /-- No command used the service (a command other than `lake build` that sent no request). -/
+  /-- A command other than `lake build` made no decision on the service (`remoteDecisionState`). -/
   | idle
   /-- The service answered and is in use. -/
   | ok
@@ -42,8 +42,13 @@ Counts for a build's end-of-build line: Lean module results, and separately C-ob
 shared-library results ("other actions"). A result is `cached` (served by the service), `executed`
 (the service ran the action for this build, a compile that failed there included), or `local`
 (compiled on this machine by the fallback `local`, because the service did not answer or its
-toolchain mismatched). Each target counts once: one whose outputs the service made but could not
-deliver, and that the fallback then compiled, counts as `local`.
+toolchain mismatched). A target counts once: one whose outputs the service made but could not
+deliver, and that the fallback then compiled, counts as `local`. Two cases count more: each run of a
+module's action that Lake sends again past the service's action cache for a lost output counts, and
+in lazy mode a module whose service run was counted, by its own job or as such a run that another
+job sent, and that the fallback then compiles for an importer counts that run and `local`.
+The usage-cutoff summary also counts modules that the cutoff or kept-module checker kept instead
+of compiling.
 `retried` (on a separate `lake: retries:` line) counts job restarts of build-service actions after
 unavailable-service attempts, for Lean modules and other actions together (`retryWhileUnavailable`).
 It does not count the individual requests within an attempt: promotions and lost-input recovery
@@ -58,6 +63,7 @@ public structure RemoteStats where
   cached : Nat := 0
   executed : Nat := 0
   localBuilt : Nat := 0
+  kept : Nat := 0
   otherCached : Nat := 0
   otherExecuted : Nat := 0
   otherLocal : Nat := 0
@@ -77,6 +83,10 @@ public def addLean (self : RemoteStats) (cached : Bool) : RemoteStats :=
 /-- Records one locally compiled Lean module (the fallback). -/
 public def addLeanLocal (self : RemoteStats) : RemoteStats :=
   {self with localBuilt := self.localBuilt + 1}
+
+/-- Records one `kept` module result. -/
+public def addKept (self : RemoteStats) : RemoteStats :=
+  {self with kept := self.kept + 1}
 
 /-- Records one result of the service for a C object or a shared library (`other actions`). -/
 public def addOther (self : RemoteStats) (cached : Bool) : RemoteStats :=
@@ -100,6 +110,12 @@ public def line (self : RemoteStats) : String :=
   s!"lake: remote: {self.state}; {self.cached} cached (0 from manifest), \
     {self.executed} executed, {self.localBuilt} local; other actions: {self.otherCached} cached, \
     {self.otherExecuted} executed, {self.otherLocal} local"
+
+/-- The usage-cutoff summary printed after `line`. -/
+public def usageCutoffLine (self : RemoteStats) (usage keep : Bool) : String :=
+  let flag (b : Bool) := if b then "on" else "off"
+  s!"lake: usage cutoff: {flag usage}, keep {flag keep}; \
+    {self.executed} executed, {self.cached} cached, {self.localBuilt} local, {self.kept} kept"
 
 end RemoteStats
 end Lake

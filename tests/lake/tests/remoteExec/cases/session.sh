@@ -210,7 +210,7 @@ row_F2() (
   test_cmd "$PYTHON" -c "$SESSION_PY"'
 es = lines()
 seq = [e["params"]["target"] if kind(e) == "run" else "up" if e["reachable"] else "down"
-       for e in es if kind(e) == "run" or "answer" in e]
+       for e in es if kind(e) == "run" or e.get("answer") == "hello"]
 need(seq == ["up", "up", "Rx.A", "Rx.B", "up", "Rx.B", "up", "Rx.M", "Rq.N"],
      "the decision, the connection, Rx.A, Rx.B, a new hello, Rx.B, a new hello for Rx.M, Rx.M, Rq.N: %s" % seq)
 need(len({r["pid"] for r in runs(es)}) == 1, "every run went on one connection")

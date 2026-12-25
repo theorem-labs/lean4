@@ -307,8 +307,8 @@ build when to look (see `Lake.Build.Claim`).
 public def remoteClaimDeferPollMs : Nat := 1000
 
 /--
-How long a build must see a claim unchanged, by its own clock, before it takes the claim over
-because its holder is a process of this host that no longer runs: 5 seconds. A build that ends
+How long a build must see a claim's holder gone, a process of this host that no longer runs, with
+the claim unchanged, by its own clock, before it takes the claim over: 5 seconds. A build that ends
 normally leaves its last claims `building` until its push, which outlives it, stages those
 entries and writes `queued` with its own process ID; that write gives the claim a new
 generation, so a waiter's sighting starts again (see `Lake.Build.Claim`).

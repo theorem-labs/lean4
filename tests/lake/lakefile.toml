@@ -4,6 +4,9 @@ defaultTargets = ["Lake", "lake"]
 
 [[lean_lib]]
 name = "Lake"
+# Every module of Lake, as a toolchain's `libLake_shared` holds them, so that a test file run with `lean --run` can
+# call Lake's native code (`lake_plugin` in tests/common.sh)
+roots = ["Lake", "Lake.All"]
 defaultFacets = ["shared"]
 # `Lake.Check` links the export parser, which lives beside `src/lake`
 needs = ["LeanExport"]
@@ -15,7 +18,54 @@ globs = ["LeanExport.*"]
 defaultFacets = ["shared"]
 
 [[lean_exe]]
+name = "promotionGeneration"
+root = "PromotionGeneration"
+srcDir = "../../tests/lake/tests/remoteExecPromotionGeneration"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
 name = "lake"
 root = "LakeMain"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
+name = "retraceCases"
+root = "cases"
+srcDir = "../../tests/lake/tests/remoteExecRetraceMemo"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
+name = "importRows"
+root = "ImportRows"
+srcDir = "../../tests/lake/tests/remoteExecImportRows"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
+name = "untracedRetrace"
+root = "UntracedRetrace"
+srcDir = "../../tests/lake/tests/remoteExecLazyReaders"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
+name = "checkReclientFixture"
+root = "CheckFixture"
+srcDir = "../../tests/lake/reclient"
+needs = ["Lake"]
+
+[[lean_exe]]
+name = "checkReclientLog"
+root = "CheckReclientLog"
+srcDir = "../../tests/lake/reclient"
+needs = ["Lake"]
+
+[[lean_exe]]
+name = "cacheSiblingChecks"
+root = "CacheSiblingChecks"
+srcDir = "../../tests/lake/reclient"
 needs = ["Lake"]
 supportInterpreter = true

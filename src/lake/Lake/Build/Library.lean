@@ -49,6 +49,10 @@ partial def LeanLib.recCollectLocalModules
     discard <| (← self.extraDep.fetch).wait
   let mut col : ModuleCollection := {}
   let roots ← self.getModuleArray
+  let roots := if roots.size < 2 || (← getLakeEnv).remoteExec?.isNone then roots else
+    -- Compare module components, not their rendered paths, so a prefix precedes its descendants.
+    (roots.map fun mod => (mod.name.components, mod)).qsort
+      (fun a b => a.1.lex b.1 Name.lt) |>.map Prod.snd
   -- `go` awaits each module's `imports` job before it walks the module's imports. Fetched first (here, and in `go`
   -- for each module's imports), the sources are read side by side instead of one after another.
   for mod in roots do discard mod.imports.fetch
@@ -119,6 +123,7 @@ public def LeanLib.leanArtsFacetConfig : LibraryFacetConfig leanArtsFacet :=
   let bootstrap := self.pkg.bootstrap
   (Job.collectArray (oJobs ++ moreOJobs) "objs").mapM fun oFiles => do
     let art ← buildArtifactUnlessUpToDate libFile (ext := "a") (restore := true) do
+      fetchNativeFiles oFiles
       if bootstrap then
         -- The Lean core build is not built with the bundled `llvm-ar`,
         -- so it must be special-cased to resolve issues with the system `ar`.
@@ -180,9 +185,10 @@ def LeanLib.recBuildShared (self : LeanLib) : FetchM (Job Dynlib) := do
     let jobs ← self.pkg.externLibs.foldlM
       (·.push <$> ·.dynlib.fetch) jobs
     return jobs
+  let rel? := (remoteBuildPath self.pkg self.sharedLibFile).map fun _ =>
+    remoteLibraryPath self.pkg self.libName
   buildNativeSharedLib .linkSharedLibrary s!"{self.pkg.prettyName}/{self.name}:shared"
-    (remoteBuildPath self.pkg self.sharedLibFile) self.libName self.sharedLibFile objJobs libJobs self.weakLinkArgs
-    self.linkArgs self.isPlugin
+    rel? self.libName self.sharedLibFile objJobs libJobs self.weakLinkArgs self.linkArgs self.isPlugin
 
 /-- The `LibraryFacetConfig` for the builtin `sharedFacet`. -/
 public def LeanLib.sharedFacetConfig : LibraryFacetConfig sharedFacet :=

@@ -1,0 +1,25 @@
+name = "lakeReclientDrivers"
+
+[[lean_exe]]
+name = "checkReclientFixture"
+root = "CheckFixture"
+
+[[lean_exe]]
+name = "checkReclientLog"
+root = "CheckReclientLog"
+
+[[lean_exe]]
+name = "promotionGeneration"
+root = "PromotionGeneration"
+srcDir = "../tests/remoteExecPromotionGeneration"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "cacheSiblingChecks"
+root = "CacheSiblingChecks"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "untracedRetrace"
+root = "UntracedRetrace"
+srcDir = "../tests/remoteExecLazyReaders"

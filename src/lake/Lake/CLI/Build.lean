@@ -8,7 +8,11 @@ module
 prelude
 public import Lake.CLI.Error
 public import Lake.Config.Workspace
+import Lake.Config.Monad
+import Lake.Build.Facets
 import Lake.Build.Infos
+import Lake.Build.Module
+import Lake.Build.RemoteExec
 import Lake.Build.Job.Monad
 public import Lake.Build.Job.Register
 import Lake.Util.IO
@@ -44,12 +48,59 @@ public structure BuildSpec where
 @[inline] public protected def BuildSpec.fetch (self : BuildSpec) : FetchM (Job (BuildData self.info.key)) := do
   maybeRegisterJob self.info.key.toSimpleString (← self.info.fetch)
 
+/-- A file facet names one held output. A module target is not a local reader. -/
+def BuildInfo.moduleOutputFile? : BuildInfo → Option (Module × String × Bool)
+  | .facet (.packageModule ..) Module.facetKind data facetName => do
+    let (ext, fromIR) ←
+      if facetName == Module.oleanFacet then some ("olean", false)
+      else if facetName == Module.oleanServerFacet then some ("olean.server", false)
+      else if facetName == Module.oleanPrivateFacet then some ("olean.private", false)
+      else if facetName == Module.ileanFacet then some ("ilean", false)
+      else if facetName == Module.irFacet then some ("ir", true)
+      else if facetName == Module.irSigFacet then some ("ir.sig", true)
+      else if facetName == Module.cFacet then some ("c", true)
+      else if facetName == Module.bcFacet then some ("bc", true)
+      else none
+    return (ofFamily data, ext, fromIR)
+  | _ => none
+
+def BuildInfo.nativeOutputFile? : BuildInfo → Option FilePath
+  | .facet (.packageModule ..) Module.facetKind data facetName =>
+    let mod : Module := ofFamily data
+    if facetName == Module.dynlibFacet then some mod.dynlibFile
+    else if facetName == Module.coExportFacet || facetName == Module.oExportFacet then some mod.coExportFile
+    else if facetName == Module.coNoExportFacet || facetName == Module.oNoExportFacet then some mod.coNoExportFile
+    else none
+  | .facet _ LeanLib.facetKind data facetName =>
+    if facetName == LeanLib.sharedFacet then some (ofFamily data : LeanLib).sharedLibFile else none
+  | _ => none
+
+def BuildSpec.fetchForCli (self : BuildSpec) : FetchM (Job (BuildData self.info.key)) := do
+  let job ← self.info.fetch
+  unless (← getLakeEnv).remoteExec?.any (·.lazy) do return job
+  have : OptDataKind (BuildData self.info.key) := job.kind
+  let reader ← if let some (mod, ext, fromIR) := self.info.moduleOutputFile? then do
+      let artsJob ← if fromIR then mod.irArts.fetch else mod.elabArts.fetch
+      job.mapM fun data => do
+        let arts ← artsJob.await
+        mod.restoreRecordedOutput arts ext
+        mod.fetchOutputs #[ext] (arts? := some arts)
+        return data
+    else if let some file := self.info.nativeOutputFile? then
+      job.mapM fun data => do
+        fetchNativeFiles #[file]
+        return data
+    else
+      return job
+  -- The source job's registration does not report failures of this continuation.
+  return {reader with caption := ""}
+
 @[inline] public protected def BuildSpec.build (self : BuildSpec) : FetchM OpaqueJob := do
-  return (← self.fetch).toOpaque
+  return (← maybeRegisterJob self.info.key.toSimpleString (← self.fetchForCli)).toOpaque
 
 @[inline] public protected def BuildSpec.query (self : BuildSpec) (fmt : OutFormat) : FetchM (Job String) := do
   maybeRegisterJob self.info.key.toSimpleString =<< do
-    return (← self.info.fetch).map (self.format fmt)
+    return (← self.fetchForCli).map (self.format fmt)
 
 public def buildSpecs (specs : Array BuildSpec) : FetchM (Job Unit) := do
   return Job.mixArray (← specs.mapM (·.build))

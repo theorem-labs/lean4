@@ -1,0 +1,13 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -5867,6 +5867,9 @@
+   for (mod, exts, arts?) in modules do
+     let some (record, descrs, exts) ← mod.recordedOutputs? exts arts? | continue
+     let files ← mod.missingRecordedOutputs record exts (some descrs) arts?
++    if (← getHeldReader) && !files.isEmpty && record.outputs.contains "usage" then
++      mod.logReaderMessages record exts arts? "the usage cutoff can have kept it"
++      failure
+     unless files.isEmpty do held := held.push {mod, arts?, record, descrs, exts, files}
+   let reader ← getHeldReader
+   let session? ← if held.size > 1 then remoteSession? else pure none

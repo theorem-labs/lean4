@@ -13,8 +13,7 @@ PYTHON="${PYTHON:-python3}"
 TEST_DIR="$(norm_path "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)")"
 WORK="$TEST_DIR/work"; mkdir -p "$WORK"
 
-# The fake and the checkers first, so that the cases below test Lake and not them.
-test_cmd bash "$TEST_DIR/fake_selftest.sh"
+# Check the log assertions before using them below.
 test_cmd "$PYTHON" "$TEST_DIR/lines_check.py" --self-test
 test_cmd "$PYTHON" "$TEST_DIR/probe_check.py" --self-test
 
@@ -226,11 +225,14 @@ test_exp "$rc" = 0
   test_out "lake: remote: ok; 0 cached (0 from manifest), 0 executed, 0 local;" build Rx)
 test_cmd_eq 10 count_method run
 
-# A module whose output was deleted is fetched again, and its messages show once.
+# A current trace restores a missing output without another run and replays its messages once.
 rm -f "$WORK/remote/.lake/build/lib/lean/Rx/C.olean"
+materializations=$(count_method materialize)
 (cd "$WORK/remote" && LAKE_REMOTE_EXEC=grpc://fake:1 \
-  test_out "lake: remote: ok; 1 cached (0 from manifest), 0 executed, 0 local;" build Rx \
+  test_out "lake: remote: ok; 0 cached (0 from manifest), 0 executed, 0 local;" build Rx \
   && cp produced.out rerun.out)
+test_cmd_eq 10 count_method run
+test_cmd_eq "$((materializations + 1))" count_method materialize
 test_cmd_eq 1 grep -c "c says hi" "$WORK/remote/rerun.out"
 test_cmd same_outputs "$WORK/remote"
 

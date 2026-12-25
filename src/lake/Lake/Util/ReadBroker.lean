@@ -20,10 +20,11 @@ import Init.Data.String.Legacy
 
 The jobs of a build read the shared remote cache (its mappings and artifacts) through one broker
 per Lake process, which sends their reads in shared `curl` runs (`-Z`) instead of one `curl`
-process per read. A run takes the reads that wait when it starts, up to `runSize`, and at most
-`maxRuns` runs go at a time; a read that comes while they all go waits for the next run. A read
-lets the job that sent it give its worker up (see `send`), so a build reads at the rate of the
-network and not at the rate of its workers; what the build runs at once stays bounded all the
+process per read. A run that a read starts waits `coalesceMs` before it takes the reads that wait,
+up to `runSize`, so that the reads of one burst go in one run; at most `maxRuns` runs go at a
+time, and a read that comes while a run waits, or while they all go, goes in that run or the next.
+A read lets the job that sent it give its worker up (see `send`), so a build reads at the rate of
+the network and not at the rate of its workers; what the build runs at once stays bounded all the
 same, because every command of a build, and the hashing of what it downloads, takes a slot
 (`withBuildSlot`), of which there are as many as the pool has workers.
 
@@ -51,6 +52,15 @@ def runSize : Nat := 128
 
 /-- How many `curl` runs go at once. -/
 def maxRuns : Nat := 8
+
+/--
+How long a run that a read starts waits before it takes the reads that wait, in milliseconds. A
+restore reads in bursts, as the jobs of modules whose imports are done start together; without the
+wait, each read of a burst found a run free and started one. Measured on 2026-12-12 in a pod of 2
+CPUs under gVisor: a restore of 22,230 objects took 6,990 `curl` processes, and the median one
+carried one read; Lake starts its processes one at a time (`spawnProc`).
+-/
+def coalesceMs : Nat := 50
 
 /-- One read of the broker: a `GET` of `url` whose body goes to `out`. -/
 public structure Request where
@@ -107,6 +117,8 @@ structure State where
   queue : Array Pending := #[]
   /-- How many runs go. -/
   runs : Nat := 0
+  /-- Whether a run waits `coalesceMs` before it takes the reads: a read then starts no run. -/
+  gathering : Bool := false
   deriving Inhabited
 
 builtin_initialize state : Std.Mutex State ← Std.Mutex.new {}
@@ -117,10 +129,13 @@ builtin_initialize waiters : IO.Ref Nat ← IO.mkRef 0
 /--
 Takes the reads of the next run: the oldest waiting read, and up to `runSize` in all of those
 after it that can go in its run. With no read waiting, returns none and counts this run as ended.
+A run that has waited (`gathered`) ends the wait. If reads are left for a run that may go, it counts
+that run as going and returns `true` with the reads, so that the caller starts it.
 -/
-def take : BaseIO (Option (Array Pending)) :=
+def take (gathered : Bool) : BaseIO (Option (Array Pending × Bool)) :=
   state.atomically do
     let s : State ← get
+    let s := if gathered then {s with gathering := false} else s
     let some first := s.queue[0]?
       | set {s with runs := s.runs - 1}
         return none
@@ -131,8 +146,9 @@ def take : BaseIO (Option (Array Pending)) :=
         run := run.push p
       else
         rest := rest.push p
-    set {s with queue := rest}
-    return some run
+    let more := gathered && !rest.isEmpty && decide (s.runs < maxRuns)
+    set {s with queue := rest, runs := if more then s.runs + 1 else s.runs}
+    return some (run, more)
 
 /-- The `curl` write-out of each transfer of a run, on its standard error (see `parseOutcome`). -/
 def writeOut : String := "%{stderr}%{urlnum} %{exitcode} %{http_code} %{errormsg}\n"
@@ -236,10 +252,17 @@ partial def finish (p : Pending) (outcome : Outcome) : BaseIO Unit := do
   else
     p.promise.resolve outcome
 
-/-- Runs the reads that wait, one run after another, until none waits. -/
-partial def runLoop : BaseIO Unit := do
-  let some run ← take
+/--
+Runs the reads that wait, one run after another, until none waits. A run that a read started
+(`gathered`) first waits `coalesceMs`; if its first run leaves reads, another run starts for them.
+-/
+partial def runLoop (gathered : Bool) : BaseIO Unit := do
+  if gathered then
+    IO.sleep coalesceMs.toUInt32
+  let some (run, more) ← take gathered
     | return
+  if more then
+    discard <| BaseIO.asTask (prio := .dedicated) (runLoop false)
   let seen ← IO.mkRef (Array.replicate run.size false)
   -- Each try counts from the start of its run: the time it waited for one is not the remote's
   let start ← IO.monoMsNow
@@ -252,17 +275,21 @@ partial def runLoop : BaseIO Unit := do
   for (p, seen) in run.zip (← seen.get) do
     unless seen do
       ended p {exitCode := 28, message := why}
-  runLoop
+  runLoop false
 
-/-- Adds `p` to the waiting reads, and starts a run if fewer than `maxRuns` go. -/
+/--
+Adds `p` to the waiting reads, and starts a run if fewer than `maxRuns` go and none waits for more
+reads (`coalesceMs`).
+-/
 partial def enqueue (p : Pending) : BaseIO Unit := do
   let start ← state.atomically do
     let s : State ← get
-    let start := decide (s.runs < maxRuns)
-    set {s with queue := s.queue.push p, runs := if start then s.runs + 1 else s.runs}
+    let start := decide (s.runs < maxRuns) && !s.gathering
+    set {s with
+      queue := s.queue.push p, runs := if start then s.runs + 1 else s.runs, gathering := s.gathering || start}
     return start
   if start then
-    discard <| BaseIO.asTask (prio := .dedicated) runLoop
+    discard <| BaseIO.asTask (prio := .dedicated) (runLoop true)
 
 end
 

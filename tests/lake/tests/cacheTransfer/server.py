@@ -23,6 +23,10 @@ a test picks one by pointing an endpoint at it (e.g. `.../corrupt/a0`):
             so a test can change it), and otherwise as `ok`
   redirect  302 to the same object path under the `--redirect` URL
   slow      as `ok`, but each `GET` is answered after 2 seconds
+  slowlisted
+            as `ok`, but the first `GET` of each object whose file name is a line
+            of the store's file `slow-objects` gets no answer (as `silent`, for
+            6 seconds), so that the client gives it up and asks again
   slowput   as `ok`, but each `PUT` is answered after 2 seconds
   oversize  mappings are normal; an artifact advertises 537138977 bytes and no body
   denyart   403 for a `GET` of an object in an `a/` directory (an artifact of the
@@ -147,6 +151,9 @@ BUSY_ONCE = set()
 # The claim paths that `resetclaimslowobj` has reset once
 RESET_CLAIM_ONCE = set()
 
+# The object paths that `slowlisted` mode has left unanswered once
+STALLED_ONCE = set()
+
 
 def first_put(parts):
     """Whether this is the first `PUT` of the object at `parts` (and records it)."""
@@ -239,6 +246,7 @@ class Mode(StrEnum):
     REDIRECT = "redirect"
     SLOW = "slow"
     OVERSIZE = "oversize"
+    SLOW_LISTED = "slowlisted"
     SLOW_PUT = "slowput"
     DENY_ART = "denyart"
     STALL_PUT = "stallput"
@@ -377,6 +385,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         if mode == Mode.SLOW:
             time.sleep(2)
+        if mode == Mode.SLOW_LISTED:
+            try:
+                with open(os.path.join(STORE, "slow-objects")) as f:
+                    listed = set(f.read().split())
+            except FileNotFoundError:
+                listed = set()
+            with LOG_LOCK:
+                stall = os.path.basename(path) in listed and path not in STALLED_ONCE
+                STALLED_ONCE.add(path)
+            if stall:
+                self.log("stalled")
+                time.sleep(6)
+                self.close_connection = True
+                return
         try:
             with open(path, "rb") as f:
                 data = f.read()

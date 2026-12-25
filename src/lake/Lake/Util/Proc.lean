@@ -25,11 +25,9 @@ public builtin_initialize buildLockHandle : IO.Ref (Option IO.FS.Handle) ← IO.
 Spawns a process. Every process Lake's own code starts is spawned here, one spawn at a time (code
 that a package's configuration runs, such as a custom target, may start processes itself). The
 processes a build spawns inherit the workspace build lock (`buildLockHandle`), so that the compilers
-of a killed Lake keep the workspace locked until they exit. A process that may outlive the build in
-a session of its own (the kept-module checker, the detached `lake cache push` of the shared remote
-cache, the cache token command, the `lean-remote` bridge of a probe of the build service) is spawned
-with `inheritBuildLock := false`: the lock is made non-inheritable for that spawn only, which no
-other spawn can overlap.
+of a killed Lake keep the workspace locked until they exit. Use `inheritBuildLock := false`
+for children that cannot publish build outputs. The lock is made non-inheritable only during
+that spawn, which no other spawn can overlap.
 -/
 public def spawnProc (args : IO.Process.SpawnArgs) (inheritBuildLock := true) :
     IO (IO.Process.Child args.toStdioConfig) :=
@@ -43,16 +41,17 @@ public def spawnProc (args : IO.Process.SpawnArgs) (inheritBuildLock := true) :
 Runs a process to completion, as `IO.Process.output` does, spawning it with `spawnProc`: its
 standard input is null or `input?`, and its standard output and error are captured.
 -/
-public def outputProc (args : IO.Process.SpawnArgs) (input? : Option String := none) :
-    IO IO.Process.Output := do
+public def outputProc (args : IO.Process.SpawnArgs) (input? : Option String := none)
+    (inheritBuildLock := true) : IO IO.Process.Output := do
   let child ←
     if let some input := input? then
-      let (stdin, child) ← (← spawnProc { args with stdout := .piped, stderr := .piped, stdin := .piped }).takeStdin
+      let (stdin, child) ← (← spawnProc
+        { args with stdout := .piped, stderr := .piped, stdin := .piped } inheritBuildLock).takeStdin
       stdin.putStr input
       stdin.flush
       pure child
     else
-      spawnProc { args with stdout := .piped, stderr := .piped, stdin := .null }
+      spawnProc { args with stdout := .piped, stderr := .piped, stdin := .null } inheritBuildLock
   let stdout ← IO.asTask child.stdout.readToEnd Task.Priority.dedicated
   let stderr ← child.stderr.readToEnd
   let exitCode ← child.wait

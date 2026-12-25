@@ -1,0 +1,50 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -3270,7 +3270,8 @@
+ `ContentHashes`. -/
+ def Module.skipOrBuildCore (mod : Module) (presetup : ModulePreSetup) (savedTrace : SavedTrace)
+     (depTrace : BuildTrace) (cacheWith? : Option Bool) (requireRecord : Bool) (line? : Option ModuleLine)
+-    (compile : Option (UsageVerdict × ModuleSetup) → Option ContentHashes → JobM α) :
++    (compile : Option (UsageVerdict × ModuleSetup) → Option ContentHashes → JobM α)
++    (replay? : Option (RemoteExec.Record → BlobReplay)) :
+     JobM (SkipOrBuildResult α) := do
+   let env ← getLakeEnv
+   if env.usageCutoff && !env.usageCutoffKeep then return .continued (← compile none none)
+@@ -3291,10 +3292,9 @@
+   let remote? ← if requireRecord then mod.usableRecord? savedTrace else pure none
+   unless (← mod.usageCutoffApplies presetup remote?) do return ← noVerdict "its outputs are missing"
+   if let some record := remote? then
+-    -- No replay: replaying a lost blob runs today's action, which can retire the record and fail the build; a module
+-    -- whose `.olean` cannot be fetched compiles instead
+-    unless (← mod.fetchRecordedOutputs? record #["olean"] savedTrace.moduleOutputDescrs? (rerunLost := false)) do
+-      return ← noVerdict "its outputs are missing"
++    unless (← mod.fetchRecordedOutputs? record #["olean"] savedTrace.moduleOutputDescrs?
++        (replay? := replay?.map fun replay _ => replay record)) do
++      return ← noVerdict "the build service did not answer"
+   -- A trace usually names no sidecar, so a restore through it brought back none that the build directory lost: those
+   -- come from the mapping of the input the trace records, before the decision reads them
+   if cacheWith? == some true then
+@@ -3346,9 +3346,10 @@
+ def Module.skipOrBuild (mod : Module) (presetup : ModulePreSetup) (savedTrace : SavedTrace)
+     (depTrace : BuildTrace) (cacheWith? : Option Bool)
+     (compile : Option (UsageVerdict × ModuleSetup) → Option ContentHashes → JobM α)
+-    (requireRecord := false) (line? : Option ModuleLine := none) :
++    (requireRecord := false) (line? : Option ModuleLine := none)
++    (replay? : Option (RemoteExec.Record → BlobReplay) := none) :
+     JobM (SkipOrBuildResult α) := do
+-  let result ← mod.skipOrBuildCore presetup savedTrace depTrace cacheWith? requireRecord line? compile
++  let result ← mod.skipOrBuildCore presetup savedTrace depTrace cacheWith? requireRecord line? compile replay?
+   if ← mod.usageIndexApplies presetup then ModuleUsage.releaseThreadMemory
+   return result
+ 
+@@ -4461,7 +4462,8 @@
+     | .ok data => if data.remote?.isSome && !data.fromArchive then savedTrace else .missing
+     | _ => savedTrace
+   match ← mod.skipOrBuild presetup decisionTrace depTrace cacheWith?
+-      (fun decided? _ => compile (decided?.map (·.2))) (requireRecord := true) (line? := some line) with
++      (fun decided? _ => compile (decided?.map (·.2))) (requireRecord := true) (line? := some line)
++      (replay? := some replay) with
+   | .continued result => return result
+   | .kept arts remote? =>
+     if let some record := remote? then
