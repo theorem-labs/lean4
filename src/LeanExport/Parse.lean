@@ -521,13 +521,14 @@ def parseFile (requireMetadata : Bool) : M Unit := do
     IO.ofExcept do
       let .obj fields ← Json.parse line | throw "Expected an export metadata record"
       let [("meta", header)] := fields.toList | throw "Expected one export metadata record"
-      let version ← (← header.getObjVal? "format").getObjValAs? String "version"
+      let getString (obj : Json) (key : String) := obj.getObjVal? key >>= Json.getStr?
+      let version ← getString (← header.getObjVal? "format") "version"
       let lean ← header.getObjVal? "lean"
-      let _ : String ← lean.getObjValAs? String "githash"
-      let _ : String ← lean.getObjValAs? String "version"
+      let _ ← getString lean "githash"
+      let _ ← getString lean "version"
       let exporter ← header.getObjVal? "exporter"
-      let _ : String ← exporter.getObjValAs? String "name"
-      let _ : String ← exporter.getObjValAs? String "version"
+      let _ ← getString exporter "name"
+      let _ ← getString exporter "version"
       let ["3", "1", patch] := version.splitOn "." | throw s!"Unsupported export format: {version}"
       unless patch.toNat?.any (fun n => toString n == patch) do
         throw s!"Unsupported export format: {version}"

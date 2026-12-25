@@ -131,10 +131,10 @@ partial def replayConstant (name : Name) : M Unit := do
           unless info.all.contains name do
             throw <| .userError s!"Inductive '{name}' is absent from its own mutual block"
           let members ← info.all.mapM fun n => do
-            let some (.inductInfo member) := (← read).newConstants[n]? |
+            let some (ConstantInfo.inductInfo member) := (← read).newConstants[n]? |
               throw <| .userError s!"Inductive block member '{n}' is missing or is not an inductive type"
             let ctors ← member.ctors.mapM fun ctor => do
-              let some (.ctorInfo val) := (← read).newConstants[ctor]? |
+              let some (ConstantInfo.ctorInfo val) := (← read).newConstants[ctor]? |
                 throw <| .userError s!"Constructor '{ctor}' is missing or is not a constructor"
               unless val.induct == n do
                 throw <| .userError s!"Constructor '{ctor}' belongs to '{val.induct}', not '{n}'"
