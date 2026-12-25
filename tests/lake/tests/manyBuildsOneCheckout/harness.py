@@ -463,7 +463,7 @@ class Checkout:
         if path.endswith(".trace"):
             # Lake's compile log includes the private staging directory used for the outputs.
             data = re.sub(
-                rb"(@WS@/\.lake/build/(?:lib/lean|ir)/[^ \t\r\n\"\\]*?)"
+                rb"(@WS@/\.lake/build/(?:lib/|(?:lib/lean|ir)/[^ \t\r\n\"\\]*?))"
                 rb"\.lake-output\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp/",
                 rb"\1.lake-output.@TMP@/",
                 data,
