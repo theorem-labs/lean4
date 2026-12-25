@@ -461,6 +461,17 @@ def parseRecInfo (json : Json) : M Unit := do
     isUnsafe,
   }
 
+private def recursorMajorType? (rec : RecursorVal) : Option Name :=
+  go rec.getMajorIdx rec.type
+where
+  go : Nat → Expr → Option Name
+    | 0, .forallE _ domain _ _ =>
+      match domain.getAppFn with
+      | .const name _ => some name
+      | _ => none
+    | n + 1, .forallE _ _ body _ => go n body
+    | _, _ => none
+
 def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
   let some root := types[0]? | fail "Empty inductive block"
   let members := types.toList
@@ -468,6 +479,8 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
   let some (ConstantInfo.inductInfo rootInfo) := constants[root]? | fail "Invalid inductive block root"
   unless recs.size == types.size + rootInfo.numNested do
     fail "Inductive block is missing or has extra recursors"
+  let baseOwners := types.foldl (fun (out : Std.HashMap Name Name) n =>
+    out.insert (.str n "rec") n) {}
   let mut expectedRecursors := Std.HashSet.ofArray (types.map (fun n => Name.str n "rec"))
   -- The kernel names nested auxiliary recursors after the first mutual member.
   for i in [0:rootInfo.numNested] do
@@ -488,6 +501,23 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
     let some (.recInfo info) := constants[name]? | fail "Invalid recursor"
     unless info.all == members && expectedRecursors.contains name do
       fail s!"Invalid recursor membership for '{name}'"
+    let owner ← match baseOwners[name]? with
+      | some owner => pure owner
+      | none =>
+        let some owner := recursorMajorType? info | fail s!"Invalid major premise for '{name}'"
+        if types.contains owner then fail s!"Expected an earlier container for '{name}'"
+        pure owner
+    let some (.inductInfo ownerInfo) := constants[owner]?
+      | fail s!"Missing recursor owner '{owner}' for '{name}'"
+    let expected := Std.HashSet.ofArray ownerInfo.ctors.toArray
+    let mut seen : Std.HashSet Name := {}
+    for rule in info.rules do
+      let some (.ctorInfo ctor) := constants[rule.ctor]?
+        | fail s!"Missing constructor '{rule.ctor}' for '{name}'"
+      unless ctor.induct == owner && expected.contains rule.ctor && !seen.contains rule.ctor do
+        fail s!"Invalid constructor '{rule.ctor}' for '{name}'"
+      seen := seen.insert rule.ctor
+    unless seen.size == expected.size do fail s!"Missing recursor rules for '{name}'"
 
 def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   let some (.arr types) := data["types"]? | fail s!"Inductive invalid, no `types`"
