@@ -12,6 +12,7 @@ import Init.Data.Array.GetLit
 import Init.Data.String.Search
 import Init.Data.String.TakeDrop
 import Init.System.IO
+import Init.While
 import Std.Internal.Parsec.String
 import Lean.Data.Json.Parser
 
@@ -48,6 +49,7 @@ structure State where
   trackInductiveBlocks : Bool := false
   requireMetadata : Bool := false
   inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
+  checkedDependencies : Std.HashSet Expr := {}
 
 abbrev M := StateT State <| IO
 
@@ -102,10 +104,41 @@ def addRecursorRule (ridx : Nat) (r : Lean.RecursorRule) : M Unit := do
     fail s!"RecursorRule index {ridx} bound twice"
   modify fun s => { s with recursorRuleMap := s.recursorRuleMap.insert ridx r }
 
+def pushExprChildren (e : Expr) (pending : List Expr) : List Expr :=
+  match e with
+  | .forallE _ domain body _ | .lam _ domain body _ => domain :: body :: pending
+  | .letE _ type value body _ => type :: value :: body :: pending
+  | .app fn arg => fn :: arg :: pending
+  | .mdata _ body | .proj _ _ body => body :: pending
+  | _ => pending
+
+partial def checkDependencies (declaration : Name) (unavailable : Std.HashSet Name)
+    (pending : List Expr) : M Unit := do
+  let e :: rest := pending | return
+  if (← get).checkedDependencies.contains e then
+    return ← checkDependencies declaration unavailable rest
+  let dependency := match e with
+    | .const name _ | .proj name _ _ => some name
+    | _ => none
+  if let some name := dependency then
+    if unavailable.contains name || !(← get).constMap.contains name then
+      fail s!"Invalid export dependency: '{declaration}' references '{name}' before it is declared"
+  -- The permitted declarations only grow between walks, including within a block.
+  modify fun s => { s with checkedDependencies := s.checkedDependencies.insert e }
+  checkDependencies declaration unavailable (pushExprChildren e rest)
+
 @[inline]
 def addConst (name : Lean.Name) (d : Lean.ConstantInfo) : M Unit := do
   if (← get).constMap.contains name then
     fail s!"Duplicate declaration: {name}"
+  if (← get).requireMetadata then
+    let roots := match d with
+      | .defnInfo info => [info.type, info.value]
+      | .thmInfo info => [info.type, info.value]
+      | .opaqueInfo info => [info.type, info.value]
+      | .inductInfo _ | .ctorInfo _ | .recInfo _ => []
+      | _ => [d.type]
+    checkDependencies name {} roots
   modify fun s => {
     s with
       constMap := s.constMap.insert name d
@@ -461,7 +494,7 @@ def parseRecInfo (json : Json) : M Unit := do
     isUnsafe,
   }
 
-private def recursorMajorType? (rec : RecursorVal) : Option Name :=
+def recursorMajorType? (rec : RecursorVal) : Option Name :=
   go rec.getMajorIdx rec.type
 where
   go : Nat → Expr → Option Name
@@ -471,6 +504,49 @@ where
       | _ => none
     | n + 1, .forallE _ _ body _ => go n body
     | _, _ => none
+
+def pushConstructorFields (numParams : Nat) (type : Expr) (fields : List Expr) : List Expr :=
+  match type with
+  | .forallE _ domain body _ =>
+    if numParams == 0 then pushConstructorFields 0 body (domain :: fields)
+    else pushConstructorFields (numParams - 1) body fields
+  | .mdata _ body => pushConstructorFields numParams body fields
+  | _ => fields
+
+def checkAuxiliaryOwners (types ctors : Array Name) (numParams : Nat)
+    (needed : Std.HashSet Name) : M Unit := do
+  if needed.isEmpty then return
+  let constants := (← get).constMap
+  let mut pending := []
+  for name in ctors do
+    let some (.ctorInfo ctor) := constants[name]? | fail "Invalid constructor"
+    pending := pushConstructorFields numParams ctor.type pending
+  let mut needed := needed
+  let mut checked : Std.HashSet Expr := {}
+  let mut reached := Std.HashSet.ofArray types
+  while let e :: rest := pending do
+    pending := rest
+    if checked.contains e then continue
+    checked := checked.insert e
+    if let .const name _ := e then
+      if !reached.contains name then
+        if let some (.inductInfo ind) := constants[name]? then
+          for name in ind.all do
+            if reached.contains name then continue
+            reached := reached.insert name
+            needed := needed.erase name
+            if needed.isEmpty then return
+            let some (.inductInfo member) := constants[name]?
+              | fail s!"Missing mutual member '{name}' of an earlier container"
+            -- Substitution can only introduce names already present in the
+            -- parameter terms. Visit the earlier fields to find any new names.
+            for ctorName in member.ctors do
+              let some (.ctorInfo ctor) := constants[ctorName]?
+                | fail s!"Missing constructor '{ctorName}' of an earlier container"
+              pending := pushConstructorFields member.numParams ctor.type pending
+    pending := pushExprChildren e pending
+  if let some owner := needed.toArray[0]? then
+    fail s!"Auxiliary recursor owner '{owner}' does not occur in the constructor field closure"
 
 def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
   let some root := types[0]? | fail "Empty inductive block"
@@ -488,7 +564,7 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
   let mut owners : Std.HashMap Name Name := {}
   for name in types do
     let some (.inductInfo info) := constants[name]? | fail "Invalid inductive member"
-    unless info.all == members && info.numNested == rootInfo.numNested do
+    unless info.all == members do
       fail s!"Invalid mutual membership for '{name}'"
     for ctor in info.ctors do
       if owners.contains ctor then fail s!"Repeated constructor '{ctor}' in inductive block"
@@ -497,16 +573,18 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
   for name in ctors do
     let some (.ctorInfo info) := constants[name]? | fail "Invalid constructor"
     unless owners[name]? == some info.induct do fail s!"Invalid constructor owner for '{name}'"
+  let mut auxiliaryOwners : Std.HashSet Name := {}
   for name in recs do
     let some (.recInfo info) := constants[name]? | fail "Invalid recursor"
     unless info.all == members && expectedRecursors.contains name do
       fail s!"Invalid recursor membership for '{name}'"
-    let owner ← match baseOwners[name]? with
-      | some owner => pure owner
-      | none =>
-        let some owner := recursorMajorType? info | fail s!"Invalid major premise for '{name}'"
-        if types.contains owner then fail s!"Expected an earlier container for '{name}'"
-        pure owner
+    let some owner := recursorMajorType? info | fail s!"Invalid major premise for '{name}'"
+    match baseOwners[name]? with
+    | some expected =>
+      unless owner == expected do fail s!"Invalid base recursor owner '{owner}' for '{name}'"
+    | none =>
+      if types.contains owner then fail s!"Expected an earlier container for '{name}'"
+      auxiliaryOwners := auxiliaryOwners.insert owner
     let some (.inductInfo ownerInfo) := constants[owner]?
       | fail s!"Missing recursor owner '{owner}' for '{name}'"
     let expected := Std.HashSet.ofArray ownerInfo.ctors.toArray
@@ -518,6 +596,26 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
         fail s!"Invalid constructor '{rule.ctor}' for '{name}'"
       seen := seen.insert rule.ctor
     unless seen.size == expected.size do fail s!"Missing recursor rules for '{name}'"
+  checkAuxiliaryOwners types ctors rootInfo.numParams auxiliaryOwners
+  let mut unavailable := Std.HashSet.ofArray (types ++ ctors ++ recs)
+  for name in types do
+    let some info := constants[name]? | fail "Invalid inductive member"
+    checkDependencies name unavailable [info.type]
+  for name in types do
+    unavailable := unavailable.erase name
+  for name in ctors do
+    let some info := constants[name]? | fail "Invalid constructor"
+    checkDependencies name unavailable [info.type]
+  for name in ctors do
+    unavailable := unavailable.erase name
+  for name in recs do
+    let some info := constants[name]? | fail "Invalid recursor"
+    checkDependencies name unavailable [info.type]
+  -- All generated recursors may appear in a computation rule of this block.
+  for name in recs do
+    let some (.recInfo info) := constants[name]? | fail "Invalid recursor"
+    for rule in info.rules do
+      checkDependencies name {} [rule.rhs]
 
 def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   let some (.arr types) := data["types"]? | fail s!"Inductive invalid, no `types`"
