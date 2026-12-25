@@ -407,6 +407,36 @@ def normalize(data: bytes, roots: list[tuple[str, str]]) -> bytes:
     return data
 
 
+class _RefusedTrace(ValueError):
+    pass
+
+
+def _no_duplicates(pairs: list) -> dict:
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise _RefusedTrace(f"duplicate key {k!r}")
+        d[k] = v
+    return d
+
+
+def _refuse(token: str):
+    raise _RefusedTrace(f"non-integer number {token!r}")
+
+
+def canonical_trace(data: bytes) -> Optional[bytes]:
+    """A `.trace` file's JSON with Lake's pretty-printing whitespace removed, or None if it is not
+    valid UTF-8 JSON, repeats a key, or holds a float, NaN or infinity (traces hold none). Every
+    key, string, array element and number is kept, in its order: line wrapping depends on path
+    lengths, so two clean traces of the same bytes can differ only in whitespace."""
+    try:
+        obj = json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates,
+                         parse_float=_refuse, parse_constant=_refuse)
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (UnicodeDecodeError, json.JSONDecodeError, _RefusedTrace, ValueError):
+        return None
+
+
 def file_class(suffix: str) -> str:
     if suffix.endswith(".trace"):
         return "trace"
@@ -438,6 +468,11 @@ class Checkout:
                 rb"\1.lake-output.@TMP@/",
                 data,
             )
+            canon = canonical_trace(data)
+            if canon is None:
+                # Refused: unique per path, so it never equals the other side and the file fails.
+                return f"refused-trace:{path}"
+            return sha256_bytes(canon)
         return sha256_bytes(data)
 
     def files(self, mod: str) -> dict[str, str]:
