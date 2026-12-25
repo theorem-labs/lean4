@@ -20,11 +20,12 @@ the (d) mutations use).
 
 Plugins: every `assertions/*.py` beside this file and each `--plugin FILE` defines `register(reg)`,
 which calls `reg.add(name, letter, doc, check, applies=None, mutation=reg.Mutation(name, fault,
-configure=None, plant=None))` and/or `reg.hook(when, fn)` with when in before_builds, at_barrier,
-after_builds. `check(ctx)` returns `reg.Outcome(status, detail, evidence)`, status in pass, fail,
+configure=None, plant=None))` (or `mutations=[...]` for several) and/or `reg.hook(when, fn)` with
+when in before_builds, at_barrier, after_builds. `check(ctx)` returns `reg.Outcome(status, detail, evidence)`, status in pass, fail,
 skip, info, error; an exception is reported as error, never pass. `configure(cfg) -> cfg` runs
 before the builds; `plant(ctx)` after them, before the checks. `--self-test` runs one control run,
-then one run per mutation; a mutation is caught only if its own assertion reports fail. See
+then one run per mutation; a mutation is caught only if its own assertion reports fail and
+its plant did not raise. See
 `RunContext` for what a check can read. Env files (`--env-file`, `--ref-env-file`): `KEY=VALUE`,
 `KEY=`, `-KEY`, `#` comments; values may use {build}, {run_dir}, {ws}, {cache}, {work_dir}, expanded
 per build (e.g. one `LAKE_REMOTE_EXEC_LOG` or `LAKE_USAGE_DECISIONS` file per build).
@@ -215,6 +216,9 @@ class Mutation:
     fault: str
     configure: Optional[Callable[["Config"], "Config"]] = None
     plant: Optional[Callable[["RunContext"], None]] = None
+    # Runs right after the first cohort (concurrent + late builds) exits, before the snapshot
+    # and before any --after-builds build.
+    plant_first: Optional[Callable[["RunContext"], None]] = None
 
 
 @dataclasses.dataclass
@@ -224,7 +228,7 @@ class Assertion:
     doc: str
     check: Callable[["RunContext"], Outcome]
     applies: Callable[["Config"], bool]
-    mutation: Optional[Mutation]
+    mutations: list
     source: str
 
 
@@ -238,10 +242,11 @@ class Registry:
         self._source = "harness.py"
 
     def add(self, name: str, letter: str, doc: str, check: Callable, applies: Optional[Callable] = None,
-            mutation: Optional[Mutation] = None) -> None:
+            mutation: Optional[Mutation] = None, mutations: Optional[list] = None) -> None:
         if name in self.items:
             raise SystemExit(f"assertion {name!r} registered twice ({self.items[name].source}, {self._source})")
-        self.items[name] = Assertion(name, letter, doc, check, applies or (lambda cfg: True), mutation, self._source)
+        muts = ([mutation] if mutation else []) + list(mutations or [])
+        self.items[name] = Assertion(name, letter, doc, check, applies or (lambda cfg: True), muts, self._source)
 
     HOOKS = ("before_builds", "at_barrier", "after_builds")
 
@@ -412,10 +417,12 @@ def file_class(suffix: str) -> str:
 class Checkout:
     """A workspace + its cache, read with paths normalized to tokens."""
 
-    def __init__(self, ws: str, cache: str):
+    def __init__(self, ws: str, cache: str, aliases: tuple = ()):
         self.ws, self.cache = ws, cache
         self.roots = [(ws, "@WS@"), (os.path.realpath(ws), "@WS@"), (cache, "@CACHE@"),
                       (os.path.realpath(cache), "@CACHE@")]
+        for path, token in aliases:  # a snapshot's files still name the paths they were built at
+            self.roots += [(path, token), (os.path.realpath(path), token)]
 
     def norm_sha256(self, path: str) -> str:
         with open(path, "rb") as f:
@@ -592,6 +599,7 @@ class RunContext:
         self.envs: list[dict] = []
         self.graph = graph(cfg)
         self.notes: list[str] = []
+        self.first: Optional[dict] = None  # first-cohort snapshot, taken only when --after-builds > 0
 
     # helpers for assertions
     def oracle(self, states: Optional[list[int]] = None) -> dict[str, dict[str, dict]]:
@@ -708,6 +716,16 @@ def run_once(cfg: Config, index: int, oracle: Oracle, reg: Registry, mutation: O
         b["wall_s"] = round(time.monotonic() - t0, 3)
         b["ended_at"] = now()
         logf.close()
+    plant_error = None
+    if mutation and mutation.plant_first:
+        try:
+            mutation.plant_first(ctx)
+            ctx.notes.append(f"planted after the first cohort: {mutation.fault}")
+        except Exception as e:
+            plant_error = f"{type(e).__name__}: {e}"
+            ctx.notes.append(f"plant failed: {plant_error}")
+    if cfg.after_builds > 0:
+        ctx.first = snapshot_first_cohort(ctx)
     # Optional later builds in the same checkout, one at a time, after the N have exited.
     for j in range(cfg.after_builds):
         i = len(ctx.builds)
@@ -733,8 +751,12 @@ def run_once(cfg: Config, index: int, oracle: Oracle, reg: Registry, mutation: O
     ctx.compiles = count_compiles(ctx)
     reg.run_hooks("after_builds", ctx)
     if mutation and mutation.plant:
-        mutation.plant(ctx)
-        ctx.notes.append(f"planted: {mutation.fault}")
+        try:
+            mutation.plant(ctx)
+            ctx.notes.append(f"planted: {mutation.fault}")
+        except Exception as e:  # a fault that was not planted cannot count as caught
+            plant_error = f"{type(e).__name__}: {e}"
+            ctx.notes.append(f"plant failed: {plant_error}")
     results = []
     for a in reg.items.values():
         if a.name not in cfg.assertions:
@@ -752,8 +774,10 @@ def run_once(cfg: Config, index: int, oracle: Oracle, reg: Registry, mutation: O
         results.append({"name": a.name, "letter": a.letter, "status": o.status, "detail": o.detail,
                         "evidence": o.evidence})
     ok = all(r["status"] in ("pass", "info", "skip") for r in results)
-    return {"index": index, "dir": run_dir, "pass": ok, "builds": ctx.builds, "barrier": ctx.barrier,
-            "compiles": ctx.compiles, "notes": ctx.notes, "assertions": results}
+    return {"index": index, "dir": run_dir, "pass": ok and not plant_error, "builds": ctx.builds,
+            "barrier": ctx.barrier, "compiles": ctx.compiles, "notes": ctx.notes, "plant_error": plant_error,
+            "first_cohort": ({"dir": ctx.first["dir"], "at": ctx.first["at"]} if ctx.first else None),
+            "assertions": results}
 
 
 def count_compiles(ctx: RunContext) -> dict:
@@ -779,28 +803,87 @@ def count_compiles(ctx: RunContext) -> dict:
 # Built-in assertions
 
 
+# The two forms Lake prints (r25: "; its outputs were discarded (...)", r24.12: " (...)").
+SOURCE_CHANGED_LINE = re.compile(r"error: (\S+): " + re.escape(SOURCE_CHANGED) + r"(?:"
+                                 + re.escape("; its outputs were discarded (build again to compile the current version)")
+                                 + "|" + re.escape(" (build again to compile the current version)") + ")")
+BUILD_FAILED_LINE = "error: build failed"
+
+
+def source_changed_only(text: str, edited: set) -> tuple[bool, list[str]]:
+    """Whether a failed build's log shows nothing but Lake's source-change diagnostic for files the
+    harness edited, plus Lake's `error: build failed` summary. Returns the lines that disqualify it.
+    Every `error` line counts; `trace:` lines (`-v` command echoes, whose paths may contain any
+    word) are not diagnostics."""
+    bad, changed = [], 0
+    for raw in text.splitlines():
+        ln = raw.strip()
+        low = ln.lower()
+        if ln == BUILD_FAILED_LINE or low.startswith("trace:"):
+            continue
+        m = SOURCE_CHANGED_LINE.fullmatch(ln)
+        if m:
+            if m.group(1) in edited:
+                changed += 1
+            else:
+                bad.append(ln)
+            continue
+        if low.startswith("error") or any(w in low for w in ("permission denied", "uncaught exception", "panic")):
+            bad.append(ln)
+    if not changed:
+        bad.append("(no source-change diagnostic for an edited file)")
+    return not bad, bad
+
+
 def check_exit_ok(ctx: RunContext) -> Outcome:
     bad, allowed = [], []
-    edited = tuple(f"{LIB}/{m}.lean" for m in edited_files(ctx.cfg.builds))
+    edited = {e["file"] for e in ctx.barrier.get("edits", [])}
     for b in ctx.builds:
         if b["exit"] == 0:
             continue
         text = ctx.log(b["index"])
         errs = [ln.strip() for ln in text.splitlines() if "error" in ln.lower()][:3]
-        changed = [ln for ln in text.splitlines() if SOURCE_CHANGED in ln]
-        only_changed = (ctx.cfg.edits == "barrier" and changed and "permission denied" not in text.lower()
-                        and all(any(e in ln for e in edited) for ln in changed))
+        only, why = source_changed_only(text, edited) if (ctx.cfg.edits == "barrier" and b["exit"] == 1) \
+            else (False, ["not an edits=barrier build that exited 1"])
         rec = {"build": b["index"], "exit": b["exit"], "errors": errs}
-        if only_changed and ctx.cfg.allow_source_changed:
+        if only and ctx.cfg.allow_source_changed:
             allowed.append(rec)
         else:
-            rec["source_changed_only"] = bool(only_changed)
+            rec["source_changed_only"] = only
+            rec["disqualified_by"] = why[:3]
             bad.append(rec)
-    ev = {"failed": bad, "allowed_source_changed": allowed, "exits": [b["exit"] for b in ctx.builds]}
+    ev = {"failed": bad, "allowed_source_changed": allowed, "exits": [b["exit"] for b in ctx.builds],
+          "edited": sorted(edited)}
     if bad:
         return Outcome("fail", f"{len(bad)}/{len(ctx.builds)} builds exited non-zero; first: {bad[0]}", ev)
     return Outcome("pass", f"{len(ctx.builds)} builds exited 0" +
                    (f" ({len(allowed)} allowed source-changed)" if allowed else ""), ev)
+
+
+def mut_mixed_failure(cfg: Config) -> Config:
+    cfg = copy.copy(cfg)
+    cfg.edits, cfg.allow_source_changed = "barrier", True
+    return cfg
+
+
+def plant_mixed_failure(ctx: RunContext) -> None:
+    """One build fails with a source-change line AND a real error; another fails with the
+    source-change line only, which --allow-source-changed must still accept."""
+    edited = [e["file"] for e in ctx.barrier.get("edits", [])]
+    if not edited:
+        raise RuntimeError("the barrier was not reached, so no file was edited to name")
+    changed = f"error: {edited[0]}: {SOURCE_CHANGED}; its outputs were discarded (build again to compile the current version)"
+    pure = next((b for b in ctx.builds if b["exit"] == 1 and SOURCE_CHANGED in ctx.log(b["index"])), None)
+    if pure is None:
+        pure = ctx.builds[0]
+        pure["exit"] = 1
+        with open(pure["log"], "a") as f:
+            f.write(f"{changed}\n{BUILD_FAILED_LINE}\n")
+    mixed = next(b for b in ctx.builds if b is not pure)
+    mixed["exit"] = 1
+    leaf = mixed["target"].split()[0].replace(".", "/") + ".lean"
+    with open(mixed["log"], "a") as f:
+        f.write(f"{changed}\nerror: {leaf}:4:0: unknown identifier 'mbocPlanted'\n{BUILD_FAILED_LINE}\n")
 
 
 def expected_modules(ctx: RunContext) -> tuple[list[str], dict[str, str]]:
@@ -1040,9 +1123,79 @@ def plant_foreign_cache_entry(ctx: RunContext) -> None:
         json.dump(ent, f)
 
 
+def snapshot_first_cohort(ctx: RunContext) -> dict:
+    """Copy the checkout's build outputs and the cache's entries and artifacts as the first cohort
+    left them, before any --after-builds build can repair or replace them."""
+    d = os.path.join(ctx.run_dir, "first-cohort")
+    ws2, cache2 = os.path.join(d, "ws"), os.path.join(d, "cache")
+    os.makedirs(ws2)
+    os.makedirs(cache2)
+    build = os.path.join(ctx.ws, ".lake", "build")
+    if os.path.isdir(build):
+        shutil.copytree(build, os.path.join(ws2, ".lake", "build"), symlinks=True,
+                        ignore=shutil.ignore_patterns("*.lock"))
+    for sub in ("outputs", "artifacts"):
+        p = os.path.join(ctx.cache_dir, sub)
+        if os.path.isdir(p):
+            shutil.copytree(p, os.path.join(cache2, sub), symlinks=True)
+    co = Checkout(ws2, cache2, aliases=((ctx.ws, "@WS@"), (ctx.cache_dir, "@CACHE@")))
+    return {"dir": d, "at": now(), "checkout": co, "builds": copy.deepcopy(ctx.builds)}
+
+
+def check_first_cohort(ctx: RunContext) -> Outcome:
+    """(b) and (d) on the first-cohort snapshot: what the concurrent (and late) builds left, before
+    any after build. The post-recovery checks still run on the final state."""
+    fc = ctx.first
+    if fc is None:
+        return Outcome("skip", "no --after-builds, so the final-state checks already read the first cohort")
+    view = copy.copy(ctx)
+    view.checkout, view.builds = fc["checkout"], fc["builds"]
+    view.ws, view.cache_dir = fc["checkout"].ws, fc["checkout"].cache
+    subs = {"outputs_match_solo": check_outputs_match_solo, "source_binding": check_source_binding}
+    if ctx.cfg.cache == "on":
+        subs["cache_integrity"] = check_cache_integrity
+    res = {}
+    for k, fn in subs.items():
+        try:
+            res[k] = fn(view)
+        except Exception as e:
+            res[k] = Outcome("error", f"{type(e).__name__}: {e}")
+    ev = {"snapshot": fc["dir"], "at": fc["at"],
+          "checks": {k: {"status": o.status, "detail": o.detail, "evidence": o.evidence} for k, o in res.items()}}
+    bad = {k: o for k, o in res.items() if o.status == "fail"}
+    if bad:
+        k = next(iter(bad))
+        return Outcome("fail", f"first cohort, before any after build: {k}: {bad[k].detail}", ev)
+    err = {k: o for k, o in res.items() if o.status == "error"}
+    if err:
+        k = next(iter(err))
+        return Outcome("error", f"first cohort: {k}: {err[k].detail}", ev)
+    return Outcome("pass", "first cohort, before any after build: " +
+                   "; ".join(f"{k} pass" for k in res), ev)
+
+
+def mut_first_cohort_damage(cfg: Config) -> Config:
+    cfg = copy.copy(cfg)
+    cfg.after_builds = max(1, cfg.after_builds)
+    cfg.cache = "off"  # with the cache on, today's Lake answers a lost trace by reusing the cache entry
+    return cfg
+
+
+def plant_first_cohort_damage(ctx: RunContext) -> None:
+    """Remove the first cohort's Proj/Mid.trace. With the cache off, the after build sees no trace
+    for Mid and compiles it again, so the final state is repaired and only the first-cohort check
+    can see the damage. (Not usable as this fault on the r25 fork: a removed .olean, which an
+    after build of up-to-date targets does not notice; and a removed trace with the cache on,
+    which the after build answers with `Reused`, a synthetic trace and no .olean or .c.)"""
+    os.unlink(os.path.join(ctx.ws, ".lake", "build", "lib", "lean", LIB, "Mid.trace"))
+
+
 def builtin(reg: Registry) -> None:
     reg.add("exit_ok", "a", "every build exits 0", check_exit_ok,
-            mutation=Mutation("bad_target", "build 0 asks for a module that does not exist", configure=mut_bad_target))
+            mutations=[Mutation("bad_target", "build 0 asks for a module that does not exist", configure=mut_bad_target),
+                       Mutation("mixed_failure", "edits=barrier --allow-source-changed: one build's log gets a source-change "
+                                "line plus a real error (must fail); another gets the source-change line only (must pass)",
+                                configure=mut_mixed_failure, plant=plant_mixed_failure)])
     reg.add("outputs_match_solo", "b", "checkout build files byte-identical to a clean solo build of the same bytes",
             check_outputs_match_solo,
             mutation=Mutation("flip_olean_byte", "one byte of the checkout's Proj/Mid.olean flipped (copy + rename)",
@@ -1059,6 +1212,11 @@ def builtin(reg: Registry) -> None:
             check_cache_integrity, applies=lambda cfg: cfg.cache == "on",
             mutation=Mutation("foreign_cache_entry", "Core's cache entry rewritten to artifacts of other Core bytes",
                               plant=plant_foreign_cache_entry))
+    reg.add("first_cohort", "d", "(b) and (d) on the checkout and cache as the first cohort left them, before any after build",
+            check_first_cohort, applies=lambda cfg: cfg.after_builds > 0,
+            mutation=Mutation("first_cohort_damage_repaired", "cache off; Proj/Mid.trace removed after the first "
+                              "cohort; one after build compiles Mid again", configure=mut_first_cohort_damage,
+                              plant_first=plant_first_cohort_damage))
     reg.add("wall_time", "e", "per-build wall time (report only)", check_wall_time)
 
 
@@ -1131,7 +1289,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         reg.load_plugin(p)
     if a.list_assertions:
         for x in reg.items.values():
-            m = f"{x.mutation.name}: {x.mutation.fault}" if x.mutation else "-"
+            m = "; ".join(f"{mu.name}: {mu.fault}" for mu in x.mutations) or "-"
             print(f"{x.name}\t({x.letter})\t{x.doc}\tmutation {m}\t[{x.source}]")
         return 0
     if not a.lake or not a.report:
@@ -1181,20 +1339,23 @@ def main(argv: Optional[list[str]] = None) -> int:
             st = {"control": {"pass": ctl[0]["pass"], "assertions": {x["name"]: x["status"] for x in ctl[0]["assertions"]}},
                   "mutations": []}
             report["runs"] = ctl
-            for x in reg.items.values():
-                if x.name not in names or not x.mutation or not x.applies(cfg):
+            for x, mu in [(x, mu) for x in reg.items.values() for mu in x.mutations]:
+                if x.name not in names:
                     continue
-                mc = x.mutation.configure(cfg) if x.mutation.configure else copy.copy(cfg)
-                mc.mutation = x.mutation.name
+                mc = mu.configure(cfg) if mu.configure else copy.copy(cfg)
+                if not x.applies(mc):
+                    continue
+                mc.mutation = mu.name
                 mo = Oracle(mc) if (mc.cache != cfg.cache) else oracle
                 if mo is not oracle:
-                    mo.dir = os.path.join(work, f"ref-{x.mutation.name}")
-                r = run_arm(mc, reg, mo, x.mutation, 1)[0]
+                    mo.dir = os.path.join(work, f"ref-{mu.name}")
+                r = run_arm(mc, reg, mo, mu, 1)[0]
                 own = next((y for y in r["assertions"] if y["name"] == x.name), None)
-                st["mutations"].append({"assertion": x.name, "mutation": x.mutation.name, "fault": x.mutation.fault,
+                st["mutations"].append({"assertion": x.name, "mutation": mu.name, "fault": mu.fault,
                                         "status_under_fault": own["status"] if own else None,
                                         "detail": own["detail"] if own else None,
-                                        "caught": bool(own and own["status"] == "fail"),
+                                        "plant_error": r.get("plant_error"),
+                                        "caught": bool(own and own["status"] == "fail" and not r.get("plant_error")),
                                         "other_assertions": {y["name"]: y["status"] for y in r["assertions"]},
                                         "dir": r["dir"]})
             st["pass"] = st["control"]["pass"] and all(m["caught"] for m in st["mutations"])
@@ -1204,11 +1365,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             mut = None
             if a.mutation:
-                mut = next((x.mutation for x in reg.items.values() if x.mutation and x.mutation.name == a.mutation), None)
+                mut = next((mu for x in reg.items.values() for mu in x.mutations if mu.name == a.mutation), None)
                 if mut is None:
                     ap.error(f"unknown mutation {a.mutation}")
                 cfg = mut.configure(cfg) if mut.configure else cfg
                 cfg.mutation = mut.name
+                oracle.cfg = cfg  # a mutation may change the cache setting the oracle must match
             report["runs"] = run_arm(cfg, reg, oracle, mut, cfg.runs)
             report["summary"] = summarize(report["runs"])
             rc = 0 if report["summary"]["pass"] else 1
