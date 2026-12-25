@@ -46,6 +46,7 @@ structure State where
   constMap : Std.HashMap Lean.Name Lean.ConstantInfo := {}
   constOrder : Array Lean.Name := #[]
   trackInductiveBlocks : Bool := false
+  requireMetadata : Bool := false
   inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
 
 abbrev M := StateT State <| IO
@@ -457,6 +458,28 @@ def parseRecInfo (json : Json) : M Unit := do
     isUnsafe,
   }
 
+def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
+  if types.isEmpty then fail "Empty inductive block"
+  let members := Std.HashSet.ofArray types
+  let sameMembers (names : List Name) :=
+    names.length == members.size && (Std.HashSet.ofArray names.toArray).size == members.size &&
+      names.all members.contains
+  let constants := (← get).constMap
+  let mut owners : Std.HashMap Name Name := {}
+  for name in types do
+    let some (.inductInfo info) := constants[name]? | fail "Invalid inductive member"
+    unless sameMembers info.all do fail s!"Invalid mutual membership for '{name}'"
+    for ctor in info.ctors do
+      if owners.contains ctor then fail s!"Repeated constructor '{ctor}' in inductive block"
+      owners := owners.insert ctor name
+  unless owners.size == ctors.size do fail "Inductive block is missing or has extra constructors"
+  for name in ctors do
+    let some (.ctorInfo info) := constants[name]? | fail "Invalid constructor"
+    unless owners[name]? == some info.induct do fail s!"Invalid constructor owner for '{name}'"
+  for name in recs do
+    let some (.recInfo info) := constants[name]? | fail "Invalid recursor"
+    unless sameMembers info.all do fail s!"Invalid recursor membership for '{name}'"
+
 def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   let some (.arr types) := data["types"]? | fail s!"Inductive invalid, no `types`"
   let some (.arr ctors) := data["ctors"]? | fail s!"Inductive invalid, no `ctors`"
@@ -465,6 +488,12 @@ def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   types.forM parseInductInfo
   ctors.forM parseCtorInfo
   recs.forM parseRecInfo
+  if (← get).requireMetadata then
+    let order := (← get).constOrder
+    let ctorStart := start + types.size
+    let recStart := ctorStart + ctors.size
+    validateInductiveBlock (order.extract start ctorStart) (order.extract ctorStart recStart)
+      (order.extract recStart order.size)
   if (← get).trackInductiveBlocks then
     let order := (← get).constOrder
     let some root := order[start]? | fail "Empty inductive block"
@@ -540,7 +569,7 @@ end Parse
 
 public def parseStream (stream : IO.FS.Stream) (trackInductiveBlocks := false)
     (requireMetadata := false) : IO ExportedEnv := do
-  let (_, state) ← StateT.run (Parse.parseFile requireMetadata) { stream, trackInductiveBlocks }
+  let (_, state) ← StateT.run (Parse.parseFile requireMetadata) { stream, trackInductiveBlocks, requireMetadata }
   let { constMap, constOrder, inductiveBlocks, .. } := state
   return {
     constMap,

@@ -97,3 +97,11 @@ code=0
 leanchecker --from-export --report-rejections report-fixtures/dependent.ndjson > "$report" || code=$?
 [[ $code == 1 && $(cat "$report") == '{"failed":["first","second"]}' ]] ||
     fail "a replay-blocked dependent is not a separate rejection: $(cat "$report")"
+
+for malformed in duplicate-payload-mutual-member duplicate-constructor cross-record-member empty-record; do
+    ( unset LEAN_ABORT_ON_PANIC; refuse_export "report-fixtures/$malformed.ndjson" )
+    LEAN_ABORT_ON_PANIC=1 refuse_export "report-fixtures/$malformed.ndjson"
+done
+leanchecker --from-export --report-rejections report-fixtures/clean.ndjson > "$report" ||
+    fail "the complete inductive block was refused"
+[[ $(cat "$report") == '{"failed":[]}' ]] || fail "incorrect complete-block control: $(cat "$report")"
