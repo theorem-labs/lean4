@@ -62,7 +62,8 @@ def checkExport (args : List String) (silent : Bool) (reportRejections := false)
   let [exportFile] := args |
     throw <| IO.userError s!"Exactly one export file expected but got: {args}"
   IO.FS.withFile exportFile .read fun handle => do
-    let exportEnv ← LeanExport.parseStream (.ofHandle handle) (requireMetadata := reportRejections)
+    let exportEnv ← LeanExport.parseStream (.ofHandle handle)
+      (trackInductiveBlocks := reportRejections) (requireMetadata := reportRejections)
     let env ← Lean.mkEmptyEnvironment
     let mut kernelEnv := env.toKernelEnv
     let origConstMap := exportEnv.constMap
@@ -71,12 +72,22 @@ def checkExport (args : List String) (silent : Bool) (reportRejections := false)
     let quotTargets := [`Quot.mk, `Quot.lift, `Quot.ind]
     let kernelConstMap := quotTargets.foldl (init := origConstMap) (·.erase ·)
     if reportRejections then
-      let (checked, rejected) ← kernelEnv.replayWithRejections kernelConstMap
-      let rejected := (`Quot :: quotTargets).foldl (init := rejected) fun bad name =>
-        match origConstMap[name]? with
-        | some info => if checked.find? name != some info then bad.insert name else bad
-        | none => bad
-      let failed := (rejected.toArray.filter origConstMap.contains).map (·.toString (escape := false))
+      let mut inductives : Std.HashMap Name (Array Name) := {}
+      let mut quotCount := 0
+      for name in exportEnv.constOrder do
+        if let some root := exportEnv.inductiveBlocks[name]? then
+          inductives := inductives.insert root ((inductives[root]?.getD #[]).push name)
+        if let some (.quotInfo _) := origConstMap[name]? then
+          quotCount := quotCount + 1
+      let mut blocks := inductives.toList.map Prod.snd
+      if quotCount != 0 then
+        let quotNames := (`Quot :: quotTargets).toArray
+        unless quotCount == quotNames.size && quotNames.all (fun name =>
+          match origConstMap[name]? with | some (.quotInfo _) => true | _ => false) do
+          throw <| IO.userError "Incomplete or invalid quotient block"
+        blocks := quotNames :: blocks
+      let (_, rejected) ← kernelEnv.replayWithRejections origConstMap blocks
+      let failed := rejected.toArray.map (·.toString (escape := false))
       IO.println (Json.mkObj [("failed", toJson (failed.qsort (· < ·)))]).compress
       return if failed.isEmpty then 0 else 1
     try

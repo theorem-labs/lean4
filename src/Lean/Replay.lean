@@ -33,6 +33,8 @@ namespace Replay
 structure Context where
   newConstants : Std.HashMap Name ConstantInfo
   collectRejections : Bool := false
+  derivedOwners : Std.HashMap Name Name := {}
+  derivedBlocks : Std.HashMap Name (Array Name) := {}
 
 structure State where
   env : Kernel.Environment
@@ -58,32 +60,64 @@ def isTodo (name : Name) : M Bool := do
 def throwKernelException (ex : Kernel.Exception) : M Unit := do
   throw <| .userError <| (← ex.toMessageData {} |>.toString)
 
-def reject (names : List Name) (message : IO.Error) : M Unit := do
-  if (← read).collectRejections then
-    modify fun s => { s with rejected := names.foldl (fun acc n => acc.insert n) s.rejected }
-  else
-    throw message
+def hasRejectedDependency (deps : NameSet) : M Bool := do
+  let s ← get
+  for n in deps do
+    if s.rejected.contains n || s.blocked.contains n then return true
+  return false
+
+def block (names : Array Name) : M Unit :=
+  modify fun s => { s with blocked := names.foldl (·.insert ·) s.blocked }
+
+/-- Verify a kernel insertion against the records for its complete derived block.
+The persistent-map delta visits only newly inserted constants in ordinary replay. -/
+def checkDerivedBlock (before after : Kernel.Environment) (expected : Array Name) : M Unit := do
+  let old := before.constants
+  let new := after.constants
+  let mut added := new.map₂.foldlNewEntries (fun acc n _ => acc.push n) old.map₂ #[]
+  if new.map₁.size != old.map₁.size then
+    for (n, _) in new.map₁ do
+      if !(old.contains n) then added := added.push n
+  let names := Std.HashSet.ofArray expected
+  unless added.size == names.size && added.all names.contains do
+    let missing := expected.filter fun n => (after.find? n).isNone
+    let extra := added.filter fun n => !names.contains n
+    throw <| .userError s!"Invalid derived block: missing exported records {extra}, extra exported records {missing}"
+  let constants := (← read).newConstants
+  for n in added do
+    unless after.find? n == constants[n]? do
+      throw <| .userError s!"Invalid derived declaration '{n}': exported record differs from kernel result"
 
 def isDeclarationRejection : Kernel.Exception → Bool
   | .deterministicTimeout | .excessiveMemory | .deepRecursion | .interrupted | .resourceLimit _ => false
   | _ => true
 
 /-- Add a declaration, possibly throwing a `Kernel.Exception`. -/
-def addDecl (d : Declaration) : M Unit := do
-  match (← get).env.addDeclCore 0 0 d (cancelTk? := none) with
-  | .ok env => modify fun s => { s with env := env }
+def addDecl (d : Declaration) (deps : NameSet := {}) (derivedRoot : Option Name := none) : M Unit := do
+  let ctx ← read
+  let expected := derivedRoot.bind fun root => ctx.derivedBlocks[root]?
+  let affected := expected.getD d.getNames.toArray
+  if ctx.collectRejections && (← hasRejectedDependency deps) then
+    return ← block affected
+  let before := (← get).env
+  match before.addDeclCore 0 0 d (cancelTk? := none) with
+  | .ok env =>
+    if let some expected := expected then checkDerivedBlock before env expected
+    modify fun s => { s with env := env }
   | .error ex =>
-    if !(← read).collectRejections then
+    if !ctx.collectRejections then
       throwKernelException ex
     else if let .unknownConstant _ n := ex then
-      -- The declaration did not get checked when a prerequisite failed. Its users still
-      -- reach that prerequisite in the export, so do not report it as a new rejection.
       if (← get).rejected.contains n || (← get).blocked.contains n then
-        modify fun s => { s with blocked := d.getNames.foldl (fun acc n => acc.insert n) s.blocked }
+        block affected
       else
         throwKernelException ex
+    else if expected.isSome then
+      -- A derived block that cannot be reconstructed cannot validate its records.
+      throwKernelException ex
     else if isDeclarationRejection ex then
       modify fun s => { s with rejected := d.getNames.foldl (fun acc n => acc.insert n) s.rejected }
+      block affected
     else
       throwKernelException ex
 
@@ -99,14 +133,21 @@ and add it to the environment.
 -/
 partial def replayConstant (name : Name) : M Unit := do
   if ← isTodo name then
-    let some ci := (← read).newConstants[name]? | unreachable!
-    replayConstants ci.getUsedConstantsAsSet
+    let ctx ← read
+    if let some root := ctx.derivedOwners[name]? then
+      if root != name then
+        replayConstant root
+        modify fun s => { s with pending := s.pending.erase name }
+        return
+    let some ci := ctx.newConstants[name]? | unreachable!
+    let deps := ci.getUsedConstantsAsSet
+    replayConstants deps
     -- Check that this name is still pending: a mutual block may have taken care of it.
     if (← get).pending.contains name then
       try
         match ci with
         | .defnInfo   info =>
-          addDecl (Declaration.defnDecl   info)
+          addDecl (Declaration.defnDecl info) deps
         | .thmInfo    info =>
           -- Ignore duplicate theorems. This code is identical to that in `finalizeImport` before it
           -- added extended duplicates support for the module system, which is not relevant for us
@@ -120,11 +161,11 @@ partial def replayConstant (name : Name) : M Unit := do
               info.all == info'.all
             then
               return
-          addDecl (Declaration.thmDecl    info)
-        | .axiomInfo  info =>
-          addDecl (Declaration.axiomDecl  info)
+          addDecl (Declaration.thmDecl info) deps
+        | .axiomInfo info =>
+          addDecl (Declaration.axiomDecl info) deps
         | .opaqueInfo info =>
-          addDecl (Declaration.opaqueDecl info)
+          addDecl (Declaration.opaqueDecl info) deps
         | .inductInfo info =>
           let lparams := info.levelParams
           let nparams := info.numParams
@@ -144,14 +185,21 @@ partial def replayConstant (name : Name) : M Unit := do
             modify fun s =>
               { s with remaining := s.remaining.erase member.name, pending := s.pending.erase member.name }
           -- Make sure we are really finished with the constructors.
+          let mut blockDeps := deps
+          for (member, _) in members do
+            let refs := member.type.getUsedConstantsAsSet
+            replayConstants refs
+            blockDeps := blockDeps ++ refs
           for (_, ctors) in members do
             for ctor in ctors do
-              replayConstants (ConstantInfo.ctorInfo ctor).getUsedConstantsAsSet
+              let refs := ctor.type.getUsedConstantsAsSet
+              replayConstants refs
+              blockDeps := blockDeps ++ refs
           let types : List InductiveType := members.map fun ⟨member, ctors⟩ =>
             { name := member.name
               type := member.type
               ctors := ctors.map fun ctor => { name := ctor.name, type := ctor.type } }
-          addDecl (Declaration.inductDecl lparams nparams types false)
+          addDecl (Declaration.inductDecl lparams nparams types false) blockDeps (some name)
         -- We postpone checking constructors,
         -- and at the end make sure they are identical
         -- to the constructors generated when we replay the inductives.
@@ -164,7 +212,7 @@ partial def replayConstant (name : Name) : M Unit := do
           -- `Quot.lift` and `Quot.ind` have types that reference `Eq`,
           -- so we need to ensure `Eq` is replayed before adding the quotient declaration.
           replayConstant `Eq
-          addDecl (Declaration.quotDecl)
+          addDecl Declaration.quotDecl (deps.insert `Eq) (some name)
         modify fun s => { s with pending := s.pending.erase name }
       catch ex =>
         throw <| .userError s!"while replaying declaration '{name}':\n{ex}"
@@ -183,8 +231,8 @@ def checkPostponedConstructors : M Unit := do
   for ctor in (← get).postponedConstructors do
     match (← get).env.find? ctor, (← read).newConstants[ctor]? with
     | some (.ctorInfo info), some (.ctorInfo info') =>
-      if info != info' then reject [ctor] <| .userError s!"Invalid constructor {ctor}"
-    | _, _ => reject [ctor] <| .userError s!"No such constructor {ctor}"
+      if info != info' then throw <| .userError s!"Invalid constructor {ctor}"
+    | _, _ => throw <| .userError s!"No such constructor {ctor}"
 
 /--
 Check that all postponed recursors are identical to those generated
@@ -194,23 +242,30 @@ def checkPostponedRecursors : M Unit := do
   for ctor in (← get).postponedRecursors do
     match (← get).env.find? ctor, (← read).newConstants[ctor]? with
     | some (.recInfo info), some (.recInfo info') =>
-      if info != info' then reject [ctor] <| .userError s!"Invalid recursor {ctor}"
-    | _, _ => reject [ctor] <| .userError s!"No such recursor {ctor}"
+      if info != info' then throw <| .userError s!"Invalid recursor {ctor}"
+    | _, _ => throw <| .userError s!"No such recursor {ctor}"
 
 end Replay
 
 open Replay
 
 def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
-    (collectRejections : Bool) : IO (Kernel.Environment × NameSet) := do
+    (collectRejections : Bool) (blocks : List (Array Name) := []) : IO (Kernel.Environment × NameSet) := do
+  let mut derivedOwners : Std.HashMap Name Name := {}
+  let mut derivedBlocks : Std.HashMap Name (Array Name) := {}
+  for names in blocks do
+    let some root := names[0]? | throw <| .userError "Empty derived block"
+    derivedBlocks := derivedBlocks.insert root names
+    for n in names do
+      derivedOwners := derivedOwners.insert n root
   let mut remaining : NameSet := ∅
   for (n, ci) in newConstants.toList do
     -- We skip unsafe constants, and also partial constants.
     -- Later we may want to handle partial constants.
-    if !ci.isUnsafe && !ci.isPartial then
+    if derivedOwners.contains n || (!ci.isUnsafe && !ci.isPartial) then
       remaining := remaining.insert n
   let (_, s) ← StateRefT'.run (s := { env, remaining }) do
-    ReaderT.run (r := { newConstants, collectRejections }) do
+    ReaderT.run (r := { newConstants, collectRejections, derivedOwners, derivedBlocks }) do
       for n in remaining do
         replayConstant n
       checkPostponedConstructors
@@ -230,8 +285,8 @@ public def replay (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.E
 /-- Like `replay`, but accumulates rejected declarations without adding them to the environment.
     Errors that prevent replay from completing still throw. -/
 public def replayWithRejections (newConstants : Std.HashMap Name ConstantInfo)
-    (env : Kernel.Environment) : IO (Kernel.Environment × NameSet) :=
-  replayCore newConstants env true
+    (env : Kernel.Environment) (blocks : List (Array Name)) : IO (Kernel.Environment × NameSet) :=
+  replayCore newConstants env true blocks
 
 end Kernel.Environment
 
