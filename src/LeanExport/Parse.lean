@@ -10,6 +10,7 @@ public import Std.Data.HashMap
 public import Lean.Declaration
 import Init.Data.Array.GetLit
 import Init.Data.String.Search
+import Init.Data.String.TakeDrop
 import Init.System.IO
 import Std.Internal.Parsec.String
 import Lean.Data.Json.Parser
@@ -529,8 +530,8 @@ def parseFile (requireMetadata : Bool) : M Unit := do
       let exporter ← header.getObjVal? "exporter"
       let _ ← getString exporter "name"
       let _ ← getString exporter "version"
-      let ["3", "1", patch] := version.splitOn "." | throw s!"Unsupported export format: {version}"
-      unless patch.toNat?.any (fun n => toString n == patch) do
+      let patch := (version.drop 4).copy
+      unless patch.toNat?.any (fun n => s!"3.1.{n}" == version) do
         throw s!"Unsupported export format: {version}"
   parseItems
   if requireMetadata && (← get).constOrder.isEmpty then
