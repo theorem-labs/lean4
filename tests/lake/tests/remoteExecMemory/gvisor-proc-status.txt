@@ -1,0 +1,24 @@
+Name:	python3
+State:	R (running)
+Tgid:	11094
+Pid:	11094
+PPid:	22
+TracerPid:	0
+Uid:	1000	1000	1000	1000
+Gid:	1000	1000	1000	1000
+FDSize:	512
+Groups:	1000 
+VmSize:	89116 kB
+VmRSS:	82372 kB
+VmData:	70268 kB
+Threads:	1
+CapInh:	0000000000000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+Seccomp:	0
+Mems_allowed:	1
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	0
+nonvoluntary_ctxt_switches:	0

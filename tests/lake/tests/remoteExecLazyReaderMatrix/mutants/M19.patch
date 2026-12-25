@@ -1,0 +1,11 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -3938,7 +3938,6 @@
+         (outputFiles.find? (·.2.1 == ext)).any fun (rel, _, _) =>
+           result.outputs.any fun o =>
+             o.rel == rel && o.digest == expected.digest && o.executable == expected.executable) do
+-    mod.retireRecord record
+     return .error (.failed s!"{mod.name}: cannot recover {output.getD "its output"} ({digest}) from its original \
+       build-service action; run `lake build {mod.name}`")
+   -- The original trace and cache mapping already contain exactly the recovered record.

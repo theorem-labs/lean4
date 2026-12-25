@@ -7,6 +7,7 @@ module
 
 prelude
 public import Lake.Build.Trace
+public import Lake.Util.RemoteRecord
 
 open System Lean
 
@@ -120,6 +121,8 @@ public structure Artifact extends descr : ArtifactDescr where
   that the cache does not hold.
   -/
   cacheSkipped : Bool := false
+  /-- The service output of an artifact that can be used without local bytes. -/
+  held? : Option RemoteExec.RecordOutput := none
   deriving Inhabited, Repr
 
 namespace Artifact

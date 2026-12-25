@@ -19,11 +19,19 @@ open System (FilePath)
 
 namespace Lake
 
+/-- Keep the configured path and staging descriptor when registering the input job. -/
+def addInputPathTrace (path : FilePath) : JobM PUnit := do
+  modifyTrace fun trace => {trace with stagedInput? := trace.inputs.back?.bind (·.stagedInput?)}
+  addPureTrace #[path.toString] "path"
+
 /-! ## Input File -/
 
 def InputFile.recFetch (t : InputFile) : FetchM (Job FilePath) :=
   withRegisterJob s!"{t.name}" do
-  inputFile t.path t.text
+  (← inputFile t.path t.text).mapM (sync := true) fun file => do
+    addInputPathTrace t.config.path
+    setTraceCaption file.toString
+    return file
 
 /-- The facet configuration for the builtin `ExternLib.staticFacet`. -/
 public def InputFile.defaultFacetConfig : KFacetConfig InputFile.facetKind defaultFacet :=
@@ -41,7 +49,10 @@ public def InputFile.initFacetConfigs : DNameMap (KFacetConfig InputFile.facetKi
 
 def InputDir.recFetch (t : InputDir) : FetchM (Job (Array FilePath)) :=
   withRegisterJob s!"{t.name}" do
-  inputDir t.path t.text t.filter
+  (← inputDir t.path t.text t.filter).mapM (sync := true) fun files => do
+    addInputPathTrace t.config.path
+    setTraceCaption t.path.toString
+    return files
 
 /-- The facet configuration for the builtin `ExternLib.staticFacet`. -/
 public def InputDir.defaultFacetConfig : KFacetConfig InputDir.facetKind defaultFacet :=

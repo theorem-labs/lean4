@@ -36,8 +36,6 @@ QUERY='+Nat0.Tac:o.export +Nat0.Use:o.export +Nat0:o.export +Nat0.Tac:dynlib +Na
 # The header of Nat0/Use.lean as the editor sends it to `lake setup-file` on standard input
 USE_HEADER='{"isModule":false,"imports":[{"module":"Nat0.Tac","isMeta":false,"isExported":true,"importAll":false}]}'
 
-# The `.olean` files of the test's Lake (beside it), which `own_toolchain` puts in a toolchain
-OWN_LAKE_LIB=$(dirname "$(command -v "$LAKE")")/../lib/lean
 toolchain "$NW/tc"
 export LAKE="$NW/tc/bin/lake"
 
@@ -112,18 +110,6 @@ runs = [e["params"] for e in map(json.loads, filter(str.strip, open(log)))
         if e.get("method") == "run" and e["params"].get("target") == t]
 rels = {o for p in runs for o in p["outputs"]} | {i["rel"] for p in runs for i in p["inputs"]}
 print(" ".join(sorted(r for r in rels if r.rpartition("/")[2] == name)))' "$FAKE_LOG" "$@"
-}
-# own_toolchain DIR: `toolchain DIR`, with the `.olean` files of the test's Lake in DIR/lib/lean in place of the
-# sysroot's, as a release has those of its `bin/lake`: a `lakefile.lean`, which imports Lake, needs them. The sysroot's
-# other files stay, Lake's shared library among them
-own_toolchain() {
-  local sysroot f
-  sysroot=$(lean --print-prefix)
-  toolchain "$1"
-  rm "$1/lib"; mkdir -p "$1/lib/lean"
-  for f in "$sysroot"/lib/*; do [ "${f##*/}" = lean ] || ln -s "$f" "$1/lib/"; done
-  for f in "$OWN_LAKE_LIB"/*; do ln -s "$f" "$1/lib/lean/"; done
-  for f in "$sysroot"/lib/lean/*; do [ -e "$1/lib/lean/${f##*/}" ] || ln -s "$f" "$1/lib/lean/"; done
 }
 
 # N1's tree: `native/` built through a service that has none of its actions; Lake's output is in $NW/N1.out
@@ -372,6 +358,7 @@ row_N14() (
 # `bin/clang` and its internal flags, where the toolchain has one, as CI's does) would give other bytes.
 row_N15() (
   local f fresh="$NW/N15-fresh"
+  local -a promoted=(Nat0.Tac Nat0.Use Nat0.Slow)
   enter N15 native; logs N15
   export LAKE_USAGE_CUTOFF=1 LAKE_ARTIFACT_CACHE=true
   mkdir -p "$NW/N15.bin"
@@ -408,8 +395,22 @@ EOF
     --expect 'Nat0.Tac|Nat0.Use|Nat0.Slow:result=local' --expect 'Nat0|Use2:result=executed|cached' \
     --expect 'Nat0.Tac:c.o.export|Nat0.Use:c.o.export|Nat0.Tac:dynlib|Nat0.Use:dynlib:result=local' \
     --expect 'Nat0.Slow:c.o.export|Nat0:c.o.export|native/Nat0:shared:result=executed|cached' --unique
-  test_cmd "$PYTHON" "$TEST_DIR/promo_check.py" --tree "$PWD" --cache "$LAKE_CACHE_DIR" \
-    --outputs "$NW/N15.outputs.jsonl" --lake "$LAKE_REMOTE_EXEC_LOG" --fake "$FAKE_LOG" Nat0.Tac Nat0.Use Nat0.Slow \
+  local mod pack part parts="$PWD/.lake/N15.parts"
+  mkdir -p "$parts"
+  for mod in "${promoted[@]}"; do
+    pack=".lake/build/lib/lean/${mod//./\/}.usepack"
+    for part in u v; do
+      usepack_part "$pack" "$part" > "$parts/$mod.$part"
+      test_exp -s "$parts/$mod.$part"
+    done
+    if usepack_has "$pack" k; then
+      usepack_part "$pack" k > "$parts/$mod.k"
+    fi
+  done
+  # Nat0.Tac has no workspace imports, so the local cutoff writes a key for it.
+  test_exp -s "$parts/Nat0.Tac.k"
+  test_cmd "$PYTHON" "$TEST_DIR/promo_check.py" --tree "$PWD" --cache "$LAKE_CACHE_DIR" --parts "$parts" \
+    --outputs "$NW/N15.outputs.jsonl" --lake "$LAKE_REMOTE_EXEC_LOG" --fake "$FAKE_LOG" "${promoted[@]}" \
     Nat0.Tac:c.o.export=.lake/build/ir/Nat0/Tac.c.o.export Nat0.Use:c.o.export=.lake/build/ir/Nat0/Use.c.o.export \
     Nat0.Tac:dynlib=.lake/build/lib/lean/native_Nat0_Tac.so Nat0.Use:dynlib=.lake/build/lib/lean/native_Nat0_Use.so
   logs N15-again

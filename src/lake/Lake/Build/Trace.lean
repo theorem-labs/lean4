@@ -314,10 +314,17 @@ That is, check if the info is newer than `self`.
 /-! ## Lake Build Trace -/
 --------------------------------------------------------------------------------
 
+/-- An input selected by a file or directory target, not a trace caption. -/
+public inductive StagedInput
+  | file (path : FilePath) (executable : Bool)
+  | directory (path : FilePath) (files : Array (FilePath × Bool))
+  deriving Repr
+
 /-- Trace used for common Lake targets. Combines `Hash` and `MTime`. -/
 public structure BuildTrace where
   caption : String := ""
   inputs : Array BuildTrace := #[]
+  stagedInput? : Option StagedInput := none
   hash : Hash
   mtime : MTime
   deriving Repr
@@ -366,6 +373,7 @@ public instance
 public def mix (t1 t2 : BuildTrace) : BuildTrace where
   caption := t1.caption
   inputs := t1.inputs.push t2
+  stagedInput? := t1.stagedInput?
   hash := Hash.mix t1.hash t2.hash
   mtime := max t1.mtime t2.mtime
 
@@ -378,7 +386,9 @@ inputs (its inputs were dropped, `BuildTrace.withoutInputs`, or mixed onto anoth
 -/
 public def withInputs? (t : BuildTrace) (inputs : Array BuildTrace) : Option BuildTrace :=
   let remix (ins : Array BuildTrace) := ins.foldl (·.mix ·) (BuildTrace.nil t.caption)
-  if inputs.size == t.inputs.size && (remix t.inputs).hash == t.hash then some (remix inputs) else none
+  if inputs.size == t.inputs.size && (remix t.inputs).hash == t.hash then
+    some {remix inputs with stagedInput? := t.stagedInput?}
+  else none
 
 /-- `t` mixed again with `u` in place of its input at `i` (`BuildTrace.withInputs?`). -/
 public def withInput? (t : BuildTrace) (i : Nat) (u : BuildTrace) : Option BuildTrace :=
@@ -407,5 +417,10 @@ That is, check if the info is newer than this input trace's modification time.
   [GetMTime i] (info : i) (self : BuildTrace)
 : BaseIO Bool := do
   self.mtime.checkUpToDate info
+
+public partial def stagedInputs (t : BuildTrace) (out : Array StagedInput := #[]) :
+    Array StagedInput :=
+  let out := if let some input := t.stagedInput? then out.push input else out
+  t.inputs.foldl (fun acc child => child.stagedInputs acc) out
 
 end BuildTrace

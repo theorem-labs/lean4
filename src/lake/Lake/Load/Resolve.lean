@@ -9,6 +9,7 @@ prelude
 public import Lake.Config.Workspace
 public import Lake.Load.Manifest
 import Lake.Util.IO
+import Lake.Util.Exit
 import Lake.Util.Proc
 import Lake.Util.StoreInsts
 import Lake.Config.Monad
@@ -413,17 +414,17 @@ def Workspace.updateToolchain
     IO.FS.writeFile rootToolchainFile tc.toString
     let some lakeArgs := ws.lakeArgs?
       | logInfo s!"cannot auto-restart; you will need to manually restart Lake"
-        IO.Process.exit restartCode.toUInt8
+        terminateProcess restartCode.toUInt8
     let some elanInstall := ws.lakeEnv.elan?
       | logInfo s!"no Elan detected; you will need to manually restart Lake"
-        IO.Process.exit restartCode.toUInt8
+        terminateProcess restartCode.toUInt8
     logInfo s!"restarting Lake via Elan"
     let child ← spawnProc {
       cmd := elanInstall.elan.toString
       args := #["run", "--install", tc.toString, "lake"] ++ lakeArgs
       env := ws.lakeEnv.noToolchainVars
     }
-    IO.Process.exit (← child.wait).toUInt8
+    terminateProcess (← child.wait).toUInt8
   else
     logInfo s!"toolchain not updated; no toolchain information found"
 

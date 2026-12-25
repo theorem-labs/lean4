@@ -1,0 +1,12 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -3990,7 +3990,7 @@
+   let missing ← mod.foldMissingRecordedOutputs record exts.contains arts? (#[] : Array (String × FilePath))
+     fun acc _ file ext => .yield (acc.push (ext, file))
+   for (ext, file) in missing do
+-    logError s!"{mod.name}: cannot fetch {file}, which the build service holds: {why}; \
++    logError s!"{mod.name}: cannot fetch {file}, which the build service holds; \
+       run `lake build +{mod.name}:{ext}`"
+ 
+ /-- Why a reader's fetch (`Module.fetchHeldForReader`) left a held file missing. -/

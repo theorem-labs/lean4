@@ -33,9 +33,9 @@ end is the latest `startMs + wallMs` of Lake's lines. A module is a target of a 
                   before it (a module that waited for a probe would)
   promoted=I:L,…  each pair is a module I and a module L it imports; for each pair whose L is `local` and whose I
                   has a `run`, L has a `run` before I's first one (its promotion), and at least one pair is so
-  inputs=DIR      an action of the fake (FAKE_LOG.actions) takes an input that is not a source file (`.lean`), and
-                  each such input has the digest of an output of a `run` that the fake executed (its action cache
-                  DIR/ac): no output of a compile on this machine is an input of a service action
+  inputs=DIR      an action of the fake (FAKE_LOG.actions) takes a build artifact as an input, and each such
+                  input has the digest of an output of a `run` that the fake executed (its action cache DIR/ac).
+                  The source and the request's setup and response files are not build artifacts.
   exit=MS         Lake exited (MS, milliseconds since the epoch) at most 3 s after the build's end: the 1 s that
                   the timer may add, and 2 s for what follows the last line under load (the end-of-build line,
                   Lake's exit, the caller's clock read)
@@ -310,9 +310,9 @@ def check_inputs(L, d):
             with open(os.path.join(ac, name)) as f:
                 made |= {o.get("digest") for o in json.load(f).get("outputs") or []}
     taken = [(rel, digest) for a in read_jsonl(L.fake_path + ".actions") for rel, digest, _ in a.get("inputs") or []
-             if not rel.endswith(".lean")]
+             if rel != "setup.json" and not rel.endswith((".lean", ".rsp"))]
     if not taken:
-        raise Fail("no action of the fake's log takes an input that is not a source file")
+        raise Fail("no action of the fake's log takes a build artifact as an input")
     bad = sorted({rel for rel, digest in taken if digest not in made})
     if bad:
         raise Fail("the fake's actions take files that no run of the fake made: " + ", ".join(bad))
@@ -575,7 +575,9 @@ def self_test():
         with open(os.path.join(cas, "ac", "a" * 64), "w") as f:
             json.dump({"action": "a" * 64 + "/0",
                        "outputs": [{"rel": "lib/chain/Chain/C1.olean", "digest": svc, "executable": False}]}, f)
-        src = ["src/Chain/C2.lean", "e" * 64 + "/40", False]
+        metadata = (["src/Chain/C2.lean", "e" * 64 + "/40", False],
+                    ["setup.json", "f" * 64 + "/30", False],
+                    ["lib/chain/Chain/C2.so.rsp", "b" * 64 + "/20", False])
 
         def acted(*inputs):
             fake = write([answer(0, False)])
@@ -584,11 +586,11 @@ def self_test():
                         + "\n")
             return fake
 
-        fake = acted(src, ["lib/chain/Chain/C1.olean", svc, False])
+        fake = acted(*metadata, ["lib/chain/Chain/C1.olean", svc, False])
         case("inputs that the fake's runs made", fake, None, [f"inputs={cas}"])
-        case("a local olean as an input", acted(src, ["lib/chain/Chain/C1.olean", local, False]), None,
+        case("a local olean as an input", acted(*metadata, ["lib/chain/Chain/C1.olean", local, False]), None,
              [f"inputs={cas}"], "no run of the fake made: lib/chain/Chain/C1.olean")
-        case("no input but a source file", acted(src), None, [f"inputs={cas}"], "takes an input that is not a source")
+        case("source and request files only", acted(*metadata), None, [f"inputs={cas}"], "takes a build artifact")
         case("no action cache", fake, None, [f"inputs={os.path.join(d, 'none')}"], "no run of the fake made")
         case("an unknown check", fake, None, ["nope"], "usage: unknown check")
         case("a check without its value", fake, None, ["runs"], "usage: check runs needs a value")

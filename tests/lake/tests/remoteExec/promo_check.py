@@ -3,29 +3,31 @@
 `lake build -o OUTPUTS` in service mode. A promoted artifact is a module, C object or shared library that this machine
 built and whose own action a later service request ran (its promotion).
 
-  promo_check.py --tree DIR --cache DIR --outputs OUTPUTS --lake LAKE_LOG --fake FAKE_LOG ARTIFACT...
+  promo_check.py --tree DIR --cache DIR --outputs OUTPUTS --lake LAKE_LOG --fake FAKE_LOG --parts PARTS ARTIFACT...
 
 An ARTIFACT is a module `M`, whose files are in DIR/.lake/build, or a native target `TARGET=PATH`, PATH relative to
-DIR. For each one:
+DIR. PARTS holds each promoted module's extracted `.usepack` parts `M.u`, `M.v` and, when present, `M.k`.
+For each artifact:
 
   promoted  its line in LAKE_LOG has the result `local`, and FAKE_LOG has a `run` of its target
   trace     its trace has the service's record, whose digest of each output is the file's (SHA-256 and size), and it
             describes each output as the file: the Lake cache's artifact of that description holds the file's bytes,
             and the file's `.hash`, if there is one, is the description's hash
-  files     there is no `.trace.nobuild` beside the trace, and a module has no usage-cutoff record (its pack `.usepack`,
-            or `.usage`, `.resolved`, `.usekey`) and its trace no kept lineage (`kf`)
-  entry     the Lake cache's entry under the trace's `depHash` has the trace's record and describes the same outputs
+  files     there is no `.trace.nobuild`, no loose module record and no kept lineage (`kf`). The packed `.usage`
+            and `.resolved` match the service record; a packed `.usekey` names the trace's `depHash`
+  entry     the Lake cache's entry under the trace's `depHash` has the trace's record and describes the same outputs,
+            including a module's `.usepack`, whose bytes match the cached artifact
   outputs   OUTPUTS maps the trace's `depHash` to the outputs: a native target's to its trace's description; a module's
-            to an archive with no `kf`, the tree's `.ltar` (as its `.hash` says), which unpacks (`leantar`) to the
-            module's files
+            to the tree's `.ltar` (as its `.hash` says), which unpacks (`leantar`) to the compiler outputs without
+            the usage-cutoff files
 
 Also, each key of OUTPUTS is the `depHash` of a trace file of the tree. Exits 1 with each failure.
 """
 import argparse, glob, hashlib, json, os, subprocess, sys, tempfile
 
-# The keys of a module's trace outputs that describe a file, and the usage-cutoff records
+# The keys of a module's trace outputs that describe a compiler artifact, and the loose usage-cutoff records.
 MODULE_KEYS = ("o", "i", "rs", "r", "c", "b")
-SIDECARS = ("usepack", "usage", "resolved", "usekey")
+SIDECARS = ("usage", "resolved", "usekey")
 IR_EXTS = ("c", "bc")
 
 
@@ -61,6 +63,7 @@ def module_descrs(outs):
 class Checker:
     def __init__(self, args):
         self.tree, self.cache = args.tree, args.cache
+        self.parts = args.parts
         self.lib = os.path.join(args.tree, ".lake/build/lib/lean")
         self.ir = os.path.join(args.tree, ".lake/build/ir")
         self.lines = read_jsonl(args.lake)
@@ -146,8 +149,14 @@ class Checker:
         files = {split_descr(d)[1]: self.module_file(rel, split_descr(d)[1]) for d in descrs}
         for d in descrs:
             self.described(what, d, files[split_descr(d)[1]])
-        self.record(what, trace.get("remote"), files)
-        for k in ("kf", "p", "u", "v", "k"):
+        records = {"usage": os.path.join(self.parts, mod + ".u"),
+                   "resolved": os.path.join(self.parts, mod + ".v")}
+        self.record(what, trace.get("remote"), {**files, **records})
+        key_file = os.path.join(self.parts, mod + ".k")
+        if os.path.isfile(key_file) and read_json(key_file).get("input") != dep:
+            self.fail(what, "its packed key does not name its trace's hash %s" % dep)
+        stale_keys = ("kf", "u", "v", "k")
+        for k in stale_keys:
             if k in outs:
                 self.fail(what, "its trace's outputs have `%s`" % k)
         for ext in SIDECARS:
@@ -156,9 +165,17 @@ class Checker:
         e = self.entry(what, dep)
         if e is not None:
             data = e.get("data") or {}
-            if sorted(module_descrs(data)) != sorted(descrs) or e.get("remote") != trace.get("remote") or "kf" in data:
+            if (sorted(module_descrs(data)) != sorted(descrs) or e.get("remote") != trace.get("remote")
+                    or any(k in data for k in stale_keys)):
                 self.fail(what, "the Lake cache's entry under %s is %s with record %s"
                           % (dep, json.dumps(data, sort_keys=True), e.get("remote")))
+            pack = data.get("p")
+            if not isinstance(pack, str) or split_descr(pack)[1] != "usepack":
+                self.fail(what, "the Lake cache's entry under %s does not describe a .usepack" % dep)
+            else:
+                self.described(what, pack, self.module_file(rel, "usepack"))
+                if "p" in outs and outs["p"] != pack:
+                    self.fail(what, "its trace and cache entry describe different packs")
         self.archive(what, rel, dep, files)
 
     def archive(self, what, rel, dep, files):
@@ -177,6 +194,9 @@ class Checker:
                 got = os.path.join(ir if ext in IR_EXTS else lib, base + "." + ext)
                 if not os.path.isfile(got) or not same_bytes(got, path):
                     self.fail(what, "the archive %s does not hold the bytes of %s" % (ltar, path))
+            for ext in ("usepack", *SIDECARS):
+                if os.path.exists(os.path.join(lib, base + "." + ext)):
+                    self.fail(what, "the archive %s holds an unexpected .%s" % (ltar, ext))
 
     def keys(self):
         deps = set()
@@ -193,7 +213,7 @@ class Checker:
 
 def main():
     ap = argparse.ArgumentParser()
-    for a in ("--tree", "--cache", "--outputs", "--lake", "--fake"):
+    for a in ("--tree", "--cache", "--outputs", "--lake", "--fake", "--parts"):
         ap.add_argument(a, required=True)
     ap.add_argument("artifacts", nargs="+")
     args = ap.parse_args()

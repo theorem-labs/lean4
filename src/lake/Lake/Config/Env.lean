@@ -9,6 +9,7 @@ prelude
 public import Lake.Config.Cache
 public import Lake.Config.InstallPath
 import Init.System.Platform
+import Init.Data.String.Legacy
 
 open System
 open Lean hiding SearchPath
@@ -21,23 +22,9 @@ user-specified CLI options and the process environment.
 
 namespace Lake
 
-/--
-What a build does when the build service does not answer (`LAKE_REMOTE_EXEC_FALLBACK`): when the
-`hello` that decides finds it unreachable, or a request still answers `UNAVAILABLE` after the
-daemon's own retries. It also decides what a confirmed toolchain mismatch does: only
-`compileLocally` builds on this machine (`Lake.useService`, `Lake.startRemoteSession`). A result of
-the service (a failed compile, `OOM`, `TIMEOUT`, `DISK_LIMIT`) is never a reason to fall back, nor
-is a refused service (`Lake.SessionDecision.refused`).
--/
+/-- Whether to wait for an unavailable build service or fail the build. Neither mode runs a compile locally. -/
 public inductive RemoteFallback
-  /-- Build on this machine and publish nothing (the default). While the service does not answer,
-  every later job builds here at once without a request, and the re-probe timer asks the service
-  again (`Lake.startProbeTimer`). -/
-  | compileLocally
-  /-- Never compile on this machine: wait for the service, probing it again after 1, 2, 4 … 30 s. -/
   | wait
-  /-- Fail each module that needs the service; the build exits with code 75 when all its failures
-  are such modules. -/
   | fail
   deriving Inhabited, DecidableEq, Repr
 
@@ -55,12 +42,19 @@ public structure RemoteExecConfig where
   sysroot? : Option System.FilePath := none
   cc : System.FilePath := "/usr/bin/cc"
   path : String := "/theorem/llvm-bin:/usr/local/bin:/usr/bin:/bin"
-  client : System.FilePath := "lean-remote"
-  socket? : Option System.FilePath := none
-  fallback : RemoteFallback := .compileLocally
-  repo? : Option String := none
+  reclientDir : System.FilePath := "/usr/local/lib/reclient"
+  credentialsHelper? : Option System.FilePath := none
+  caCert? : Option System.FilePath := none
+  reclientLogDir? : Option System.FilePath := none
+  launcher? : Option System.FilePath := none
+  clientLabel : String := ""
+  compilerReads : Bool := false
+  largeModules : List String := []
+  fallback : RemoteFallback := .fail
   log? : Option System.FilePath := none
   skipCache : Bool := false
+  /-- Leave service outputs on the service until a local reader needs them (`LAKE_REMOTE_EXEC_LAZY=1`). -/
+  lazy : Bool := false
   /-- The longest a service action may run, in seconds (`LAKE_REMOTE_EXEC_TIMEOUT`). -/
   timeoutSecs : Nat := defaultRemoteTimeoutSecs
   deriving Inhabited, Repr
@@ -93,6 +87,8 @@ public structure Env where
   off unless set to a true value).
   -/
   usageCutoff : Bool
+  /-- Whether the usage cutoff may keep outputs (`LAKE_USAGE_CUTOFF_KEEP`, on by default). -/
+  usageCutoffKeep : Bool := true
   /--
   A fixed number of tasks each usage-cutoff check may spawn to read its closure (i.e., `LAKE_USAGE_CUTOFF_READ_TASKS`,
   a number; at least 1 is used). Unset, a check takes more tasks the fewer checks run (`Lake.parallelRuns`). The
@@ -101,10 +97,28 @@ public structure Env where
   usageCutoffReadTasks? : Option Nat := none
   /--
   Whether usage-cutoff checks log, at the verbose level, which closure records each one took from earlier reads of
-  the build (i.e., `LAKE_USAGE_CUTOFF_TRACE`, off unless set to a true value). The lines are for tests: a check logs
-  one per module of its closure, and a build keeps every job's log until it ends.
+  the build and which importees' bodies they read (i.e., `LAKE_USAGE_CUTOFF_TRACE`, off unless set to a true value).
+  The lines are for tests: a check logs one record line per module of its closure, and a build keeps every job's log
+  until it ends.
   -/
   logUsageCutoffRecords : Bool := false
+  /-- Check promoted traces against empty-state recursion (`LAKE_RETRACE_VERIFY`). -/
+  verifyRetrace : Bool := false
+  /-- Log retrace CPU, snapshot CPU and closed-summary coverage (`LAKE_RETRACE_TRACE`). -/
+  traceRetrace : Bool := false
+  /--
+  Whether Lake gives the workspaces of one user on one mount one shared artifact cache when `LAKE_CACHE_DIR` is unset
+  (i.e., `LAKE_CACHE_PER_MOUNT`, off unless set to a true value; see `Lake.mountCache?`).
+  -/
+  cachePerMount : Bool := false
+  /--
+  The minutes an artifact of a shared cache must be linked by no workspace before `lake cache evict` removes it (i.e.,
+  `LAKE_CACHE_EVICT_MINUTES`). Set, a Lake process on a shared cache starts a detached eviction at most once an hour
+  (`Lake.startCacheEviction`); unset, none starts, and `lake cache evict` takes a day.
+  -/
+  cacheEvictMinutes? : Option Nat := none
+  /-- Whether `LAKE_CACHE_DIR` is set, empty or not. -/
+  cacheDirSet : Bool := false
   /-- Whether the system cache has been disabled (`LAKE_CACHE_DIR` is set but empty). -/
   noSystemCache : Bool := false
   /--
@@ -318,8 +332,11 @@ public def compute
     enableArtifactCache? := (← IO.getEnv "LAKE_ARTIFACT_CACHE").bind envToBool?
     restoreAllArtifacts? := (← IO.getEnv "LAKE_RESTORE_ARTIFACTS").bind envToBool?
     usageCutoff := ((← IO.getEnv "LAKE_USAGE_CUTOFF").bind envToBool?).getD false
+    usageCutoffKeep := ← computeUsageCutoffKeep
     usageCutoffReadTasks? := (← IO.getEnv "LAKE_USAGE_CUTOFF_READ_TASKS").bind (·.trimAscii.toNat?)
     logUsageCutoffRecords := ((← IO.getEnv "LAKE_USAGE_CUTOFF_TRACE").bind envToBool?).getD false
+    verifyRetrace := ((← IO.getEnv "LAKE_RETRACE_VERIFY").bind envToBool?).getD false
+    traceRetrace := ((← IO.getEnv "LAKE_RETRACE_TRACE").bind envToBool?).getD false
     lakeConfig? := (← IO.getEnv "LAKE_CONFIG") <|> userHome?.map (· / ".lake" / "config.toml" |>.toString)
     cacheKey? := (← IO.getEnv "LAKE_CACHE_KEY").map (·.trimAscii.copy)
     cacheArtifactEndpoint? := (← IO.getEnv "LAKE_CACHE_ARTIFACT_ENDPOINT").map normalizeUrl
@@ -334,6 +351,9 @@ public def compute
     claimTakeoverSecs := ← computeClaimTakeoverSecs
     claimDeferSecs := ← computeClaimDeferSecs
     claimSlots := ← computeClaimSlots
+    cachePerMount := ((← IO.getEnv "LAKE_CACHE_PER_MOUNT").bind envToBool?).getD false
+    cacheEvictMinutes? := (← IO.getEnv "LAKE_CACHE_EVICT_MINUTES").bind (·.trimAscii.copy.toNat?)
+    cacheDirSet := (← IO.getEnv "LAKE_CACHE_DIR").isSome
     pushShell := ((← IO.getEnv "LAKE_PUSH_SHELL").filter (!·.trimAscii.isEmpty)).map
       (FilePath.mk ·.trimAscii.copy) |>.getD "/bin/bash"
     githashOverride := (← IO.getEnv "LEAN_GITHASH").getD ""
@@ -389,18 +409,28 @@ where
        return default
   normalizeUrl url :=
     if url.back == '/' then url.dropEnd 1 |>.copy else url
+  computeUsageCutoffKeep : EIO String Bool := do
+    let some value ← IO.getEnv "LAKE_USAGE_CUTOFF_KEEP" | return true
+    let some keep := envToBool? value
+      | throw s!"'LAKE_USAGE_CUTOFF_KEEP' must be a boolean (y/yes/t/true/on/1 or n/no/f/false/off/0), got '{value}'"
+    return keep
   computeRemoteExec : EIO String (Option RemoteExecConfig) := do
     let get (v : String) : BaseIO (Option String) :=
       return (← IO.getEnv v).map (·.trimAscii.copy) |>.filter (!·.isEmpty)
+    let lazy ← match ← IO.getEnv "LAKE_REMOTE_EXEC_LAZY" with
+      | none => pure false
+      | some v =>
+        let some lazy := envToBool? v.trimAscii.copy
+          | throw s!"'LAKE_REMOTE_EXEC_LAZY' must be a boolean (y/yes/t/true/on/1 or n/no/f/false/off/0), got '{v}'"
+        pure lazy
     let some endpoint ← get "LAKE_REMOTE_EXEC"
       | return none
     unless endpoint.startsWith "grpc://" || endpoint.startsWith "grpcs://" do
       throw s!"'LAKE_REMOTE_EXEC' must be a grpc:// or grpcs:// URL, got '{endpoint}'"
     let fallback : RemoteFallback ← match ← get "LAKE_REMOTE_EXEC_FALLBACK" with
-      | none | some "local" => pure .compileLocally
+      | none | some "fail" => pure .fail
       | some "wait" => pure .wait
-      | some "fail" => pure .fail
-      | some v => throw s!"'LAKE_REMOTE_EXEC_FALLBACK' must be local, wait or fail, got '{v}'"
+      | some v => throw s!"'LAKE_REMOTE_EXEC_FALLBACK' must be wait or fail, got '{v}'"
     let timeoutSecs : Nat ← match ← get "LAKE_REMOTE_EXEC_TIMEOUT" with
       | none => pure defaultRemoteTimeoutSecs
       | some v =>
@@ -409,15 +439,28 @@ where
         if 0 < n ∧ n ≤ maxRemoteTimeoutSecs then pure n else
           throw s!"'LAKE_REMOTE_EXEC_TIMEOUT' must be a whole number of seconds from 1 to {maxRemoteTimeoutSecs}, \
             got '{v}'"
+    let largeModules ← match ← get "LAKE_REMOTE_EXEC_LARGE_MODULES" with
+      | none => pure []
+      | some path =>
+        match ← (IO.FS.readFile (FilePath.mk path)).toBaseIO with
+        | .ok text => pure <| (text.splitOn "\n").map (·.trimAscii.copy) |>.filter (!·.isEmpty)
+        | .error e => throw s!"cannot read the large-memory module list {path}: {e}"
     return some {
-      endpoint, fallback, timeoutSecs
+      endpoint, fallback, timeoutSecs, lazy
       toolchain? := ← get "LAKE_REMOTE_EXEC_TOOLCHAIN"
       sysroot? := (← get "LAKE_REMOTE_EXEC_SYSROOT").map FilePath.mk
       cc := (← get "LAKE_REMOTE_EXEC_CC").getD "/usr/bin/cc"
       path := (← get "LAKE_REMOTE_EXEC_PATH").getD "/theorem/llvm-bin:/usr/local/bin:/usr/bin:/bin"
-      client := (← get "LAKE_REMOTE_EXEC_CLIENT").getD "lean-remote"
-      socket? := (← get "LAKE_REMOTE_EXEC_SOCKET").map FilePath.mk
-      repo? := ← get "LAKE_REMOTE_EXEC_REPO"
+      reclientDir := (← get "LAKE_REMOTE_EXEC_RECLIENT_DIR").getD "/usr/local/lib/reclient"
+      credentialsHelper? := (← get "LAKE_REMOTE_EXEC_CREDENTIALS_HELPER").map FilePath.mk
+      caCert? := (← get "LAKE_REMOTE_EXEC_CA_CERT").map FilePath.mk
+      reclientLogDir? := (← get "LAKE_REMOTE_EXEC_RECLIENT_LOG_DIR").map FilePath.mk
+      launcher? := (← get "LAKE_REMOTE_EXEC_LAUNCHER").map FilePath.mk
+      clientLabel := (← IO.getEnv "LEAN_REMOTE_CLIENT_LABEL").getD ""
+      -- The paired compiler ships the recorder module with the `--reads` option. Check once,
+      -- without launching a compiler or adding an action to the worker's revision check.
+      compilerReads := ← (lean.leanLibDir / "Lean" / "Util" / "ReadRecord.olean").pathExists
+      largeModules
       log? := (← get "LAKE_REMOTE_EXEC_LOG").map FilePath.mk
       instanceName := (← get "LAKE_REMOTE_EXEC_INSTANCE").getD "lean"
       skipCache := (← get "LAKE_REMOTE_EXEC_SKIP_CACHE") == some "1"
@@ -435,9 +478,7 @@ The name of the cache service whose write-back queue builds append to, if any: t
 `LAKE_REMOTE_CACHE` names, if `LAKE_REMOTE_CACHE_QUEUE` is set, and only while the githash that
 names the remote scope (`leanGithash`) is that of the `lean` Lake runs. A `LEAN_GITHASH` that
 names another Lean would publish this Lean's outputs in that Lean's scope. (Lake passes the true
-githash to the processes it starts, so a build under `lake env` still queues.) In build-service mode
-(`LAKE_REMOTE_EXEC`) builds queue nothing, the local fallback included: the fallback publishes
-nothing (`RemoteFallback.compileLocally`), and neither claims nor pushes follow.
+githash to the processes it starts.) Build-service mode does not queue artifact-cache writes.
 -/
 public def remoteCacheQueueService? (env : Env) : Option String :=
   if env.remoteExec?.isNone && env.remoteCacheQueue && !env.lean.githash.isEmpty &&

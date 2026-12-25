@@ -9,6 +9,12 @@ A preload for the Linux part of cacheInsertPartial/test.sh:
   that starts with <prefix> is logged to <file>.
 - LAKE_TEST_STAT_PATH=<path>, LAKE_TEST_STAT_BARRIER=<dir>: a `stat` of <path> creates <dir>/<pid>,
   waits until <dir>/release exists, and reports that <path> does not exist.
+- LAKE_TEST_RESTORE_SOURCE and LAKE_TEST_RESTORE_DEST: remove that cache entry on the first
+  exact restore link, and log its source to LAKE_TEST_LINK_LOG. LAKE_TEST_RESTORE_AS_DIR
+  replaces it with a directory, so the copy fails for a reason other than absence.
+- LAKE_TEST_RECLAIM_PATH: after LAKE_TEST_RECLAIM_ARM exists, unlink that exact source after
+  a successful read-only open or a successful link to a private lost-input-* pin. Log which
+  operation held the bytes at unlink time to LAKE_TEST_RECLAIM_LOG.
 It replaces functions of the C library, which a process calls through the dynamic linker, and not
 libuv's: a release links libuv into libleanshared.so with -Bsymbolic, so the runtime's calls of
 `uv_fs_link` and `uv_fs_stat` bind inside that library, where no preload can replace them.
@@ -86,8 +92,22 @@ static void log_line(const char *name, const char *line) {
   }
 }
 
+static void reclaim_source(const char *path, const char *operation) {
+  if (!env_is("LAKE_TEST_RECLAIM_PATH", path))
+    return;
+  const char *arm = getenv("LAKE_TEST_RECLAIM_ARM");
+  int saved = errno;
+  if (arm != NULL && access(arm, F_OK) == 0 && unlink(path) == 0)
+    log_line("LAKE_TEST_RECLAIM_LOG", operation);
+  errno = saved;
+}
+
 static void after_open(const char *path, int flags, int fd) {
-  if (fd < 0 || !(flags & O_CREAT))
+  if (fd < 0)
+    return;
+  if ((flags & O_ACCMODE) == O_RDONLY && !(flags & O_CREAT))
+    reclaim_source(path, "open");
+  if (!(flags & O_CREAT))
     return;
   if (env_prefixes("LAKE_TEST_CREATE_PREFIX", path))
     log_line("LAKE_TEST_CREATE_LOG", path);
@@ -357,9 +377,26 @@ __asm__(
   "  .popsection\n");
 #endif
 
+extern int mkdir(const char *path, mode_t mode);
+
 int link(const char *path, const char *new_path) {
-  if (!env_prefixes("LAKE_TEST_FAIL_LINK", new_path))
-    return ((int (*)(const char *, const char *))dlsym(RTLD_NEXT, "link"))(path, new_path);
+  const char *restore_log = getenv("LAKE_TEST_LINK_LOG");
+  if (env_is("LAKE_TEST_RESTORE_SOURCE", path) && env_is("LAKE_TEST_RESTORE_DEST", new_path) &&
+      restore_log != NULL && access(restore_log, F_OK) != 0 && unlink(path) == 0) {
+    if (getenv("LAKE_TEST_RESTORE_AS_DIR") != NULL && mkdir(path, 0700) != 0)
+      return -1;
+    log_line("LAKE_TEST_LINK_LOG", path);
+  }
+  if (!env_prefixes("LAKE_TEST_FAIL_LINK", new_path)) {
+    int rc = ((int (*)(const char *, const char *))dlsym(RTLD_NEXT, "link"))(path, new_path);
+    if (rc == 0) {
+      const char *base = strrchr(new_path, '/');
+      base = base == NULL ? new_path : base + 1;
+      if (strncmp(base, "lost-input-", sizeof("lost-input-") - 1) == 0)
+        reclaim_source(path, "link");
+    }
+    return rc;
+  }
   log_line("LAKE_TEST_LINK_LOG", new_path);
   errno = EPERM;
   return -1;

@@ -245,6 +245,15 @@ message to replay; classification uses `JobState.canceled`.
     {s.logEntry (.trace "canceled after earlier build failure") with canceled := true}
 
 /--
+The result of a job whose code ran up to state `sa` and then waited for a task, from the task's
+result: `sa` merged with the task's state, keeping the task's trace, and a failure's position
+moved past `sa`'s log.
+-/
+@[inline] public def _root_.Lake.JobResult.after (sa : JobState) : JobResult β → JobResult β
+  | .ok b sb => .ok b {sa.merge sb with trace := sb.trace}
+  | .error e sb => .error ⟨sa.log.size + e.val⟩ {sa.merge sb with trace := sb.trace}
+
+/--
 Apply `f` asynchronously to the job's output.
 If the build's cancellation token is set, errors without running `f`.
 A module compile in `f` asks for a build slot at `prio` (`JobState.slotPrio`).
@@ -281,9 +290,7 @@ A module compile in `f` asks for a build slot at `prio` (`JobState.slotPrio`).
       let st := {sa with trace, slotPrio := prio}
       match (← withLoggedIO (f a) |>.toFn fetch pkg? stack store ctx st) with
       | .ok job sa =>
-        return job.task.map (prio := prio) (sync := true) fun
-        | .ok b sb => .ok b {sa.merge sb with trace := sb.trace}
-        | .error e sb => .error ⟨sa.log.size + e.val⟩ {sa.merge sb with trace := sb.trace}
+        return job.task.map (prio := prio) (sync := true) (JobResult.after sa)
       | .error e sa => return Task.pure (.error e sa)
     | .error e sa => return Task.pure (.error e sa)
 
