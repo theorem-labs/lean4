@@ -323,45 +323,73 @@ drop_local() {
 
 save_orig() { cp "$T/$1" "$d/orig/${1##*/}"; }
 
-# reference_lake: the Lake without this change that builds F16's `rel` start: C_SOURCE_REFERENCE_LAKE, else the Job
-# toolchain's own release Lake, `$BUILD_DIR/bin/lake`. It must be an executable other than the tested Lake; the harness
-# runs no `rel` cell where neither names one (`no_reference_lake`), so a failure here is a named reference's.
+# A toolchain's launcher can have the same bytes across Lake releases. The shared library then
+# distinguishes the two installations. An absent library cannot establish a difference.
+lake_identity() {
+  local bin=$1 root library bin_sha lib_sha=-
+  bin_sha=$(sha256_of "$bin")
+  test "${#bin_sha}" = 64 || return 1
+  root=$("$PYTHON" -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True).parent.parent)' "$bin") ||
+    return 1
+  for library in "$root"/{lib,lib/lean,bin}/libLake_shared."$SHARED_LIB_EXT"; do
+    [ -r "$library" ] || continue
+    lib_sha=$(sha256_of "$library")
+    test "${#lib_sha}" = 64 || return 1
+    break
+  done
+  printf '%s %s\n' "$bin_sha" "$lib_sha"
+}
+
+different_lakes() {
+  local ref_bin ref_lib tested_bin tested_lib
+  read -r ref_bin ref_lib <<< "$1"
+  read -r tested_bin tested_lib <<< "$2"
+  [[ $ref_bin != "$tested_bin" || ($ref_lib != - && $tested_lib != - && $ref_lib != "$tested_lib") ]]
+}
+
+# F16's `rel` cells require a Lake different from the one under test.
 reference_lake() {
-  local ref=${C_SOURCE_REFERENCE_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}} tested
+  local ref=${C_SOURCE_REFERENCE_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}} tested ref_id tested_id
   tested=$(command -v "$LAKE")
-  echo "reference Lake ${ref:-none} sha256 $(sha256sum < "${ref:-/dev/null}" | cut -c1-64);" \
-    "tested Lake $tested sha256 $(sha256sum < "$tested" | cut -c1-64)" | tee "$G/reference-lake" >&2
   setup_check 'F16 needs a reference Lake: C_SOURCE_REFERENCE_LAKE or $BUILD_DIR/bin/lake' test -x "${ref:-/nonexistent}"
-  setup_check 'the reference Lake is the tested Lake' test "$(sha256sum < "$ref")" != "$(sha256sum < "$tested")"
+  ref_id=$(lake_identity "$ref") || exit 1
+  tested_id=$(lake_identity "$tested") || exit 1
+  printf 'reference Lake %s (executable and library): %s\ntested Lake %s (executable and library): %s\n' \
+    "$ref" "$ref_id" "$tested" "$tested_id" | tee "$G/reference-lake" >&2
+  setup_check 'the reference Lake is the tested Lake' different_lakes "$ref_id" "$tested_id"
   echo "$ref"
+}
+
+reference_build() {
+  local ref
+  ref=$(reference_lake)
+  with_reference_lake "$ref" "$d/reference-loader" remote_build "$@"
 }
 
 # no_reference_lake: succeeds, printing why, when no Lake other than the tested one can build F16's `rel` start: none is
 # named (C_SOURCE_REFERENCE_LAKE) and the toolchain's `$BUILD_DIR/bin/lake` is missing or is the tested Lake, as in the
 # repository's CI
 no_reference_lake() {
-  local ref=${BUILD_DIR:+$BUILD_DIR/bin/lake} tested
+  local ref=${BUILD_DIR:+$BUILD_DIR/bin/lake} tested ref_id tested_id
   [ -z "${C_SOURCE_REFERENCE_LAKE:-}" ] || return 1
   tested=$(command -v "$LAKE")
   if [ -z "$ref" ] || [ ! -x "$ref" ]; then
     echo "C_SOURCE_REFERENCE_LAKE is unset and no \$BUILD_DIR/bin/lake is an executable (BUILD_DIR ${BUILD_DIR:-unset})"
-  elif [ "$(sha256sum < "$ref")" = "$(sha256sum < "$tested")" ]; then
-    echo "C_SOURCE_REFERENCE_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested," \
-      "sha256 $(sha256sum < "$tested" | cut -c1-64)"
+  elif ref_id=$(lake_identity "$ref") && tested_id=$(lake_identity "$tested") &&
+      ! different_lakes "$ref_id" "$tested_id"; then
+    echo "C_SOURCE_REFERENCE_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested"
   else
     return 1
   fi
 }
 
 fault_setup() {
-  local ref
   case $fault:$gvar in
     F13:nrec*) build_at "$L-local" "$T" T.A ;;
   esac
   case $fault:$gvar in
-    F16:rel*)
-      ref=$(reference_lake)
-      LAKE=$ref remote_build "$L-seed" "$T" T.C ;;
+    # The release seed must leave files and cache entries before the fixture makes them held.
+    F16:rel*) LAKE_REMOTE_EXEC_LAZY=0 reference_build "$L-seed" "$T" T.C ;;
     F16:rst* | F16u:rst*)
       make_fixture "$fix" "$d/source" u "$gvar"
       LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true remote_build "$L-source" "$d/source" T.C
@@ -860,6 +888,11 @@ assert_command() {
       if [ -d "$C/off/tree" ]; then names+=(--names "$C/off/tree"); fi
       check_py '(a)(b) the record at c180a1e4' baseline "$id" "$BASELINE" "$on.status" "$on.all" "$on.requests" \
         "$C/on/before.json" "$C/on/after.json" "${full[@]}" "${names[@]}"
+      case $id in
+        setup-file-nobuild:F13:c1:missing | setup-file-nobuild:F13:c1:missing.rc)
+          check_py '(b) retained T.A usage pack matches the selected cache mapping' retained-pack \
+            "$C/on/tree" "$C/on/cache" "$(cat "$C/on/A.input")" ;;
+      esac
       # The setting changes nothing of a restore from the mock with --no-build, so F14's native records hold for both
       if [ "$fault:$cmd" = F14:setup-file-nobuild ] && [[ $var == native* ]]; then
         check_py '(a)(b) the record at c180a1e4, setting off' baseline "$id" "$BASELINE" "$W/$L/off-cmd.status" \

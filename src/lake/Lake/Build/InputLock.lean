@@ -27,7 +27,7 @@ takes the lock only once its request is made (which promotes the request's input
 releases it while it makes a lost input again. A native artifact's own job (`buildNativeArtifact`)
 takes no lock.
 
-The lock is off when `LAKE_NO_BUILD_LOCK` is true, under `--no-build`, and wherever the cache is
+The lock is off when `LAKE_NO_INPUT_LOCK` is true, under `--no-build`, and wherever the cache is
 not writable (the callers take it only on that path). If the lock file cannot be opened or locked,
 the job builds without the lock: the error is logged at verbose level, and the first one in a
 process is also printed to standard error (not the job log, which would fail `--wfail` or
@@ -51,9 +51,9 @@ namespace Lake
 : FilePath :=
   cache.dir / "locks" / scope / inputHash.toString
 
-/-- Whether `LAKE_NO_BUILD_LOCK` turns Lake's build locks off. -/
-public def isBuildLockDisabled : BaseIO Bool := do
-  return (← IO.getEnv "LAKE_NO_BUILD_LOCK").bind envToBool? |>.getD false
+/-- Whether `LAKE_NO_INPUT_LOCK` disables coalescing builds and promotions of one input. -/
+public def isInputLockDisabled : BaseIO Bool := do
+  return (← IO.getEnv "LAKE_NO_INPUT_LOCK").bind envToBool? |>.getD false
 
 /-- A held input lock (see `acquireInputLock?`). -/
 public structure InputLock where
@@ -84,7 +84,7 @@ Returns `none` if the lock is off or could not be taken; the job should then bui
 If the build was canceled while the job waited, releases the lock and cancels the job.
 -/
 public def acquireInputLock? (scope : String) (inputHash : Hash) : JobM (Option InputLock) := do
-  if (← isBuildLockDisabled) || (← getNoBuild) then
+  if (← isInputLockDisabled) || (← getNoBuild) then
     return none
   let file := (← getLakeCache).inputLockFile scope inputHash
   match (← (lockInputFile file).toBaseIO) with

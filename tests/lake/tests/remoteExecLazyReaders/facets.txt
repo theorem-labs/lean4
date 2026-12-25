@@ -42,6 +42,7 @@ package package.transDeps metadata
 package package.defaultModules metadata
 package package.extraDep dependencies
 package package.optCache cache
+package package.autoCache cache
 package package.cache cache
 package package.optBarrel cache
 package package.barrel cache

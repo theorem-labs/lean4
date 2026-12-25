@@ -31,14 +31,14 @@ public def exe
   env exeFile.toString args
 
 /--
-Packs the package's build directory, as it is, into `file`. It fetches no output that the build service holds (README,
-"Outputs the service holds"); `lake pack` fetches them first.
+Packs the package's build directory into `file`, excluding private staging directories and publication locks.
+The caller is responsible for fetching any outputs held by the build service.
 -/
 public def Package.pack
   (pkg : Package) (file : FilePath := pkg.buildArchiveFile)
 : LogIO Unit := do
   logInfo s!"packing {file}"
-  tar pkg.buildDir file
+  tar pkg.buildDir file (excludePaths := #[⟨".lake-output.*.tmp"⟩, ⟨"*.trace.lock"⟩])
 
 public def Package.unpack
   (pkg : Package) (file : FilePath := pkg.buildArchiveFile)

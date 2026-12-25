@@ -18,7 +18,6 @@ import Lake.Util.JsonObject
 import Lake.Util.IO
 import Lake.Config.PushQueue
 import Lake.Build.Claim
-import Lake.Build.InputLock
 import Lake.Build.RemoteExec
 
 /-! # Build Runner
@@ -666,40 +665,11 @@ def finalizeBuild
       throw (IO.userError e)
 
 /--
-Runs `act` holding an exclusive `flock` on the workspace's `.lake/build.lock`, so that two Lake
-processes never build the same workspace at once (they would delete, rewrite, and cache each
-other's outputs mid-build). The lock is released when `act` finishes, or by the OS when the
-process dies. On Unix-like systems, the processes spawned while it is held inherit it (`spawnProc`,
-which registers it as `buildLockHandle`), so if Lake is killed, the lock is held until they exit
-too: the compiler of a killed Lake cannot write into the workspace while another Lake builds it.
-A process that runs in a session of its own (the kept-module checker, the detached `lake cache push`,
-the cache token command) does not inherit it. (Windows releases the lock with the process.)
-Setting `LAKE_NO_BUILD_LOCK=1` disables it and the input lock (`acquireInputLock?`) of each module build
-and each promotion to the build service.
+Run a build function in the Workspace's context using the provided configuration.
+Reports incremental build progress and build logs. In quiet mode, only reports
+failing build jobs (e.g., when using `-q` or non-verbose `--no-build`).
 -/
-public def Workspace.withBuildLock (ws : Workspace) (act : IO α) : IO α := do
-  if (← isBuildLockDisabled) then
-    return ← act
-  let lockFile := ws.root.lakeDir / "build.lock"
-  let h? ← try
-    IO.FS.createDirAll ws.root.lakeDir
-    pure (some (← IO.FS.Handle.mk lockFile .append))
-  catch e =>
-    IO.eprintln s!"warning: could not open build lock '{lockFile}', building without it: {e}"
-    pure none
-  let some h := h? | act
-  unless (← h.tryLock) do
-    IO.eprintln s!"waiting for another Lake process building this workspace to finish \
-      (lock: {lockFile})"
-    h.lock
-  h.setInheritable true
-  buildLockHandle.set (some h)
-  try act finally
-    buildLockHandle.set none
-    h.unlock
-
-/-- Run a build function without acquiring the workspace lock. The caller must hold it. -/
-public def Workspace.runFetchMWithLockHeld
+public def Workspace.runFetchM
   (ws : Workspace) (build : FetchM α) (cfg : BuildConfig := {}) (caption := "job computation")
 : IO α := do
   let jobs ← mkJobQueue
@@ -711,15 +681,6 @@ public def Workspace.runFetchMWithLockHeld
   let result ← monitorJob mctx job
   if let some checker := bctx.keptChecker? then checker.close
   finalizeBuild cfg bctx mctx result
-
-/--
-Run a build function in the Workspace's context using the provided configuration.
-Reports incremental build progress and build logs. In quiet mode, only reports
-failing build jobs (e.g., when using `-q` or non-verbose `--no-build`).
--/
-@[inline] public def Workspace.runFetchM
-  (ws : Workspace) (build : FetchM α) (cfg : BuildConfig := {}) (caption := "job computation")
-: IO α := ws.withBuildLock (ws.runFetchMWithLockHeld build cfg caption)
 
 def monitorBuild (mctx : MonitorContext) (job : Job (Job α)) : BaseIO (BuildResult α) := do
   let result ← monitorJob mctx job
@@ -761,7 +722,7 @@ public def Workspace.checkNoBuild
 /-- Run a build function in the Workspace's context and await the result. -/
 public def Workspace.runBuild
   (ws : Workspace) (build : FetchM (Job α)) (cfg : BuildConfig := {})
-: IO α := ws.withBuildLock do
+: IO α := do
   let jobs ← mkJobQueue
   let cancelTk? ← if cfg.failFast then some <$> IO.CancelToken.new else pure none
   let mctx ← mkMonitorContext cfg jobs cancelTk?

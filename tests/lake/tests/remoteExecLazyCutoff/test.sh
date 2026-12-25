@@ -61,14 +61,23 @@ for mode in 0 1; do (
   make_records "$tree"
   printf 'import M\n/-! A plain importer of a module-system module. -/\ndef b : Nat := m\n' > "$tree/T/B.lean"
   LAKE_REMOTE_EXEC_LAZY=$mode remote_build "modsys-$mode" "$tree" T.B
+  if [ "$mode" = 1 ]; then
+    test_cmd cp "$tree/.lake/build/lib/lean/M.ir.sig" "$W/initial-M.ir.sig"
+    remote_digest "$tree" M ir.sig > "$W/initial-M.ir.sig.digest"
+  fi
   printf '\npublic def extra : Nat := 0\n' >> "$tree/M.lean"
   LAKE_REMOTE_EXEC_LAZY=$mode remote_build "modsys-edit-$mode" "$tree" -v T.B
   match_text 'usage cutoff: decision T.B' "$W/modsys-edit-$mode.out"
 ); done
 test_cmd_eq "$(remote_results modsys-edit-0)" remote_results modsys-edit-1
-for spec in "${module_imports[@]:1}"; do
-  match_text "lib/lean/M.${spec#*:}" <(materialized modsys-edit-1)
+for ext in olean.server olean.private ir; do
+  test_cmd grep -Fx "lib/lean/M.$ext" <(materialized modsys-edit-1)
 done
+# The IR signature is unchanged. Reuse the verified local bytes and pass its digest to B.
+test_cmd_eq "$(cat "$W/initial-M.ir.sig.digest")" remote_digest "$W/modsys-1" M ir.sig
+test_cmd cmp "$W/initial-M.ir.sig" "$W/modsys-1/.lake/build/lib/lean/M.ir.sig"
+no_match_pat '^lib/lean/M\.ir\.sig$' <(materialized modsys-edit-1)
+lazy_check by-digest "$W/modsys-edit-1.requests" "$W/modsys-1" T.B M ir.sig
 files_match "$W/modsys-0" "$W/modsys-1" "${module_imports[@]}"
 
 # K-5: share a cache containing the edited A. Remove only B's exact mapping to prove that

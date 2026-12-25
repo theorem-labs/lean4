@@ -26,3 +26,24 @@ assert sum(x.get('method') == 'run' for x in rows) == 1, rows
 assert sum(x.get('method') == 'materialize' for x in rows) == 1, rows
 print('cache write error: successful service outputs retained')
 PY
+
+# An unreadable cache entry must not replace the verified file staged by the service build.
+out=.lake/build/lib/lean/P.olean
+entry=$(python3 - "$W/tree/.lake/build/lib/lean/P.trace" <<'PY'
+import json, re, sys
+with open(sys.argv[1]) as trace:
+    name = json.load(trace)['outputs']['o'][0]
+assert re.fullmatch(r'[0-9a-f]{16}\.olean', name), name
+print(name)
+PY
+)
+cache="$W/unreadable-cache"
+mkdir -p "$cache/artifacts" "$W/replay"
+cp "$W/tree/lakefile.toml" "$W/tree/P.lean" "$W/replay/"
+printf 'unverified cache bytes\n' > "$cache/artifacts/$entry"
+chmod 000 "$cache/artifacts/$entry"
+test_exp ! -r "$cache/artifacts/$entry"
+LAKE_CACHE_DIR="$cache" LAKE_REMOTE_EXEC_LAZY=false \
+  FAKE_LOG="$W/unreadable.log" test_run -d "$W/replay" build P
+test_cmd cmp "$W/tree/$out" "$W/replay/$out"
+test_exp ! -r "$cache/artifacts/$entry"

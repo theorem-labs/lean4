@@ -22,6 +22,8 @@ case_1() {
   # Two processes, one module: t2 waits on the lock while t1 compiles `P.X`, then restores the
   # outputs that t1 put in the cache (hard links of the cache's entries, as t1's are)
   case_dir 1
+  # The old workspace toggle must not disable coalescing.
+  export LAKE_NO_BUILD_LOCK=1
   probe mkp P.X
   local lock
   lock="$(lock_path "$HASH_P_X")"
@@ -308,9 +310,9 @@ case_7c() {
 }
 
 case_7d() {
-  # No lock with `LAKE_NO_BUILD_LOCK=1`
+  # No lock with `LAKE_NO_INPUT_LOCK=1`
   case_dir 7d
-  export LAKE_NO_BUILD_LOCK=1
+  export LAKE_NO_INPUT_LOCK=1
   two_compiles
   test_exp ! -e "$LAKE_CACHE_DIR/locks"
 }

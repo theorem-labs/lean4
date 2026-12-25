@@ -7,6 +7,7 @@
   archives.py alone LOG [FAILED]           each run unpacks one archive; only FAILED, if given, fails
   archives.py before LOG FIRST LATER       the run that unpacked the archive FIRST ended before the one that
                                            unpacked LATER started
+  archives.py failed-input-path LOG NAME   leantar's input path for the failed unpack of archive NAME
   archives.py archive MAPPINGS TRACE       the archive that the mappings file names for the input of TRACE
   archives.py built OUT MODULE...          the modules that OUT says Lake compiled are MODULE...
   archives.py leaks DIR...                 no temporary file of Lake remains under DIR...
@@ -32,8 +33,24 @@ def unpack_runs(log):
     return [json.loads(line) for line in Path(log).read_text().splitlines() if line.strip()]
 
 
+def archive_name(path):
+    if path.parent.name != 'quarantine' or not path.name.startswith('witness.'):
+        return path.name
+    # Lake passes a hard link in quarantine so it can retain the rejected bytes.
+    witness = path.stat()
+    matches = []
+    for artifact in (path.parent.parent / 'artifacts').glob('*.ltar'):
+        try:
+            if os.path.samestat(witness, artifact.stat()):
+                matches.append(artifact.name)
+        except FileNotFoundError:
+            continue
+    assert len(matches) == 1, (path, matches)
+    return matches[0]
+
+
 def names(run):
-    return [Path(item['file']).name for item in run['inputs']]
+    return run['names']
 
 
 def shim(real, args):
@@ -42,9 +59,15 @@ def shim(real, args):
         os.execv(real, [real, *args])
     body = sys.stdin.buffer.read()
     run = {'inputs': json.loads(body), 'args': args, 'start': time.monotonic_ns()}
+    run['names'] = [archive_name(Path(item['file'])) for item in run['inputs']]
     code = subprocess.run([real, *args], input=body).returncode
+    run['leantar_exit'] = code
     failed = os.environ.get('FAIL_ARCHIVE')
-    if failed and failed in names(run):
+    if code == 0 and failed and failed in names(run):
+        stem = os.environ['FAIL_ARCHIVE_STEM']
+        files = [Path(args[1]) / f'{stem}.{extension}' for extension in ('trace', 'olean', 'ilean')]
+        run['staged_outputs_before_failure'] = {file.name: file.stat().st_size for file in files}
+        assert all(size > 0 for size in run['staged_outputs_before_failure'].values()), run
         print(f'leantar: injected failure for {failed}', file=sys.stderr)
         code = 91
     run.update(end=time.monotonic_ns(), exit=code)
@@ -117,6 +140,11 @@ def main():
         first, later = run_of(rows, args[1]), run_of(rows, args[2])
         assert first['end'] < later['start'], (first, later)
         print(f"{args[1]} was unpacked {(later['start'] - first['end']) / 1e9:.1f} s before {args[2]}'s unpack started")
+    elif mode == 'failed-input-path':
+        log, archive = args
+        row, = [row for row in unpack_runs(log) if names(row) == [archive]]
+        assert row['leantar_exit'] == row['exit'] != 0, row
+        print(row['inputs'][0]['file'])
     elif mode == 'archive':
         dep = json.loads(Path(args[1]).read_text())['depHash']
         for line in Path(args[0]).read_text().splitlines()[1:]:

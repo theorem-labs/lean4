@@ -203,9 +203,9 @@ case_module_only() {
     --expect 'P:c.o.export|U:c.o.export:kind=c,result=executed,outputs.o=digest'
   restore_check untouched "$W/restore-$s.requests" "$W/restore-$s" P U
   for mod in P U; do
-    restore_check by-path "$W/restore-$s.requests" "$mod:c.o.export" "$W/restore-$s" "$W/push-$s" "$mod"
+    restore_check by-path "$W/restore-$s.requests" "$mod:c.o.export" "$W/restore-$s" "$W/push-$s" "$mod" "$W/restore-$s.cache"
   done
-  restore_check by-path "$W/restore-$s.requests" T.B "$W/restore-$s" "$W/push-$s" P
+  restore_check by-path "$W/restore-$s.requests" T.B "$W/restore-$s" "$W/push-$s" P "$W/restore-$s.cache"
 }
 
 # (8) The plain route pushes P's native outputs. A service-mode build of them from a fresh tree restores each one with
@@ -302,7 +302,7 @@ case_native_bytes() {
     --expect 'P:c.o.export|P.Own:c.o.export|U:c.o.export:kind=c,result=bucket' \
     --expect "$pkg/P:shared|$pkg/U:shared:kind=shared,result=bucket"
   restore_check untouched "$W/bytes-cross-$s.requests" "$cross" P P.Own U
-  restore_check by-path "$W/bytes-cross-$s.requests" T.B "$cross" "$push" P
+  restore_check by-path "$W/bytes-cross-$s.requests" T.B "$cross" "$push" P "$W/bytes-cross-$s.cache"
   restore_check native-by-path "$W/bytes-cross-$s.requests" T.B "$cross" "$push" $lib_libs
 }
 
@@ -721,10 +721,52 @@ case_native_plain_route() (
   done
 )
 
+native_binding_at_ingress() {
+  local mode=$1 label="binding-$1-$s" pkg="binding$1$cutoff" mod=P rel=P.c
+  if [ "$mode" = link ]; then
+    mod=P.Own
+    rel=P/Own.c.o.export
+  fi
+  for version in seed serial race replacement; do
+    local tree="$W/$label-$version" symbol=native_binding_a value=101
+    make_precompiled "$tree" "$pkg" own
+    if [ "$version" = replacement ]; then
+      symbol=native_binding_b
+      value=202
+    fi
+    printf '\n@[export %s]\ndef nativeBinding (n : UInt32) : UInt32 := n + %s\n' "$symbol" "$value" \
+      >> "$tree/${mod//.//}.lean"
+  done
+  if [ "$mode" = link ]; then
+    push_build "$label-seed" "$W/$label-seed" P:shared
+    local removed
+    removed=$(restore_check drop "$(pkg_mappings "$pkg")" '(^|/)(\+?P\.Own:c\.o\.export|P:shared)$')
+    test_exp "${removed}" != "${removed%P.Own:c.o.export*}"
+    test_exp "${removed}" != "${removed%P:shared*}"
+  else
+    push_build "$label-seed" "$W/$label-seed" P
+    local removed
+    removed=$(restore_check drop "$(pkg_mappings "$pkg")" '(^|/)\+?P:c\.o\.export$')
+    test_exp "${removed}" != "${removed%P:c.o.export*}"
+  fi
+  LAKE_CACHE_DIR="$W/$label-replacement.cache" \
+    build_at "$label-replacement" "$W/$label-replacement" "+$mod:c.o.export"
+  test_cmd "$PYTHON" "${NATIVE_BINDING_PROBE:-$HERE/native-binding-probe.py}" \
+    --lake "$LAKE" --cc "$CLIENT_CC" --nm "$(command -v nm)" --package "$pkg" --mode "$mode" \
+    --serial "$W/$label-serial" --race "$W/$label-race" --work "$W/$label-receipts" \
+    --replacement "$W/$label-replacement/.lake/build/ir/$rel" --expect "${NATIVE_BINDING_EXPECT:-pinned}"
+}
+
+case_native_binding_c() { native_binding_at_ingress c; }
+case_native_binding_link() { native_binding_at_ingress link; }
+
 for cutoff in ${RESTORE_CUTOFFS:-0 1}; do
   export LAKE_USAGE_CUTOFF=$cutoff
   s=c$cutoff
   echo "# usage cutoff $cutoff"
   run_cases case_module_only case_native_hit case_native_no_sh case_native_bytes case_native_miss case_native_partial \
     case_native_unrunnable case_native_plain_route
+  if [ "$cutoff" = 0 ] && [ -z "${REMOTE_CACHE_CASES:-}" ] && [ "$(uname -s)" = Linux ]; then
+    run_cases case_native_binding_c case_native_binding_link
+  fi
 done

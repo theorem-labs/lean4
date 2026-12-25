@@ -46,3 +46,14 @@ target artTrace pkg : Unit := art pkg .trace
 target artInfo pkg : Unit := art pkg .info
 target artWarning pkg : Unit := art pkg .warning
 target artError pkg : Unit := art pkg .error
+
+target fileReplayHash pkg : Unit := Job.async do
+  let file := pkg.buildDir / "file-replay-hash"
+  addPureTrace ("fixed dependency" : String)
+  let inputHash := (← getTrace).hash
+  buildFileUnlessUpToDate' file do
+    createParentDirs file
+    IO.FS.writeFile file "different output bytes"
+  let outputHash ← computeFileHash file
+  unless inputHash != outputHash && (← getTrace).hash == outputHash do
+    error "expected the output file hash after the build or replay"

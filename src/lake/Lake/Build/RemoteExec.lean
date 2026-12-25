@@ -246,9 +246,8 @@ def noteUnusable (d : SessionDecision) : BaseIO Unit :=
 
 /--
 Whether requests may go on a connection whose `hello` answered `j` (`ClientConfig.admit`): only if
-it passes the decision's check. `lake build` decides before it waits for the workspace build lock
-and starts the bridge that carries its actions after the wait, so that bridge's own `hello` can find
-the service gone or another toolchain. Such a `hello` refuses every request. A refusal and a
+it passes the decision's check. The service can go away or change toolchains between the probe and
+the connection carrying the actions. Such a `hello` refuses every request. A refusal and a
 mismatch are recorded; an unreachable `hello` is not: the connection can be one that a probe
 (`awaitService`, the re-probe timer, `recheckService`) has already replaced, and its stale answer must
 not undo the probe's newer verdict. The refused request then answers `UNAVAILABLE`. `callService`
@@ -916,10 +915,7 @@ public def startRemoteSession (ws : Workspace) : IO (Option (String × ExitCode)
   let helloParams ← mkHelloParams cfg sysroot leanGithash (command? := some "build")
   let client : RemoteExec.ClientConfig := {exe := cfg.client, socket? := cfg.socket?, helloParams}
   let decision ← ensureDecision client cfg.endpoint leanGithash cfg.fallback
-  -- This bridge starts before the build does, so it does not hold the workspace build lock, and it
-  -- carried nothing but `hello`, so no write of it can land: it is killed at once, and a stuck daemon
-  -- does not delay the build's start. The build's first request starts the bridge again, which then
-  -- holds the lock for as long as it can write into `.lake/build` (`RemoteExec.bridgeExitTimeoutMs`).
+  -- This bridge carried only `hello`, so it can be killed without waiting for any writes.
   RemoteExec.killBridge
   match decision with
   | .refused msg =>
@@ -1378,7 +1374,7 @@ public inductive NativeInputs
   `CCompile`'s C file and its path in the input root. `promote` can supply a replacement artifact
   from a promotion and, for a digest input, the service's output.
   -/
-  | source (file : FilePath) (rel : String)
+  | source (file : FilePath) (rel : String) (hash : Hash)
     (promote : RemoteSession → JobM (Except PromotionError (Option Artifact × Option RemoteExec.RecordOutput)))
   /-- A link: the objects' local paths, each the output of a native action of this build (`nativeArtifact?`), which
   the request takes by their service digest, or all by path when one is a checked restore, and the local paths of the
@@ -1417,6 +1413,7 @@ public structure NativeArtifact where
   action : NativeAction
   pkg : Package
   depTrace : BuildTrace
+  descr : ArtifactDescr
   record? : Option RemoteExec.Record
   promotedHash? : Option Hash := none
   restored : Bool := false
@@ -1445,7 +1442,8 @@ structure NativeBuildState where
   fallback), and a promotion registers its record. -/
   artifacts : Std.Mutex (Std.HashMap FilePath NativeArtifact)
   /-- The promotions of the build's native artifacts (`NativeArtifact.serviceOutput`). -/
-  promotions : Std.Mutex (Std.HashMap FilePath (IO.Promise (Except PromotionError RemoteExec.RecordOutput)))
+  promotions : Std.Mutex
+    (Std.HashMap FilePath (IO.Promise (Except PromotionError (RemoteExec.RecordOutput × ArtifactDescr))))
   /-- The runs again of the producers of blobs that the service lost: one per module action, whichever of its outputs
   was lost, and one per blob of a native action. -/
   lostBlobRuns : Std.Mutex (Std.HashMap LostBlobRun (IO.Promise (Except PromotionError Unit)))
@@ -1537,7 +1535,7 @@ def NativeArtifact.notePromoted (a : NativeArtifact) (depTrace : BuildTrace) (sa
   removeFileIfExists (traceFile.addExtension "nobuild")
   if let some ref ← Internal.getOutputsRef? a.pkg then
     ref.replace a.depTrace.hash depTrace.hash art.descr
-  registerNativeArtifact {a with depTrace, record? := some record, promotedHash? := some art.hash}
+  registerNativeArtifact {a with depTrace, descr := art.descr, record? := some record, promotedHash? := some art.hash}
 
 /--
 Another Lake process's promotion of the native artifact `a`, if the Lake cache entry of `depTrace`, the trace of its job
@@ -1547,7 +1545,7 @@ ends the promotion as `NativeAction.promote` does (`NativeArtifact.notePromoted`
 service.
 -/
 def NativeArtifact.restorePromoted? (a : NativeArtifact) (depTrace : BuildTrace) :
-    JobM (Option RemoteExec.RecordOutput) := do
+    JobM (Option (RemoteExec.RecordOutput × ArtifactDescr)) := do
   let file := a.action.file
   let out? ← try (← getLakeCache).readOutputs? a.pkg.cacheScope depTrace.hash catch e => do
     dropLogFrom e
@@ -1559,13 +1557,17 @@ def NativeArtifact.restorePromoted? (a : NativeArtifact) (depTrace : BuildTrace)
     dropLogFrom e
     pure none
   let some art := art? | return none
-  let savedTrace ← readTraceFile (nativeTraceFile file)
-  -- The file has the local build's bytes, which `restoreArtifact` would replace only with a warning
-  removeFileIfExists file
-  clearFileHash file
-  let art ← restoreArtifact file art o.executable
-  a.notePromoted depTrace savedTrace art record
-  return some o
+  let traceFile := nativeTraceFile file
+  withStagedFiles #[file] fun stage => do
+    let tmp := stage file
+    let art ← restoreArtifact tmp art o.executable (writeHash := false) (replace := true)
+    unless (← computeFileHash tmp) == art.hash do return none
+    Internal.withOutputPublicationLock traceFile do
+      let savedTrace ← readTraceFile traceFile
+      removeFileIfExists traceFile
+      let art ← publishStagedArtifact file tmp art true (linkCache := false)
+      a.notePromoted depTrace savedTrace art record
+      return some (o, art.descr)
 
 /-- A native action's inputs as its request takes them (`NativeAction.serviceInputs`). -/
 public inductive NativeRequestInputs
@@ -1642,41 +1644,38 @@ public def NativeAction.request (act : NativeAction) (s : RemoteSession) (ins : 
     ("target", act.target)]
   return Json.mkObj (if skipCacheLookup then params ++ [("skipCacheLookup", (true : Json))] else params)
 
-/--
-The trace `depTrace` of the native action's job (`NativeAction.fetch`) as the next build computes it from the files,
-once a request of the action resolved its inputs (`NativeAction.serviceInputs`), which can promote them: a link's
-object or library that this build promoted (`NativeArtifact.promotedHash?`), or the C file of a `CCompile` whose
-module it promoted (`NativeInputs.source`), has the hash of the service's output in place of the one that its job
-hashed. The first two inputs of a link's `depTrace` are the objects' trace and the libraries' trace, each with each
-one's job's trace in order (`buildNativeSharedLib`); the first input of a `CCompile`'s is the trace of the C file's
-job, whose first input is the C file's (`buildModuleO`, the module's `c` facet). With no input promoted, `depTrace` is
-unchanged, and so it is when it is not that mix: the action has run, and a trace that keeps the hash from before the
-promotion costs one more build of the artifact. A verbose line says so.
--/
-def NativeAction.retrace (act : NativeAction) (s : RemoteSession) (depTrace : BuildTrace) : JobM BuildTrace := do
-  let keep : JobM BuildTrace := do
-    logVerbose s!"{act.target}: its trace keeps the hash from before the promotion of its inputs: it is not the one \
-      that its build makes"
-    return depTrace
+/-- Replaces hashes of promoted inputs with the hashes selected for this request. -/
+def NativeAction.retrace (act : NativeAction) (depTrace : BuildTrace) (hashes : Array (Option Hash)) :
+    JobM (Except PromotionError BuildTrace) := do
+  let mismatch := PromotionError.failed s!"{act.target}: could not record the selected native inputs in its trace"
   match act.inputs with
-  | .source _ _ promote =>
-    let .ok (some c, _) ← promote s | return depTrace
-    let some cJob := depTrace.inputs[0]? | keep
-    let some cTrace := cJob.inputs[0]? | keep
-    if c.hash == cTrace.hash then return depTrace
-    let some cJob := cJob.withInput? 0 {cTrace with hash := c.hash} | keep
-    let some trace := depTrace.withInput? 0 cJob | keep
-    return trace
-  | .objects files libFiles =>
-    let promotedHashes (paths : Array FilePath) : JobM (Array (Option Hash)) :=
-      paths.mapM fun path => return (← nativeArtifact? path).bind (·.promotedHash?)
-    let objHashes ← promotedHashes files
-    let libHashes ← promotedHashes libFiles
-    if objHashes.all (·.isNone) && libHashes.all (·.isNone) then return depTrace
-    let some objs := depTrace.inputs[0]? >>= (·.withHashes? objHashes) | keep
-    let some libs := depTrace.inputs[1]? >>= (·.withHashes? libHashes) | keep
-    let some trace := depTrace.withInputs? ((depTrace.inputs.set! 0 objs).set! 1 libs) | keep
-    return trace
+  | .source .. =>
+    return do
+      let some (some hash) := hashes[0]? | return depTrace
+      let some cJob := depTrace.inputs[0]? | throw mismatch
+      let some cTrace := cJob.inputs[0]? | throw mismatch
+      if hash == cTrace.hash then return depTrace
+      let some cJob := cJob.withInput? 0 {cTrace with hash} | throw mismatch
+      let some trace := depTrace.withInput? 0 cJob | throw mismatch
+      return trace
+  | .objects _ libFiles =>
+    let libHashes ← libFiles.mapM fun path => return (← nativeArtifact? path).bind (·.promotedHash?)
+    return do
+      if hashes.all (·.isNone) && libHashes.all (·.isNone) then return depTrace
+      let some objs := depTrace.inputs[0]? >>= (·.withHashes? hashes) | throw mismatch
+      let some libs := depTrace.inputs[1]? >>= (·.withHashes? libHashes) | throw mismatch
+      let some trace := depTrace.withInputs? ((depTrace.inputs.set! 0 objs).set! 1 libs) | throw mismatch
+      return trace
+
+def pinNativeRequestInput (target : String) (path dest : FilePath) (descr : ArtifactDescr)
+    (exe? : Option Bool) : JobM (Except PromotionError FilePath) := do
+  let some (bytes, _, mode?) ← Internal.readNativeInput? path descr (readMode := exe?.isNone)
+    | return .error (.failed s!"{target}: {path} changed before the service could read it")
+  createParentDirs dest
+  writeBinFileFlushed dest bytes
+  let rights : IO.AccessRight := {read := true, write := false, execution := (exe? <|> mode?).getD false}
+  IO.setAccessRights dest ⟨rights, rights, rights⟩
+  return .ok dest
 
 /-- Sends the prepared request. On `INVALID`, `retryInvalid?` can give the request's by-path form, which the request's
 build kept, so that the retry promotes no input again. -/
@@ -1758,6 +1757,18 @@ def saveNativeServiceOutput [MonadJobK m] (pkg : Package) (inputHash : Hash) (ta
       discardServiceOutputs pkg target #[(file, s!"expected {should}, {found}")] (next := "failing the job")
     failOutputIntegrity target #[(file, should)] "they still differ after Lake fetched them again"
 
+/-- Keep the validated native output at a name that materialization cannot replace. -/
+def pinNativePublication (target : String) (file : FilePath) (out : RemoteExec.RecordOutput) :
+    JobM FilePath := do
+  let pinned ← uniqueTmpPath file
+  if let .error _ ← (IO.FS.hardLink file pinned).toBaseIO then
+    copyFile file pinned
+  unless (← serviceOutputBytes? pinned out).isSome do
+    error s!"{target}: integrity error: the native output changed before publication"
+  let mode : IO.AccessRight := {read := true, write := false, execution := out.executable}
+  IO.setAccessRights pinned ⟨mode, mode, mode⟩
+  return pinned
+
 mutual
 
 /--
@@ -1769,53 +1780,68 @@ job of this build made has the output of its trace's record, if that record desc
 public partial def nativeServiceOutput (s : RemoteSession) (file : FilePath) :
     JobM (Except PromotionError (Option RemoteExec.RecordOutput)) := do
   let some a ← nativeArtifact? file | do
-    let record? ← (← readTraceFile (nativeTraceFile file)).fileRecord? file
+    let traceFile := nativeTraceFile file
+    unless (← traceFile.pathExists) do return .ok none
+    let record? ← Internal.withOutputPublicationLock traceFile do
+      (← readTraceFile traceFile).fileRecord? file
     -- The record of a native artifact has its one output
     return .ok (record?.bind (·.outputs.toList.head?.map (·.2)))
   if a.restored then return .ok none
-  return (← a.serviceOutput s).map some
+  return (← a.serviceOutput s).map fun (out, _) => some out
 
 /-- The output on the service of the native artifact `a`: from its service record, else from its promotion
 (`NativeAction.promote`, once per file in this build). -/
 partial def NativeArtifact.serviceOutput (a : NativeArtifact) (s : RemoteSession) :
-    JobM (Except PromotionError RemoteExec.RecordOutput) := do
-  if let some o := a.output? then return .ok o
+    JobM (Except PromotionError (RemoteExec.RecordOutput × ArtifactDescr)) := do
+  if let some o := a.output? then return .ok (o, a.descr)
   return (← promoteOnce (← nativeBuildState).promotions a.action.file (a.action.promote s)).1
 
-/--
-The inputs of a native action as its request takes them: a `CCompile`'s C file once its module has a service record,
-and a link's objects by their output on the service (`NativeArtifact.serviceOutput`), each promoted first if it has no
-record; a link that takes a checked restore, which has no output on the service, takes each of its objects by path, the
-others promoted first, so that no promotion writes a file that the request reads.
--/
-public partial def NativeAction.serviceInputs (act : NativeAction) (s : RemoteSession) :
-    JobM (Except PromotionError NativeRequestInputs) := do
+partial def NativeAction.serviceInputs (act : NativeAction) (s : RemoteSession) (dir : FilePath) :
+    JobM (Except PromotionError (NativeRequestInputs × Array (Option Hash))) := do
   match act.inputs with
-  | .source file rel promote =>
-    return (← promote s).map fun (promoted?, output?) =>
-      .source ((promoted?.map (·.path)).getD file) rel output?
+  | .source file rel hash promote =>
+    let (promoted?, output?) ← match ← promote s with
+      | .ok selection => pure selection
+      | .error e => return .error e
+    let file := (promoted?.map (·.path)).getD file
+    let promotedHash? := promoted?.map (·.hash)
+    let file ← if output?.isSome then pure (.ok file) else
+      let descr := (promoted?.map (·.descr)).getD (artifactWithExt hash "c")
+      pinNativeRequestInput act.target file (dir / file.fileName.getD "source.c") descr none
+    return file.map fun path => (.source path rel output?, #[promotedHash?])
   | .objects files _ =>
-    let mut objs : Array (String × Option RemoteExec.RecordOutput × FilePath) := #[]
+    let mut objs : Array (String × Option RemoteExec.RecordOutput × FilePath × ArtifactDescr) := #[]
+    let mut hashes := #[]
     for file in files do
       let some a ← nativeArtifact? file
         | return .error (.failed s!"{act.target}: the object {file} is no native artifact of this build")
       if a.restored then
-        objs := objs.push (a.action.rel, none, file)
-        continue
-      match ← a.serviceOutput s with
-      | .ok o => objs := objs.push (a.action.rel, some o, file)
+        objs := objs.push (a.action.rel, none, file, a.descr)
+        hashes := hashes.push none
+      else
+        let (o, descr) ← match ← a.serviceOutput s with
+          | .ok selection => pure selection
+          | .error e => return .error e
+        let hash? := if a.output?.isSome then a.promotedHash? else some descr.hash
+        objs := objs.push (a.action.rel, some o, file, descr)
+        hashes := hashes.push hash?
+    if let some digests := objs.mapM (fun (rel, o?, file, _) => o?.map (rel, ·, file)) then
+      return .ok (.objects digests, hashes)
+    let mut paths := #[]
+    for (rel, output?, file, descr) in objs do
+      let dest := dir / toString paths.size / file.fileName.getD "input.o"
+      match ← pinNativeRequestInput act.target file dest descr (output?.map (·.executable)) with
+      | .ok path => paths := paths.push (rel, path)
       | .error e => return .error e
-    return .ok <| match objs.mapM fun (rel, o?, file) => o?.map (rel, ·, file) with
-      | some objs => .objects objs
-      | none => .objectsByPath (objs.map fun (rel, _, file) => (rel, file))
+    return .ok (.objectsByPath paths, hashes)
 
-/-- The `run` request of a native action with its inputs (`NativeAction.serviceInputs`, `NativeAction.request`), and
-each input that it takes by digest with its local path. It fails when one of its names in the input root is absolute
-or has a `..` component (`checkInputRootNames`). -/
-partial def NativeAction.serviceRequest (act : NativeAction) (s : RemoteSession) (skipCacheLookup := false) :
+/-- Builds the request and records the trace of the inputs it names. Each retry has its own paths under `dir`. -/
+partial def NativeAction.serviceRequest (act : NativeAction) (s : RemoteSession) (dir : FilePath)
+    (depTrace : BuildTrace) (requestTrace : IO.Ref BuildTrace) (skipCacheLookup := false) :
     JobM (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))) := do
-  let ins ← match ← act.serviceInputs s with
-    | .ok ins => pure ins
+  let dir := dir / ("inputs" ++ (← uniqueTmpSuffix))
+  let (ins, hashes) ← match ← act.serviceInputs s dir with
+    | .ok selection => pure selection
     | .error e => return .error e
   let names := match ins with
     | .source _ rel _ => #[act.rel, rel]
@@ -1823,6 +1849,10 @@ partial def NativeAction.serviceRequest (act : NativeAction) (s : RemoteSession)
     | .objectsByPath objs => #[act.rel] ++ objs.map (·.1)
   if let .error e := checkInputRootNames act.target names then
     return .error e
+  let trace ← match ← act.retrace depTrace hashes with
+    | .ok trace => pure trace
+    | .error e => return .error e
+  requestTrace.set trace
   return .ok (act.request s ins skipCacheLookup, ins.byDigest)
 
 /--
@@ -1860,8 +1890,13 @@ public partial def rerunLostBlob (s : RemoteSession) (digest : RemoteExec.Digest
     return ← replay.replay digest
   let some a ← nativeArtifact? file
     | return .error (.failed s!"{file}: no native job of this build made it")
+  let some record := a.record?
+    | return .error (.failed s!"{file}: no native service record can replay {digest}")
+  let some output := a.output?.filter (·.digest == digest)
+    | return .error (.failed s!"{file}: its native service record does not name {digest}")
   return (← promoteOnce (← nativeBuildState).lostBlobRuns (.native digest) do
-    return (← a.action.promote s (skipCacheLookup := true)).map fun _ => ()).1
+    return (← a.action.promote s (skipCacheLookup := true) (expected? := some (record.action, output))).map
+      fun _ => ()).1
 
 /--
 Runs the action of a promotion of the input `inputHash` of `pkg` with the request that `build` makes, and ends the
@@ -1875,7 +1910,8 @@ is taken after `build`, which promotes the request's inputs, and released while 
 public partial def promotionRun (s : RemoteSession) (msg : String → String) (pkg : Package) (inputHash : Hash)
     (build : Array RemoteExec.Digest → JobM (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))))
     (found? : Option (JobM (Option α))) (finish : RemoteExec.RunResult → JobM (Except PromotionError α))
-    (retryInvalid? : Option (JobM (Option Json)) := none) :
+    (retryInvalid? : Option (JobM (Option Json)) := none)
+    (sourceChanged? : Option (JobM (Except PromotionError α)) := none) :
     JobM (Except PromotionError α) := do
   if (← getNoBuild) then
     return .error (.failed (msg "--no-build forbids running the service action"))
@@ -1910,7 +1946,11 @@ public partial def promotionRun (s : RemoteSession) (msg : String → String) (p
       answer := nextAnswer
     let result ← match answer with
       | .ok r => pure r
-      | .error e => return .error (.ofError e epoch (msg s!"the build service's run failed: {e.message}"))
+      | .error e =>
+        if e.codeText == "SOURCE_CHANGED" then
+          if let some changed := sourceChanged? then return ← changed
+          return .error (.failed (msg e.message))
+        return .error (.ofError e epoch (msg s!"the build service's run failed: {e.message}"))
     unless result.exitCode == 0 do
       return .error (.failed (msg s!"the build service's run exited with code {result.exitCode}"))
     finish result
@@ -1930,34 +1970,45 @@ and the writes hold the input lock of the artifact's input under the hash from b
 restored instead, with no request, and leaves the same records (`NativeArtifact.restorePromoted?`), but not with
 `skipCacheLookup`, whose run puts a lost blob back on the service. Returns the output.
 -/
-public partial def NativeAction.promote (act : NativeAction) (s : RemoteSession) (skipCacheLookup := false) :
-    JobM (Except PromotionError RemoteExec.RecordOutput) := do
+public partial def NativeAction.promote (act : NativeAction) (s : RemoteSession) (skipCacheLookup := false)
+    (expected? : Option (String × RemoteExec.RecordOutput) := none) :
+    JobM (Except PromotionError (RemoteExec.RecordOutput × ArtifactDescr)) := do
   let some a ← nativeArtifact? act.file
     | return .error (.failed s!"{act.target}: no native job of this build made it")
   let msg (what : String) := s!"promoting {act.target}: {what}"
-  let found? : Option (JobM (Option RemoteExec.RecordOutput)) :=
-    if skipCacheLookup then none else some do a.restorePromoted? (← act.retrace s a.depTrace)
-  promotionRun s msg a.pkg a.depTrace.hash (fun _ => act.serviceRequest s skipCacheLookup) found? fun result => do
-  let some out := result.outputs.find? (·.rel == act.rel)
-    | return .error (.failed (msg "the build service's run made no output"))
-  let materializeEpoch ← remoteEpoch
-  let materialized ← materializeFiles s materializeEpoch #[(out.digest, act.file, out.executable)]
-  -- The file can hold other bytes now
-  clearFileHash act.file
-  if let .error e := materialized then
-    return .error (.ofError e materializeEpoch (msg s!"materializing failed: {e.message}"))
-  let record := RemoteExec.Record.ofOutputs result.action #[(act.kind.outputName, out.digest, out.executable)]
-  let output : RemoteExec.RecordOutput := {digest := out.digest, executable := out.executable}
-  let depTrace ← act.retrace s a.depTrace
-  let savedTrace ← readTraceFile (nativeTraceFile act.file)
-  -- This holds the input lock, under which no promotion may wait for another lock: no rerun of a lost blob here
-  let refetch : JobM Bool := do
-    let files := #[(out.digest, act.file, out.executable)]
-    return (← materializeFiles s (← remoteEpoch) files #[out.digest]) matches .ok _
-  let art ← saveNativeServiceOutput a.pkg depTrace.hash act.target act.file act.kind.cacheExt output record
-    savedTrace.log .link refetch
-  a.notePromoted depTrace savedTrace art record
-  return .ok output
+  withStagedFiles #[act.file] fun stage => do
+    let tmp := stage act.file
+    let dir := tmp.parent.getD "."
+    let requestTrace ← IO.mkRef a.depTrace
+    let found? := if skipCacheLookup then none else some do a.restorePromoted? (← requestTrace.get)
+    promotionRun s msg a.pkg a.depTrace.hash
+        (fun _ => act.serviceRequest s dir a.depTrace requestTrace skipCacheLookup) found? fun result => do
+      let some out := result.outputs.find? (·.rel == act.rel)
+        | return .error (.failed (msg "the build service's run made no output"))
+      let output : RemoteExec.RecordOutput := {digest := out.digest, executable := out.executable}
+      if let some (action, expected) := expected? then
+        unless result.action == action && result.outputs.size == 1 &&
+            out.digest == expected.digest && out.executable == expected.executable do
+          return .error (.failed (msg s!"the original native action did not recover {expected.digest}"))
+      let materializeEpoch ← remoteEpoch
+      if let .error e ← materializeFiles s materializeEpoch #[(out.digest, tmp, out.executable)] then
+        return .error (.ofError e materializeEpoch (msg s!"materializing failed: {e.message}"))
+      let record := RemoteExec.Record.ofOutputs result.action #[(act.kind.outputName, out.digest, out.executable)]
+      let depTrace ← requestTrace.get
+      let traceFile := nativeTraceFile act.file
+      let savedTrace ← readTraceFile traceFile
+      let refetch : JobM Bool := do
+        let files := #[(out.digest, tmp, out.executable)]
+        return (← materializeFiles s (← remoteEpoch) files #[out.digest]) matches .ok _
+      let art ← saveNativeServiceOutput a.pkg depTrace.hash act.target tmp act.kind.cacheExt output record
+        savedTrace.log .link refetch
+      let pinned ← pinNativePublication act.target tmp output
+      Internal.withOutputPublicationLock traceFile do
+        let current ← readTraceFile traceFile
+        removeFileIfExists traceFile
+        let art ← publishStagedArtifact act.file pinned art true (linkCache := false)
+        a.notePromoted depTrace current art record
+      return .ok (output, art.descr)
 
 end
 
@@ -1996,10 +2047,11 @@ public def runRetryingLost [MonadJobK m] (s : RemoteSession)
 `replay?` selects this reader's retry instead of using a registered producer. `lost?` is an answer that names lost
 blobs of `files`, which a request for several targets got (`materializeTogether`): the first try takes it as the answer
 of its own request. Returns `false` when the `local` fallback must supply the files, or a blob is lost without
-`rerunLost`. -/
+`rerunLost`. `producerPath` maps a staged download's digest and destination to the producer's registered path. -/
 public def materializeHeldFiles? [MonadJobK m] (s : RemoteSession) (target : String)
     (files : Array (RemoteExec.Digest × FilePath × Bool)) (replay? : Option BlobReplay := none)
-    (lost? : Option RemoteExec.Error := none) (rerunLost := true) : m Bool := ofJobK do
+    (lost? : Option RemoteExec.Error := none) (rerunLost := true)
+    (producerPath : RemoteExec.Digest → FilePath → FilePath := fun _ file => file) : m Bool := ofJobK do
   if files.isEmpty then return true
   let outcome ← IO.mkRef (RemoteOutcome.error "materialize")
   let first ← IO.mkRef (lost?.filter fun e => files.any fun (digest, _, _) => isLostBlob e digest)
@@ -2026,11 +2078,12 @@ public def materializeHeldFiles? [MonadJobK m] (s : RemoteSession) (target : Str
         if (← getNoBuild) then
           modifyThe JobState fun state => {state with wantsRebuild := true}
           let (digest, file, _) := missing[0]!
-          error s!"{target}: {file} ({digest}) is missing from the build service; --no-build forbids rebuilding it"
+          error s!"{target}: {producerPath digest file} ({digest}) is missing from the build service; \
+            --no-build forbids rebuilding it"
         for (digest, file, _) in missing do
           let replayed ← match replay? with
             | some replay => replay.replay digest
-            | none => rerunLostBlob s digest file
+            | none => rerunLostBlob s digest (producerPath digest file)
           if let .error e := replayed then
             e.leave s outcome attempt pos
         let epoch ← remoteEpoch
@@ -2267,49 +2320,63 @@ when it is the job's, as a Lean module's does (`Module.buildRemote`). Each step 
 there (`outcome`).
 -/
 def NativeAction.buildRemote (act : NativeAction) (s : RemoteSession) (pkg : Package) (depTrace : BuildTrace)
-    (outcome : IO.Ref RemoteOutcome) (attempt : ServiceAttempt) : JobK ρ NativeBuild := do
-  let pos ← getLogPos
-  outcome.set (.error "request")
-  let (runEpoch, r) ← match ← runRetryingLost s (fun _ => ofJobK (JobK.lift (act.serviceRequest s))) with
-    | .ok r => pure r
-    | .error e => e.leave s outcome attempt pos
-  let result ← match r with
-    | .ok r => pure r
-    | .error e => leaveRunError s outcome attempt pos runEpoch act.target recordRemoteNative e
-  let name := act.kind.outputName
-  if let some o := result.outputs.find? (·.rel != act.rel) then
-    outcome.set ((RemoteOutcome.ofRun result #[]).asError "undeclared-output")
-    error s!"the build service returned an unexpected output {o.rel} for {act.target}"
-  let out? := result.outputs[0]?
-  let run := RemoteOutcome.ofRun result (out?.toArray.map fun o => (name, o.digest))
-  -- Replay the action's output and fail on a bad exit, as a local build does.
-  try
-    withLogErrorPos do
-      logOutput {exitCode := 0, stdout := result.stdout, stderr := result.stderr} logInfo
-      unless result.exitCode == 0 do
-        error s!"the build service's run of {act.target} exited with code {result.exitCode}"
-  catch e =>
-    recordRemoteNative result.cached
-    outcome.set run
-    throw e
-  -- From here on, a failure is the job's with the run's fields
-  outcome.set (run.asError "materialize")
-  let some out := out?
-    | recordRemoteNative result.cached
-      error s!"the build service's run of {act.target} made no output"
-  removeFileIfExists act.file
-  clearFileHash act.file
-  try
-    materializeOrLeave s outcome attempt pos act.target #[(out.digest, act.file, out.executable)]
-  finally
-    if (← attempt.why.get).isNone then recordRemoteNative result.cached
-  let output : RemoteExec.RecordOutput := {digest := out.digest, executable := out.executable}
-  let (hashes, _) ← checkServiceOutputs s pkg act.target #[(name, act.file, output)]
-  let some hash := hashes.get? name
-    | error s!"{act.target}: the check of the build service's output gave no hash"
-  let art ← computeArtifactOfHash act.file hash act.kind.cacheExt
-  let record := RemoteExec.Record.ofOutputs result.action #[(name, out.digest, out.executable)]
-  return {art, record, outcome := run, depTrace := ← act.retrace s depTrace}
+    (outcome : IO.Ref RemoteOutcome) (attempt : ServiceAttempt)
+    (saveTrace : NativeBuild → JobM Unit) : JobK ρ NativeBuild :=
+  withStagedFiles #[act.file] fun stage => do
+    let tmp := stage act.file
+    let dir := tmp.parent.getD "."
+    let requestTrace ← IO.mkRef depTrace
+    let pos ← getLogPos
+    outcome.set (.error "request")
+    let (runEpoch, r) ← match ← runRetryingLost s
+        (fun _ => ofJobK (JobK.lift (act.serviceRequest s dir depTrace requestTrace))) with
+      | .ok r => pure r
+      | .error e => e.leave s outcome attempt pos
+    let result ← match r with
+      | .ok r => pure r
+      | .error e => leaveRunError s outcome attempt pos runEpoch act.target recordRemoteNative e
+    let name := act.kind.outputName
+    if let some o := result.outputs.find? (·.rel != act.rel) then
+      outcome.set ((RemoteOutcome.ofRun result #[]).asError "undeclared-output")
+      error s!"the build service returned an unexpected output {o.rel} for {act.target}"
+    let out? := result.outputs[0]?
+    let run := RemoteOutcome.ofRun result (out?.toArray.map fun o => (name, o.digest))
+    try
+      withLogErrorPos do
+        logOutput {exitCode := 0, stdout := result.stdout, stderr := result.stderr} logInfo
+        unless result.exitCode == 0 do
+          error s!"the build service's run of {act.target} exited with code {result.exitCode}"
+    catch e =>
+      recordRemoteNative result.cached
+      outcome.set run
+      throw e
+    outcome.set (run.asError "materialize")
+    let some out := out?
+      | recordRemoteNative result.cached
+        error s!"the build service's run of {act.target} made no output"
+    try
+      materializeOrLeave s outcome attempt pos act.target #[(out.digest, tmp, out.executable)]
+    finally
+      if (← attempt.why.get).isNone then recordRemoteNative result.cached
+    let output : RemoteExec.RecordOutput := {digest := out.digest, executable := out.executable}
+    let (hashes, _) ← checkServiceOutputs s pkg act.target #[(name, tmp, output)]
+    let some hash := hashes.get? name
+      | error s!"{act.target}: the check of the build service's output gave no hash"
+    let record := RemoteExec.Record.ofOutputs result.action #[(name, out.digest, out.executable)]
+    let depTrace ← requestTrace.get
+    let refetch : JobK ρ Bool := do
+      try materializeHeldFiles? s act.target #[(out.digest, tmp, out.executable)] catch _ => pure false
+    let art ← saveNativeServiceOutput pkg depTrace.hash act.target tmp act.kind.cacheExt output record
+      ((← getLog).takeFrom pos) .link refetch (expected? := some hash)
+    let pinned ← pinNativePublication act.target tmp output
+    let traceFile := nativeTraceFile act.file
+    Internal.withOutputPublicationLock traceFile do
+      removeFileIfExists traceFile
+      let art ← publishStagedArtifact act.file pinned art true (linkCache := false)
+      let built : NativeBuild := {art, record, outcome := run, depTrace}
+      saveTrace built
+      setTrace art.trace
+      return {built with art := ← Internal.withTraceMTime art traceFile}
 
 /-- The plain route's trace of the action's output, from `base`, the trace of its job before
 `RemoteSession.mixNativeService`: for `CCompile`, `base` with the identity of the C compiler that this machine's
@@ -2336,7 +2403,8 @@ def NativeAction.plainTrace? (act : NativeAction) (base : BuildTrace) : JobM (Op
 /-- The job of `buildNativeArtifact` but its line: returns the artifact and its entry of
 `NativeBuildState.artifacts`. -/
 def NativeAction.fetch (act : NativeAction) (s : RemoteSession) (build : JobM PUnit)
-    (outcome : IO.Ref RemoteOutcome) : JobK ρ (Artifact × NativeArtifact) := do
+    (outcome : IO.Ref RemoteOutcome) (buildTo? : Option (FilePath → JobM PUnit)) :
+    JobK ρ (Artifact × NativeArtifact) := do
   let remoteCache := (← getLakeEnv).remoteCache?.isSome
   let plainBase ← getTrace
   modifyTrace (s.mixNativeService remoteCache)
@@ -2345,7 +2413,6 @@ def NativeAction.fetch (act : NativeAction) (s : RemoteSession) (build : JobM PU
   let file := act.file
   let ext := act.kind.cacheExt
   let traceFile := nativeTraceFile file
-  let savedTrace ← readTraceFile traceFile
   let some pkg ← getCurrPackage?
     | error s!"{act.target}: a native artifact of service mode belongs to no package"
   let name := act.kind.outputName
@@ -2354,20 +2421,26 @@ def NativeAction.fetch (act : NativeAction) (s : RemoteSession) (build : JobM PU
     if let some ref ← Internal.getOutputsRef? pkg then
       ref.insert depTrace.hash art.descr
     setTrace art.trace
-    return (← Internal.withTraceMTime art traceFile, {action := act, pkg, depTrace, record?, restored})
-  -- A replay or a restore that fails did not bring the output into the tree
+    return (← Internal.withTraceMTime art traceFile, {action := act, pkg, depTrace, descr := art.descr, record?, restored})
   outcome.set (.error "materialize")
-  let upToDate ← savedTrace.fileUpToDate inputHash file
-  if upToDate then
-    -- A file that a local build made has no record: a build that uses the service builds it there (below), so that
-    -- each consumer of this build takes the hash of the service's bytes, as the next build does
-    let toService ← do
-      if savedTrace.remote?.isSome then pure false else buildUsesService s
-    unless toService do
-      discard <| savedTrace.replayCachedIfUpToDate inputHash
-      if let some (art, record?) ← replayServiceArtifact pkg inputHash savedTrace act.target file ext name then
-        outcome.set (.ofRecord "local-cache" record?)
-        return ← finish art record? depTrace
+  let replay? (allowLocal : Bool) : JobM (SavedTrace × Bool × Option (Artifact × Option RemoteExec.Record)) :=
+    Internal.withOutputPublicationLock traceFile do
+      let savedTrace ← readTraceFile traceFile
+      let upToDate ← savedTrace.fileUpToDate inputHash file
+      if upToDate && (allowLocal || savedTrace.remote?.isSome) then
+        if let some hit ← replayServiceArtifact pkg inputHash savedTrace act.target file ext name then
+          discard <| savedTrace.replayCachedIfUpToDate inputHash
+          return (savedTrace, true, some hit)
+        return (savedTrace, false, none)
+      return (savedTrace, upToDate, none)
+  let (savedTrace, upToDate, hit?) ← replay? false
+  let (savedTrace, upToDate, hit?) ←
+    if upToDate && hit?.isNone then
+      if ← buildUsesService s then pure (savedTrace, upToDate, hit?) else replay? true
+    else pure (savedTrace, upToDate, hit?)
+  if let some (art, record?) := hit? then
+    outcome.set (.ofRecord "local-cache" record?)
+    return ← finish art record? depTrace
   let plainTrace? ← if remoteCache then act.plainTrace? plainBase else pure none
   if let some plainTrace := plainTrace? then
     if let some (art, fromRemoteCache) ← restorePlainNative? pkg plainTrace.hash savedTrace file traceFile then
@@ -2385,30 +2458,24 @@ def NativeAction.fetch (act : NativeAction) (s : RemoteSession) (build : JobM PU
     else useService s outcome
   if useIt then
     let built? ← retryWhileUnavailable s outcome fun attempt =>
-      Internal.buildActionK depTrace traceFile (act.buildRemote s pkg depTrace outcome attempt)
-        (remote? := (some ·.record))
-        (finalTrace := (·.depTrace))
+      Internal.buildActionWithK depTrace traceFile (act.buildRemote s pkg depTrace outcome attempt)
+        (remote? := (some ·.record)) (finalTrace := (·.depTrace))
     if let some b := built? then
-      let some out := b.record.outputs.get? name
-        | error s!"{act.target}: the build service's record names no output {name}"
-      let refetch : JobK ρ Bool := do
-        try materializeHeldFiles? s act.target #[(out.digest, file, out.executable)] catch _ => pure false
-      let art ← saveNativeServiceOutput pkg b.depTrace.hash act.target file ext out b.record
-        (← readTraceFile traceFile).log .rename refetch (expected? := some b.art.descr.hash)
       outcome.set b.outcome
-      return ← finish art (some b.record) b.depTrace
+      return ← finish b.art (some b.record) b.depTrace
   let result ← fallbackResult
   -- A local build that fails gives the line no exit code
   outcome.set {result}
   let built ← trackBuilds
   -- Native outputs are always at their path, which a link's request names
   let art ← buildArtifactUnlessUpToDate file build (ext := ext) (restore := true) (remoteRead := false)
+    (buildTo? := buildTo?)
   if (← built) then
     recordRemoteNativeLocal
     outcome.set {result, exitCode? := some 0}
   else
     outcome.set (.ofRecord "local-cache" none)
-  return (art, {action := act, pkg, depTrace, record? := none})
+  return (art, {action := act, pkg, depTrace, descr := art.descr, record? := none})
 
 /--
 Builds the native artifact of `act` in service mode (contract C3.1) as `buildArtifactUnlessUpToDate` builds it with
@@ -2438,14 +2505,16 @@ Lean module (`useService`, `retryWhileUnavailable`). Under `--no-build` it sends
 (`NativeBuildState.artifacts`). Its waits for the service's `run` and `materialize` answers hold no worker of the task
 pool (`JobK`).
 -/
-public def buildNativeArtifact (s : RemoteSession) (act : NativeAction) (build : JobM PUnit) : JobK ρ Artifact := do
+public def buildNativeArtifact (s : RemoteSession) (act : NativeAction) (build : JobM PUnit)
+    (buildTo? : Option (FilePath → JobM PUnit) := none) : JobK ρ Artifact := do
   let start ← RemoteLogStart.now
   let outcome ← IO.mkRef (RemoteOutcome.error "materialize")
   let write (o : RemoteOutcome) : IO Unit := do
     if let some log := s.cfg.log? then appendRemoteLog log act.kind.lineKind act.target start o
   withRemoteLine act.target write outcome do
-    let (art, native) ← act.fetch s build outcome
+    let (art, native) ← act.fetch s build outcome buildTo?
     registerNativeArtifact native
+    Internal.noteLinkInput art
     return art
 
 /--
@@ -2461,27 +2530,34 @@ public def buildModuleO (mod : Module) (facet : String) (oFile : FilePath) (cJob
     (srcName? : Option FilePath)
     (promote : RemoteSession → FilePath →
       JobM (Except PromotionError (Option Artifact × Option RemoteExec.RecordOutput)))
-    (fetchSource : JobM Unit) : SpawnM (Job FilePath) := do
+    (fetchSource : JobM Unit)
+    (getSrcHash : JobM Hash := do
+      let some art := cJob.getTrace.inputs[0]?
+        | error s!"{mod.name}:{facet}: missing C source trace"
+      return art.hash) : SpawnM (Job FilePath) := do
+  let srcName := srcName?.getD mod.cFile
   if (← getLakeEnv).remoteExec?.isNone then
-    return ← Internal.buildLeanO oFile cJob weakArgs traceArgs leanIncludeDir? srcName?
+    return ← Internal.buildLeanO oFile cJob weakArgs traceArgs leanIncludeDir? (some srcName) fetchSource
+      (getSrcHash := getSrcHash)
   let lean ← getLeanInstall
   let args := Internal.leanOArgs lean weakArgs traceArgs leanIncludeDir?
   -- So that the plain-key lookup (`NativeAction.plainTrace?`) does not wait for the identity on a pool thread
   let cJob ←
     if (← getLakeEnv).remoteCache?.isSome then withCcIdentity lean.cc args cJob (timeLimited := true) else pure cJob
   cJob.mapK fun cFile => do
+    let srcHash ← getSrcHash
     Internal.addLeanOTrace traceArgs leanIncludeDir?
-    let compile := do
+    let compile file := do
       fetchSource
-      Internal.compileLeanO oFile cFile args srcName?
+      Internal.compileLeanO file cFile args (some (srcName, srcHash))
     let art ← match ← remoteSession? with
-      | none => buildArtifactUnlessUpToDate oFile compile (ext := "o")
+      | none => buildStagedArtifactUnlessUpToDate oFile compile (ext := "o")
       | some s =>
         let act : NativeAction := {
           kind := .cCompile, target := s!"{mod.name}:{facet}", file := oFile, rel := remoteIrPath mod facet
-          inputs := .source cFile (remoteIrPath mod "c") (promote · cFile), args := weakArgs ++ traceArgs
+          inputs := .source cFile (remoteIrPath mod "c") srcHash (promote · cFile), args := weakArgs ++ traceArgs
           plainCc? := some (lean.cc, args, ccLanguage lean.cc cFile) }
-        buildNativeArtifact s act compile
+        buildNativeArtifact s act (pure ()) (buildTo? := some compile)
     return art.path
 
 /--
@@ -2502,7 +2578,9 @@ public def buildNativeSharedLib (kind : NativeKind) (target : String) (rel? : Op
     let args := weakArgs ++ traceArgs
     -- The default `linkDeps` of `buildLeanSharedLibSync`: whether the link takes `libs` as arguments
     let linkDeps := System.Platform.isWindows
+    let linkObjTraces? := some (linkObjs.map (·.getTrace))
     let linkHere := buildLeanSharedLibSync libName libFile objs libs args plugin (linkDeps := linkDeps)
+      (linkObjTraces? := linkObjTraces?)
     let some s ← remoteSession?
       | linkHere
     let some rel := rel?
@@ -2514,7 +2592,9 @@ public def buildNativeSharedLib (kind : NativeKind) (target : String) (rel? : Op
     Internal.addLeanSharedLibTrace
     let act : NativeAction :=
       {kind, target, file := libFile, rel, inputs := .objects objs (libs.map (·.path)), args}
-    let art ← buildNativeArtifact s act (Internal.linkLeanSharedLib libFile objs libs args (linkDeps := linkDeps))
+    let art ← buildNativeArtifact s act (pure ()) (buildTo? := some fun tmp =>
+      Internal.linkLeanSharedLib libFile objs libs args (linkDeps := linkDeps) (staged? := some tmp)
+        (linkObjTraces? := linkObjTraces?))
     return {name := libName, path := art.path, deps := libs, plugin}
 
 end Lake

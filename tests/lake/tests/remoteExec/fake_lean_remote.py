@@ -58,6 +58,8 @@ Knobs, all through the environment:
                       that ignores the `path` of an inline source
   FAKE_INLINE_SOURCE_PATH_LATER  a file counting connections: `hello` answers `inlineSourcePath: true` on
                       the first connection and without it on every later one, as a client replaced mid-build
+  FAKE_BOUND_SOURCE_PATH `0`: omit `boundSourcePath` and use the old path-only resolution
+  FAKE_BOUND_SOURCE_PATH_LATER file counting connections: advertise `boundSourcePath` on the first only
   FAKE_HELLO_DELAY_S  every `hello` answers this many seconds late
   FAKE_FIELDS         `today` (the default: the fields the live bridge sends today) or `new` (also the
                       fields of contract C5.1 v7, `terminationSignal` and `limits`), for the answers
@@ -103,8 +105,8 @@ Knobs, all through the environment:
                       (the marker `<FAKE_CAS>.mfailed-<suffix>` records it, with `/` escaped as `%2F`)
   FAKE_MATERIALIZE_DELAY_MS `SUFFIX:MS`: a `materialize` that names a path ending with SUFFIX waits MS
                       milliseconds before it writes any file, as a slow download of that file
-  FAKE_MATERIALIZE_HOLD `SUFFIX:MARKER`: after a `materialize` renames a file whose path ends with SUFFIX into
-                      place, it makes MARKER.held and waits until MARKER exists, at most 30 s, before it answers
+  FAKE_MATERIALIZE_HOLD `NAME:MARKER`: after first installing NAME, write its staged destination followed by NUL to
+                      MARKER.held. Wait for MARKER for up to 30 s and rename .held to .released on receipt.
   FAKE_MATERIALIZE_UNCHECKED `1`: a `materialize` writes the store's blob as it is, without checking it
                       against the digest it was asked for, as a bridge whose store returns corrupt bytes
   FAKE_HASH_SHORT     `1`: drop the last stdout line from `LakeHash` answers, without changing the cache
@@ -119,6 +121,7 @@ Knobs, all through the environment:
                       passes and the request sent again holds there
   FAKE_ANSWER_BARRIER file prefix: mark <prefix>.ran after the action ran or its cached result was
                       found, then wait for <prefix>.answer before answering
+                      A source rejected before the action instead marks <prefix>.rejected.
   FAKE_ANSWER_BARRIER_TARGET  if set, restrict the answer barrier to this target; `*`: every target,
                       each with its own files <prefix>.<target>.ran and <prefix>.<target>.answer
   FAKE_MODULE_INPUTS  comma-separated targets whose first input must be the path input
@@ -142,7 +145,7 @@ Knobs, all through the environment:
   FAKE_IGNORE_EOF_HELLO_ONLY_S  the same, for a fake that got no request but `hello` (as the bridge
                       of Lake's decision); default FAKE_IGNORE_EOF_S
 """
-import contextlib, datetime, hashlib, json, os, queue, shutil, signal, subprocess, sys, tempfile, threading, time
+import contextlib, datetime, hashlib, json, os, queue, shutil, signal, stat, subprocess, sys, tempfile, threading, time
 
 CAS = os.environ["FAKE_CAS"]
 LOG = os.environ.get("FAKE_LOG")
@@ -171,6 +174,7 @@ _max_inflight = dict.fromkeys(INFLIGHT_FILES, 0)  # and the most at once
 _gone = threading.Event()  # end of input: the client is gone
 _wrong_output_digests = {}  # reported digest -> original digest, only for the opt-in fixture
 _inline_source_path = False  # this connection's `hello` answered `inlineSourcePath: true`
+_bound_source_path = False
 
 
 class Err(Exception):
@@ -470,13 +474,18 @@ def run(p, skip_cache):
     if sep and error_target == target: raise Err(code, f"{target}: the service answered {code}")
     if named("FAKE_REPLAY_TARGET", target): return replayed()
     if named("FAKE_TIMEOUT_TARGET", target):
-        raise timeout_error(p, action_digest(action_key(p)), *killed_streams(target))
-    if named("FAKE_OOM_TARGET", target): return killed(target, action_digest(action_key(p)), disk=False)
-    if named("FAKE_DISK_TARGET", target): return killed(target, action_digest(action_key(p)), disk=True)
+        raise timeout_error(p, action_digest(action_key(*prepare_action_inputs(p))), *killed_streams(target))
+    if named("FAKE_OOM_TARGET", target): return killed(target, action_digest(action_key(*prepare_action_inputs(p))), disk=False)
+    if named("FAKE_DISK_TARGET", target): return killed(target, action_digest(action_key(*prepare_action_inputs(p))), disk=True)
     with in_flight("run"):
         if SLEEP and _gone.wait(SLEEP): check_gone()
         if os.environ.get("FAKE_INPUT_BARRIER_AFTER_BLOBS") != "1": wait_at_barrier("input", "ready", "go", target)
-        res = run_action(p, skip_cache)
+        try:
+            res = run_action(p, skip_cache)
+        except Err as e:
+            if e.error["code"] == "SOURCE_CHANGED":
+                wait_at_barrier("answer", "rejected", "answer", target)
+            raise
         if WRONG_OUTPUT_TARGET and target == WRONG_OUTPUT_TARGET and res["exitCode"] == 0:
             misreport_output_digests(res)
         if named("FAKE_EXTRA_OUTPUT_TARGET", target): res = dict(res, outputs=(res["outputs"] or []) + [undeclared()])
@@ -499,13 +508,36 @@ def inline_files(p):
     return [(f["rel"], f["contents"].encode("utf-8"), f.get("executable") is True) for f in p.get("files", [])]
 
 
-def action_key(p, files=None):
+def prepare_action_inputs(p):
+    files = inline_files(p)
+    first = p["inputs"][0] if p["inputs"] else {}
+    if not (_bound_source_path and p.get("mnemonic") == "LeanModule"
+            and first.get("path") and first.get("digest")):
+        return p, files
+    local = first["path"]
+    try:
+        fd = os.open(local, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as source:
+            mode = os.fstat(source.fileno()).st_mode
+            if not stat.S_ISREG(mode): raise Err("INVALID", f"{local}: not a regular file")
+            data = source.read()
+    except OSError as e:
+        raise Err("INVALID", f"{local}: {e}") from e
+    x = bool(mode & 0o111)
+    if bytes_digest(data) != first["digest"] or x != bool(first.get("executable")):
+        raise Err("SOURCE_CHANGED", f'{first["rel"].removeprefix("src/")}: source file was modified during the build')
+    # Declaration discovery already used the canonical path. Key and stage these same bytes.
+    files.append((first["rel"], data, x))
+    return dict(p, inputs=p["inputs"][1:]), files
+
+
+def action_key(p, files):
     """The key of `p`'s action in the action cache: the SHA-256 of the line it logs to FAKE_LOG.actions."""
     act = {k: p.get(k) for k in ("argv", "env", "outputs", "platform", "workingDirectory")}
     act["timeoutSecs"] = p.get("timeoutSecs", DEFAULT_TIMEOUT_S)
     inputs = [[i["rel"], file_digest(i["path"]) if i.get("path") else i["digest"], executable(i)]
               for i in p["inputs"]]
-    inputs.extend([rel, bytes_digest(data), x] for rel, data, x in (inline_files(p) if files is None else files))
+    inputs.extend([rel, bytes_digest(data), x] for rel, data, x in files)
     inputs.sort()
     act["inputs"] = inputs
     line = json.dumps(act, sort_keys=True)
@@ -568,7 +600,7 @@ def tree_bytes(root):
 
 
 def run_action(p, skip_cache):
-    files = inline_files(p)
+    p, files = prepare_action_inputs(p)
     key = action_key(p, files)
     ac = os.path.join(CAS, "ac", key)
     if os.path.exists(ac) and not (skip_cache or p.get("skipCacheLookup")):
@@ -671,21 +703,29 @@ def write_files(files):
             os.remove(tmp); raise Err("INTERNAL", "digest mismatch")
         os.chmod(tmp, 0o555 if f.get("executable") else 0o444); os.replace(tmp, f["path"])
         written += 1; nbytes += int(digest.split("/")[1])
-        hold = os.environ.get("FAKE_MATERIALIZE_HOLD")
-        suffix, _, marker = (hold or "").partition(":")
-        if hold and f["path"].endswith(suffix):
-            open(marker + ".held", "w").close()
+        name, _, marker = os.environ.get("FAKE_MATERIALIZE_HOLD", "").partition(":")
+        if marker and os.path.basename(f["path"]) == name:
+            held, released = marker + ".held", marker + ".released"
+            with _lock:
+                if os.path.exists(held) or os.path.exists(released): continue
+                pending = marker + ".pending"
+                with open(pending, "wb") as h: h.write(os.fsencode(f["path"]) + b"\0")
+                os.replace(pending, held)
             deadline = time.monotonic() + 30
-            while not os.path.exists(marker) and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
+                if os.path.exists(marker):
+                    os.replace(held, released)
+                    break
                 time.sleep(0.001)
     return {"written": written, "present": present, "bytes": nbytes}
 
 
 def hello(p):
-    global _inline_source_path
+    global _inline_source_path, _bound_source_path
     time.sleep(float(os.environ.get("FAKE_HELLO_DELAY_S") or 0))
     res = hello_answer(p)
     _inline_source_path = res.get("inlineSourcePath") is True
+    _bound_source_path = res.get("boundSourcePath") is True
     # The answer too, with its time, so a test can tell when the service answered again, which connection (fake
     # process) answered, and the toolchain that it answered and whether it verified it, so a test can tell which
     # toolchain fault the client met
@@ -697,7 +737,8 @@ def hello(p):
 def hello_answer(p):
     sequence = os.environ.get("FAKE_HELLO_SEQUENCE")
     later = (os.environ.get("FAKE_UNREACHABLE_LATER") or os.environ.get("FAKE_UNVERIFIED_LATER")
-             or os.environ.get("FAKE_HELLO_STATE") or os.environ.get("FAKE_INLINE_SOURCE_PATH_LATER"))
+             or os.environ.get("FAKE_HELLO_STATE") or os.environ.get("FAKE_INLINE_SOURCE_PATH_LATER")
+             or os.environ.get("FAKE_BOUND_SOURCE_PATH_LATER"))
     nth = 1
     if later:
         with _lock, open(later, "a+") as f:
@@ -725,6 +766,9 @@ def hello_answer(p):
     if os.environ.get("FAKE_INLINE_SOURCE_PATH") != "0" and not (
             nth > 1 and os.environ.get("FAKE_INLINE_SOURCE_PATH_LATER")):
         res["inlineSourcePath"] = True
+    if os.environ.get("FAKE_BOUND_SOURCE_PATH") != "0" and not (
+            nth > 1 and os.environ.get("FAKE_BOUND_SOURCE_PATH_LATER")):
+        res["boundSourcePath"] = True
     return res
 
 

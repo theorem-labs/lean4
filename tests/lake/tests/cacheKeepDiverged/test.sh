@@ -83,5 +83,7 @@ else
   test_err 'could not read the cache entry' -d t4 build P.D
   test_run -d t4 build P.E
   test_cmd cmp x.genuine "t4/$X_OLEAN"
+  test_exp ! -f "$LAKE_CACHE_DIR/quarantine/$(basename "$ENTRY").1"
 fi
 test_cmd chmod 444 "$ENTRY"
+test_cmd cmp x.genuine "$ENTRY"

@@ -452,6 +452,12 @@ for log in "$W"/logs/groups/*.log "$W"/logs/rcgroups/*.log; do
     echo "=== log of the start $key ($ref)"
     cat "$log"
     echo "error: $(cat "$W/g/$key/error" 2> /dev/null)"
+  elif [[ $key == *.F16.c[01].rel.* && $UNAME == Linux && -n ${C_SOURCE_REFERENCE_LAKE:-} ]]; then
+    off_digest="$W/g/$key/off/reference-loader.sha256"
+    on_digest="$W/g/$key/on/reference-loader.sha256"
+    test_cmd cmp "$off_digest" "$on_digest"
+    read -r digest < "$on_digest"
+    printf 'REFERENCE_LOADED %s %s %s\n' "$key" "$ref" "$digest"
   fi
 done
 echo '=== records of the cells against c180a1e4'

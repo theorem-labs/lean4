@@ -477,7 +477,10 @@ row_N17() (
   mkdir -p "$NW/N17.bin"
   # The script's log is beside its directory: $NW/N17.cc.log
   printf '%s\n' '#!/bin/sh' 'echo "$*" >> "${0%/*}/../N17.cc.log"' \
-    'exec "$LAKE_REMOTE_EXEC_CC" "$@" -L "$LAKE_REMOTE_EXEC_SYSROOT/lib"' > "$NW/N17.bin/cc"
+    '"$LAKE_REMOTE_EXEC_CC" "$@" -L "$LAKE_REMOTE_EXEC_SYSROOT/lib" || exit "$?"' \
+    'if [ "$1" = "-shared" ] && [ "$2" = "-o" ] && [ "${3##*/}" = "libnative_Nat0.so" ]; then' \
+    '  cp "$3" "${0%/*}/../N17.linked.so"' \
+    'fi' > "$NW/N17.bin/cc"
   chmod +x "$NW/N17.bin/cc"
   : > "$NW/N17.cc.log"
   export LEAN_CC="$NW/N17.bin/cc"
@@ -489,7 +492,7 @@ row_N17() (
     --expect 'Nat0|Nat0.Tac|Nat0.Use:kind=lean,result=executed'
   match_text "other actions: 0 cached, 5 executed, 0 local" "$NW/N17.out"
   test_exp -f .lake/lib/libnative_Nat0.so
-  match_text "-shared -o $PWD/.lake/build/../lib/libnative_Nat0.so " "$NW/N17.cc.log"
+  test_cmd cmp "$NW/N17.linked.so" .lake/lib/libnative_Nat0.so
   logs N17-use
   test_err "$PWD/.lake/build/../lib/libnative_Nat0.so has no path in the action's input root" build Use2
   test_cmd_eq 0 count_method run

@@ -99,7 +99,7 @@ def consumer(arm, label, tree, cache, producer, before, again=False):
     restore.mark(trace_path)
     restore.untouched(label + '.requests', tree, ['T.A'])
     if not again:
-        restore.by_path(label + '.requests', 'T.B', tree, producer, 'T.A')
+        restore.by_path(label + '.requests', 'T.B', tree, producer, 'T.A', cache)
     assert trace['depHash'] == before['trace']['depHash'], (trace, before)
     assert promo_check.module_descrs(trace['outputs']) == promo_check.module_descrs(before['trace']['outputs'])
     for descr, value in before['files'].items():

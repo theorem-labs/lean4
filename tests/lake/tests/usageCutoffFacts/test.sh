@@ -91,30 +91,39 @@ match_text "Replayed T.M" race.log
 match_pat 'closure records taken from earlier reads [1-9]' race.log
 reset_d
 
-# `D` is rewritten in another workspace after this build read it, and before `T.M` is checked: the records of `D` read
-# before the rewrite are not taken, so `T.M` is compiled against the new `D` and its proof fails, as from scratch.
+# `D` is rewritten after the build read it. The in-flight attempt aborts, and on retry the module
+# is checked against the new `D` and its proof fails.
 race 'printf "def sharedValue : Nat := 2\n" > dep/D.lean; (cd b && test_run build D)'
 no_match_pat 'usage cutoff: decision T\.M fact imports .*D' race.log
-test_exp $rc != 0
+test_exp "$rc" = 1
 no_match_text "Replayed T.M" race.log
-match_text "T/M.lean" race.log
+test_cmd grep -Fx 'error: D.lean: source file was modified during the build (build again to compile the current version)' race.log
+test_err 'error: T/M.lean' -d a build T.M
 reset_d
 
-# The same with only `D.olean` rewritten behind Lake's back (`lean -o`), its `.usekey` unchanged: a record of `D` binds its
-# `.olean`'s stamp too, so `T.M` does not take it; `D`'s key does not describe the new `.olean`, so `T.M` compiles.
+# Replacing only `D.olean` behind Lake's back invalidates the saved import binding. The in-flight
+# build cannot pin its selected bytes and leaves `T.M`'s existing output intact.
+test_cmd cp a/.lake/build/lib/lean/T/M.olean before-replaced-import.olean
 race 'printf "def sharedValue : Nat := 2\n" > dep/D.lean
   (cd dep && "$LAKE" env lean D.lean -o .lake/build/lib/lean/D.olean)
   printf "def sharedValue : Nat := 1\n" > dep/D.lean'
-test_exp $rc != 0
+test_exp "$rc" = 1
 no_match_text "Replayed T.M" race.log
-match_text "T/M.lean" race.log
+test_cmd grep -Fx "error: D: could not pin import artifact $PWD/dep/.lake/build/lib/lean/D.olean (build again to compile the current version)" race.log
+test_cmd cmp before-replaced-import.olean a/.lake/build/lib/lean/T/M.olean
 reset_d
+test_run -d a build T.M
 
-# A module that fails: `b`'s rebuild of `D` fails during the hold, and removes `D`'s outputs first. `T.M` does not take the
-# records of `D` read before, so it is not replayed over a `D` that no longer has outputs; its compile fails, as today.
-race 'printf "def sharedValue : Nat := true\n" > dep/D.lean; (cd b && "$LAKE" build D || true)'
-test_exp $rc != 0
-no_match_text "Replayed T.M" race.log
+# A failed rebuild of `D` leaves its last complete outputs in place. The in-flight importer
+# can replay against those bytes. A new build against the invalid source must fail on `D`.
+test_cmd cp dep/.lake/build/lib/lean/D.olean before-invalid-D.olean
+test_cmd cp a/.lake/build/lib/lean/T/M.olean before-invalid-M.olean
+race 'printf "def sharedValue : Nat := true\n" > dep/D.lean; test_err "error: D.lean" -d b build D'
+test_exp "$rc" = 0
+match_text "Replayed T.M" race.log
+test_cmd cmp before-invalid-D.olean dep/.lake/build/lib/lean/D.olean
+test_cmd cmp before-invalid-M.olean a/.lake/build/lib/lean/T/M.olean
+test_err "error: D.lean" -d a build T.M
 reset_d
 
 # A kept key's record still reaches a later check without `kept`. `T.Late` waits until `T.J` compiles, which is after
@@ -206,7 +215,8 @@ match_text "Replayed G.H" fail.log
 printf 'import G.A\ndef gf : Nat := ga\n' > a/G/F.lean
 (cd a && "$LAKE" build -v G) > fixed.log 2>&1 || { cat fixed.log; test_exp false; }
 cat fixed.log
-match_text "Built G.F" fixed.log
+match_text "Replayed G.F" fixed.log
+match_text "Ran G.F:irArts" fixed.log
 match_text "Replayed G.G" fixed.log
 printf 'import G.A\ndef gf : Nat := ga + 1\n' > a/G/F.lean
 (cd a && "$LAKE" build -v G) > fixed.log 2>&1 && rc=0 || rc=$?
@@ -244,31 +254,42 @@ C.Q 5
 C.R 5
 C.S 5" cat setup.out
 
+# the log of MOD's job in FILE: its caption line and what follows, up to the next job's caption
+joblog() {
+  awk -v m=" $1" '/^[^ ]+ \[[0-9]+\/[0-9]+\]/ {
+    s = $0; sub(/ \([0-9.]+m?s\)$/, "", s); show = substr(s, length(s) - length(m) + 1) == m }
+    show' "$2"
+}
+
 # Records of module-system artifacts are kept per module and artifact level. `C.Q9` reads `C.P9`'s public artifacts and
 # `C.N9` its private ones, each publishing a record; `C.R9` reads the public ones again. `C.T9`, a non-`module`
 # importer, reads the private ones and takes `C.N9`'s record. With records keyed by module alone, the public read
 # replaces the private record, and `C.T9` reads `C.P9` again.
-printf 'module\npublic def p9 : Nat := 1\n' > c/C/P9.lean
-printf 'module\npublic import C.P9\npublic def q9 : Nat := p9\n' > c/C/Q9.lean
-printf 'module\nimport C.Q9\nimport all C.P9\npublic def n9 : Nat := p9\n' > c/C/N9.lean
-printf 'module\npublic import C.P9\nimport C.N9\npublic def r9 : Nat := p9\n' > c/C/R9.lean
-printf 'import C.R9\ntheorem t9 : p9 = 1 := rfl\n' > c/C/T9.lean
-(cd c && test_run build C.T9)
-printf 'module\npublic import C.P9\npublic def q9 : Nat := p9\npublic def q9unused : Nat := 0\n' > c/C/Q9.lean
-printf 'module\npublic import C.P9\nimport C.N9\npublic def r9 : Nat := p9\npublic def r9unused : Nat := 0\n' > c/C/R9.lean
-sleep 3
-(cd c && "$LAKE" build -v C.T9) > t9.log 2>&1 || { cat t9.log; test_exp false; }
-cat t9.log
-match_text "usage cutoff: decision C.T9 fact arts C.P9" t9.log
+(
+  # Cache-backed compiler inputs keep their stamps while each artifact-level record is published.
+  export LAKE_CACHE_DIR="$PWD/c/cache" LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=false
+  printf 'module\npublic def p9 : Nat := 1\n' > c/C/P9.lean
+  printf 'module\npublic import C.P9\npublic def q9 : Nat := p9\n' > c/C/Q9.lean
+  printf 'module\nimport C.Q9\nimport all C.P9\npublic def n9 : Nat := p9\n' > c/C/N9.lean
+  printf 'module\npublic import C.P9\nimport C.N9\npublic def r9 : Nat := p9\n' > c/C/R9.lean
+  printf 'import C.R9\ntheorem t9 : p9 = 1 := rfl\n' > c/C/T9.lean
+  (cd c && test_run build C.T9)
+  printf 'public def q9unused : Nat := 0\n' >> c/C/Q9.lean
+  printf 'public def r9unused : Nat := 0\n' >> c/C/R9.lean
+  sleep 3
+  (cd c && "$LAKE" build -v C.T9) > t9.log 2>&1 || { cat t9.log; test_exp false; }
+  cat t9.log
+  joblog C.T9 t9.log > t9-job.log
+  awk '/^trace: \.> / { exit } { print }' t9-job.log > t9-before-compile.log
+  match_text 'usage cutoff: fact arts taken C.P9' t9-before-compile.log
+)
 
 # A fast plain binding freezes the view that a later usage-index pre-filter reads. J's check reads A only with `kept`
 # (its own `.usage` no longer matches its key, so the check stops before any plain binding) and publishes A's record.
 # J's closure read before its compile then binds A without `kept` from that record: the first plain binding of A in the
 # build is a fast one, and it freezes A's view, which holds the path and digest of A's key. Once J's job is done, the
-# test rewrites A's `.olean` and gives A's key other bytes with the same head and body (another `usage` digest, which
-# no importer reads). The frozen view then finds no body at its digest, so the pre-filter rejects N's cached candidate
-# before the full check. A fast binding that skips the freeze leaves the pre-filter A's new key, whose body passes the
-# candidate, so it reaches the full check, which rejects it for the rewritten `.olean`.
+# test replaces A's `.olean` and changes the unused usage digest in A's key. The frozen key no longer names a body,
+# so the pre-filter rejects N's cached candidate before a full check. N compiles with the selected cache artifact.
 t12_ready="$PWD/t12-ready"
 t12_release="$PWD/t12-release"
 make_t12() {
@@ -283,12 +304,6 @@ make_t12() {
     printf 'import C.A\nimport C.Tick\ndef j : Nat := tick\n' > "$1/C/J.lean"
   fi
   printf 'import C.A\nimport C.J\nimport C.Gate\ntheorem n : a = 1 := rfl\n' > "$1/C/N.lean"
-}
-# the log of MOD's job in FILE: its caption line and what follows, up to the next job's caption
-joblog() {
-  awk -v m=" $1" '/^[^ ]+ \[[0-9]+\/[0-9]+\]/ {
-    s = $0; sub(/ \([0-9.]+m?s\)$/, "", s); show = substr(s, length(s) - length(m) + 1) == m }
-    show' "$2"
 }
 make_t12 t12-fill plain
 make_t12 t12-view marker
@@ -316,9 +331,11 @@ make_t12 t12-view marker
   done
   test_exp -f "$t12_ready"
   test_exp t12-view/.lake/build/lib/lean/C/J.trace -nt t12-started
+  test_cmd cp t12-view/.lake/build/lib/lean/C/A.olean A.selected.olean
   printf 'def a : Nat := 2\n' > t12-view/C/A.lean
   (cd t12-view && "$LAKE" env lean C/A.lean -o ../A.rewrite.olean)
   mv -f A.rewrite.olean t12-view/.lake/build/lib/lean/C/A.olean
+  test_cmd_fails cmp -s A.selected.olean t12-view/.lake/build/lib/lean/C/A.olean
   usepack_part t12-view/.lake/build/lib/lean/C/A.usepack k | \
     sed -E 's/("usage":")[0-9a-f]+/\1deadbeefdeadbeefdeadbeefdeadbeef/' > A.usekey.tmp
   test_cmd usepack_set t12-view/.lake/build/lib/lean/C/A.usepack k A.usekey.tmp
@@ -328,7 +345,7 @@ make_t12 t12-view marker
   touch "$t12_release"
   wait $t12_pid && rc=0 || rc=$?
   cat t12.log
-  test_exp $rc != 0
+  test_exp "$rc" = 0
   joblog C.J t12.log > t12-j.log
   match_text "usage cutoff: decision C.J" t12-j.log
   no_match_pat 'usage cutoff: decision C\.J fact imports' t12-j.log
@@ -336,6 +353,8 @@ make_t12 t12-view marker
   match_text "Built C.J" t12-j.log
   joblog C.N t12.log > t12-n.log
   match_text 'usage index: no match (1 candidates, 1 parsed, 0 fully checked' t12-n.log
+  match_text 'Built C.N' t12-n.log
+  test_exp -s t12-view/.lake/build/lib/lean/C/N.olean
 )
 
 # Toolchain modules whose `.olean` cannot be read fail the duplicate-constant check at the first one, with one warning,
@@ -396,9 +415,9 @@ match_text "environment already contains 'Std.HashMap.insertMany'" tc.log
 no_match_text "Replayed C.DN" tc.log
 match_text "Replayed C.DO" tc.log
 
-# A module-system module whose machinery a module used (an `extra` module of its `.usage`) has its `.olean` hash taken
-# by `modsysHash`. X1 reads PM first. X2 waits until X1 completed, then the test rewrites PM.olean with `lean -o`;
-# X2 must see the changed artifact and compile against its macro, which makes its theorem fail.
+# X1 reads the artifact hashes of C.PM, whose macro it uses. While X2 is waiting, replace C.PM's
+# source and `.olean`. The in-flight build rejects the changed source and keeps X2's outputs.
+# A retry then compiles with the new macro and fails X2's proof.
 pm_ready="$PWD/pm-ready"
 pm_release="$PWD/pm-release"
 pm_waiter() {
@@ -419,6 +438,7 @@ printf 'import C.PM\nimport C.OU\nimport C.Slow2\ntheorem t : (mkv : Nat) = 1 :=
 usepack_alone c/.lake/build/lib/lean/C/X1 c/.lake/build/lib/lean/C/X2 c/.lake/build/lib/lean/C/OU
 usepack_part c/.lake/build/lib/lean/C/X1.usepack u > X1.usage.tmp
 test_cmd grep -q '"extra":\[\[\["C","PM"\]' X1.usage.tmp
+sha256sum c/.lake/build/lib/lean/C/X2.{olean,ilean,trace,usepack} c/.lake/build/ir/C/X2.c > before-X2.sha
 printf 'def ou : Nat := 0\ndef ou2 : Nat := 0\n' > c/C/OU.lean
 { pm_waiter; printf 'def slow2 : Nat := 1\n'; } > c/C/Slow2.lean
 rm -f "$pm_ready" "$pm_release"
@@ -437,12 +457,14 @@ printf 'module\npublic section\nsyntax "mkv" : term\nmacro_rules | `(mkv) => `(2
 touch "$pm_release"
 wait $pm_pid && rc=0 || rc=$?
 cat extra.log
-test_exp $rc != 0
+test_exp "$rc" = 1
 match_text "Replayed C.X1" extra.log
 no_match_text "Replayed C.X2" extra.log
-match_text "C/X2.lean" extra.log
+match_text 'C/PM.lean: source file was modified during the build (build again to compile the current version)' extra.log
+test_cmd sha256sum -c before-X2.sha
+test_err 'error: C/X2.lean' -d c build C.X2
 printf 'module\npublic section\nsyntax "mkv" : term\nmacro_rules | `(mkv) => `(1)\nend\n' > c/C/PM.lean
-(cd c && test_run build C.PM)
+(cd c && test_run build C.PM C.X2)
 
 # The walk is skipped only when every toolchain module it starts from was walked in full, also those that closure
 # modules import: `C.Z`'s check walks only `Init` (its closure gains a constant); `C.DN2`, checked after it (it waits

@@ -213,6 +213,8 @@ public structure ModuleLinkInfo where
   args : Array String
   objs : Array FilePath
   libs : Array Dynlib
+  /-- The producing job's trace for each path in `objs`, in the same order. -/
+  objTraces? : Option (Array BuildTrace) := none
   deriving Inhabited
 
 /-- Link information for the module with Lean symbols exported. -/

@@ -10,6 +10,12 @@ for t in seed writable readonly; do
 done
 export LAKE_CACHE_DIR="$W/cache" LAKE_RESTORE_ARTIFACTS=true
 LAKE_ARTIFACT_CACHE=true test_run -d "$W/seed" build P -o "$W/outputs.jsonl"
+test_exp -f "$W/seed/.lake/build/lib/lean/P.trace.lock"
+test_run -d "$W/seed" pack "$W/package.tar.gz"
+tar -tzf "$W/package.tar.gz" > "$W/package.members"
+test_cmd grep -Fx './lib/lean/P.olean' "$W/package.members"
+test_cmd grep -Fx './lib/lean/P.trace' "$W/package.members"
+no_match_text '.trace.lock' "$W/package.members"
 test_run -d "$W/seed" cache add "$W/outputs.jsonl"
 find "$W/cache/artifacts" -type f ! -name '*.ltar' -delete
 test_exp "$(find "$W/cache/artifacts" -type f -name '*.ltar' | wc -l)" -gt 0

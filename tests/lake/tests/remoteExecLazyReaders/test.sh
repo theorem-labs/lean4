@@ -473,8 +473,12 @@ while read -r kind facet reader; do
   name=${facet#package.}
   label="aggregate-package-$name"
   clone_held "$label"
+  if [ "$name" = autoCache ]; then
+    status_is 1 service_at "$label-build" "$W/$label" build ":$name"
+    test_cmd_eq '' requests "$label-build" run materialize
+  fi
   case $name in
-    opt*) status=0 ;;
+    opt*|autoCache) status=0 ;;
     *) status=1 ;;
   esac
   RESERVOIR_API_URL=http://127.0.0.1:1 status_is "$status" \

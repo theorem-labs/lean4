@@ -88,6 +88,9 @@ def archive_members(path):
             data = b''
             if m.isfile():
                 data = norm_bytes(tar.extractfile(m).read())
+                if m.name.endswith('.trace'):
+                    data = re.sub(rb'/\.lake-output\.\d+\.\d+\.[0-9a-f]{1,16}\.tmp/',
+                                  b'/<staged-output>/', data)
             elif m.issym() or m.islnk():
                 data = m.linkname.encode()
             members.append(f'{m.name} {m.type.decode(errors="replace")} {sha(data)}')
@@ -794,6 +797,22 @@ def json_data(p):
     return out.get('data', out) if isinstance(out, dict) else None
 
 
+def cmd_retained_pack(tree, cache, input_hash):
+    """Check that the retained T.A usage pack has the bytes of its cache mapping's pack."""
+    cache = Path(cache)
+    mappings = list((cache / 'outputs').glob(f'*/{input_hash}.json')) if input_hash else []
+    if len(mappings) != 1:
+        sys.exit(f'expected one T.A mapping, found {len(mappings)}')
+    data = json_data(mappings[0])
+    name = data.get('p') if data else None
+    if not isinstance(name, str) or Path(name).name != name or not name.endswith('.usepack'):
+        sys.exit('T.A mapping names no local usage pack')
+    actual = Path(tree) / '.lake/build/lib/lean/T/A.usepack'
+    if actual.read_bytes() != (cache / 'artifacts' / name).read_bytes():
+        sys.exit(f'{actual} differs from the mapped usage pack {name}')
+    print(f'T.A usage pack matches cache/artifacts/{name}')
+
+
 def cmd_drop_module(tree, cache, module, input_hash):
     """Removes MODULE from TREE's build directory (each `<Module/Path>.*` under `lib/lean` and `ir`) and from the Lake
     cache CACHE: its mappings of INPUT_HASH and of its saved trace's input hash, each entry that they or the trace name
@@ -1069,6 +1088,7 @@ COMMANDS = {
     'restored': cmd_restored, 'own-files': cmd_own_files, 'runs': cmd_runs, 'change-byte': cmd_change_byte,
     'no-bytes': cmd_no_bytes, 'baseline-selftest': cmd_baseline_selftest, 'dep-hash': cmd_dep_hash,
     'cache-mapping': cmd_cache_mapping, 'shared-mapping': cmd_shared_mapping, 'rc-rekey': cmd_rc_rekey,
+    'retained-pack': cmd_retained_pack,
     'drop-module': cmd_drop_module, 'shared-only': cmd_shared_only, 'shared-restore': cmd_shared_restore,
     'mapping-read': cmd_mapping_read, 'mock-only': cmd_mock_only, 'mapping-read-selftest': cmd_mapping_read_selftest,
 }

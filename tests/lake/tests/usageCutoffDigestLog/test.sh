@@ -127,8 +127,8 @@ case1b() {
   done
 }
 
-# 2. The log is used: a new process whose checks read `P.D`, unchanged since an earlier process hashed it, takes its
-# hash from the log and does not open `P/D.olean`.
+# 2. The log supplies later checks with the hash of unchanged `P.D`. `P.D`'s own replay still verifies
+# its previous output bundle once. Without the log, the importer must also read `P/D.olean`.
 case2() {
   if ! command -v strace > /dev/null || [ $FINE = 0 ]; then
     echo "SKIPPED: case 2 needs strace and a file system the log uses"
@@ -138,6 +138,7 @@ case2() {
   test_run -d t build P.R
   sleep 3
   replays_m t 1
+  log_has t "P/D.olean"
   ede t 2
   echo '$' strace lake build -v P.R
   strace -f -e trace=open,openat -o open.trace "$LAKE" -d t build -v P.R > produced.out 2>&1
@@ -146,7 +147,14 @@ case2() {
   match_text "Replayed P.R" produced.out
   # (premise) the trace sees the files the build opens
   test_exp -n "$(opened open.trace "$OUT/E.olean")"
-  test_exp -z "$(opened open.trace "$OUT/D.olean")"
+  test_exp "$(opened open.trace "$OUT/D.olean" | wc -l)" = 1
+  mv t/"$LOG" earlier-usage-digests
+  ede t 3
+  strace -f -e trace=open,openat -o without-log.trace "$LAKE" -d t build -v P.R > produced.out 2>&1
+  cat produced.out
+  match_text "Replayed P.M" produced.out
+  match_text "Replayed P.R" produced.out
+  test_exp "$(opened without-log.trace "$OUT/D.olean" | wc -l)" -gt 1
 }
 
 CLOSURE_REASON="its import closure changed, so a name it looked up, used or referred to may resolve elsewhere"

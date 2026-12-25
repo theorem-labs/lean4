@@ -369,23 +369,18 @@ def importIndices (s : String) (b e : Nat) : Array Nat := Id.run do
   if digits then out := out.push n
   return out
 
-/--
-Writes `contents` to the record file through a temporary file, so a reader sees the old file or
-the new one. The temporary file is per process: concurrent writers (e.g. `lake setup-file` runs)
-each rename a whole file, and the last one wins. A failed write removes its temporary file.
--/
+/-- Writers sharing a checkout may have the same PID, even when they run in different processes. -/
 public def writeModuleTimesFile (path : FilePath) (contents : String) : IO Unit := do
-  let tmp := path.addExtension s!"{← IO.Process.getPID}.tmp"
   createParentDirs path
+  let tmp ← uniqueTmpPath path
+  let h ← IO.FS.Handle.mk tmp .writeNew
   try
-    IO.FS.withFile tmp .write fun h => do
-      h.putStr contents
-      -- `putStr` is buffered, and closing a handle drops its errors: flush to see a failed write.
-      h.flush
+    h.putStr contents
+    -- Closing a handle drops buffered write errors.
+    h.flush
     IO.FS.rename tmp path
-  catch e =>
-    discard <| (IO.FS.removeFile tmp).toBaseIO
-    throw e
+  finally
+    discard <| (removeFileIfExists tmp).toBaseIO
 
 /-- The record file's size and modification time, or `none` if it does not exist. -/
 public def moduleTimesStamp? (path : FilePath) : IO (Option (UInt64 × IO.FS.SystemTime)) := do

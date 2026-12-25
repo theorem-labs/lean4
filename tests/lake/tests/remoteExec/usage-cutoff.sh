@@ -95,6 +95,33 @@ remote_build() {
     build_at "$@"
 }
 
+# `lake env` prepends the tested toolchain's libraries, ahead of the reference's RUNPATH.
+with_reference_lake() (
+  local ref=$1 prefix=$2 root libraries loaded
+  shift 2
+  root=$(cd "$(dirname "$ref")/.." && pwd)
+  libraries="$root/lib:$root/lib/lean"
+  export LAKE="$ref" LD_LIBRARY_PATH="$libraries${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  if [ "$UNAME" = Darwin ]; then
+    export DYLD_LIBRARY_PATH="$libraries${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+  fi
+  if [ "$UNAME" != Linux ] || [ -z "${C_SOURCE_REFERENCE_LAKE:-}" ]; then
+    "$@"
+    return
+  fi
+  LD_DEBUG=files LD_DEBUG_OUTPUT="$prefix" "$@"
+  local -a loaders
+  mapfile -t loaders < <(grep -Fl -- "initialize program: $ref" "$prefix".*)
+  test_exp "${#loaders[@]}" = 1
+  loaded=$(sed -n 's/.*calling init: *\(.*\/libLake_shared\.so\)$/\1/p' "${loaders[0]}")
+  test_cmd cmp "$loaded" "$root/lib/lean/libLake_shared.so"
+  local hash
+  hash=$(sha256_of "$loaded")
+  test_exp "${#hash}" = 64
+  printf '%s\n' "$hash" > "$prefix.sha256"
+  printf 'Loaded reference libLake %s sha256 %s\n' "$loaded" "$hash"
+)
+
 # await_marker PATH PID, or await_marker PID LABEL COMMAND ARGS... for a condition in the build's log.
 await_marker() {
   local pid label=

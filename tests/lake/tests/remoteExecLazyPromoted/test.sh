@@ -26,6 +26,10 @@ export LAKE_REMOTE_EXEC_LAZY=1 LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=t
   test_exp "$(dep_hash "$before/I.trace")" = "$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["input"])' "$before/I.key")"
   test_exp "$(dep_hash "$before/I.trace")" != "$(dep_hash "$tree/$OUT/I.trace")"
   check_record_tree promote "$tree" "$LAKE_CACHE_DIR" promotion promote "${inventory[@]}"
+  service_at promote-stamp "$tree" build --no-build T.I:elabArts
+  test_cmd_eq '' requests promote-stamp run materialize
+  test_cmd "$PYTHON" "$REMOTE_FIXTURES/lines_check.py" "$W/promote-stamp.jsonl" --modules T.A,T.I \
+    --expect 'T.I:result=stamp,action=digest,outputs=digests,code=null'
   lazy_check promotion "$tree" "$W/promote.requests" "$W/promote.parts" T.A T.I T.W
   lazy_check cutoff "$tree" "$W/promote.parts" T.M
   test_cmd cmp "$before/open-A.olean" "$before/T.A.olean"
@@ -44,7 +48,7 @@ if [ "$UNAME" != Linux ] || [ ! -d "/proc/$$/fd" ]; then
 fi
 with_toolchain
 export LAKE_REMOTE_EXEC_FALLBACK=local FAKE_CAS="$W/d13-cas" LAKE_CACHE_DIR="$W/d13-cache"
-for name in a b; do
+for name in a b c; do
   tree="$W/d13-$name"
   mkdir "$tree"
   cp -r "$REMOTE_FIXTURES/lakefile.toml" "$REMOTE_FIXTURES/Rx.lean" "$REMOTE_FIXTURES/Rx" "$tree/"
@@ -95,3 +99,21 @@ for name in a b; do
     --expect 'Rx.A:result=stamp,action=null,outputs=null,code=null' --expect 'Rx.B:result=executed|cached'
 done
 test_cmd "$PYTHON" "$REMOTE_FIXTURES/probe_check.py" --fake "$W/d13-b.requests" "inputs=$FAKE_CAS"
+
+# A caller with an older local trace repairs a damaged promotion cache entry without sending Rx.A again.
+entry="$LAKE_CACHE_DIR/artifacts/$(jq -er '.outputs.o[0]' "$W/d13-a/.lake/build/lib/lean/Rx/A.trace")"
+test_cmd cp "$entry" "$W/d13-good-A.olean"
+printf 'wrong promotion cache bytes\n' > "$W/d13-bad-A.olean"
+test_cmd mv -f "$W/d13-bad-A.olean" "$entry"
+test_cmd_fails cmp "$entry" "$W/d13-good-A.olean"
+test_cmd cmp "$W/d13-c/.lake/build/lib/lean/Rx/A.olean" "$W/d13-good-A.olean"
+# Give the importer a fresh input so its earlier cache mapping cannot bypass promotion.
+printf '\ndef promotionProbe : Nat := 0\n' >> "$W/d13-c/Rx/B.lean"
+remote_build d13-repair "$W/d13-c" Rx.B
+test_cmd_eq '' module_runs d13-repair Rx.A
+digest=$(jq -er '.remote.outputs.olean.digest' "$W/d13-a/.lake/build/lib/lean/Rx/A.trace")
+test_cmd jq -e -s --arg digest "$digest" --arg prefix "$entry." \
+  'any(.[] | select(.method == "materialize") | .params.files[]; .digest == $digest and (.path | startswith($prefix)))' \
+  "$W/d13-repair.requests"
+test_cmd cmp "$entry" "$W/d13-good-A.olean"
+lazy_check service-files "$W/d13-c" "$W/d13-a.requests" "$FAKE_CAS" Rx.A

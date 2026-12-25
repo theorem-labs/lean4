@@ -57,10 +57,10 @@ check_lines() {
 
 # source_form LABEL TREE TARGET: how each run request of TARGET sent its source: `inline` for its bytes with its
 # local path as `path`, `executable: true` exactly when the file has an executable bit, and no path input; `path`
-# for the first input by path and no inline entry.
+# for the first input with its canonical path, content digest and executable bit, and no inline entry.
 source_form() {
   "$PYTHON" - "$W/$1.requests" "$2" "$3" <<'PY'
-import json, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 
 log, tree, target = sys.argv[1:]
@@ -80,6 +80,10 @@ for row in map(json.loads, Path(log).read_text().splitlines()):
         assert entry.get('executable', False) is executable, (target, 'executable', entry.get('executable'))
         print('inline')
     elif not files and rels[:1] == [src] and rels.count(src) == 1 and os.path.samefile(inputs[0]['path'], source):
+        data = source.read_bytes()
+        assert inputs[0]["digest"] == f"{hashlib.sha256(data).hexdigest()}/{len(data)}", (target, inputs[0])
+        executable = os.stat(source).st_mode & 0o111 != 0
+        assert inputs[0].get("executable", False) is executable, (target, inputs[0])
         print('path')
     else:
         raise AssertionError((target, rels, files))
@@ -177,3 +181,23 @@ done
   no_match_text 'no longer reads the path of an inline source' "$W/later-off.out"
   for mod in T.A T.D T.S; do test_cmd_eq path source_form later-off "$tree" "$mod"; done
 )
+
+check_unbound_client() (
+  local label=$1 tree="$W/$1" status=0
+  shift
+  export LAKE_USAGE_CUTOFF=0 LAKE_CACHE_DIR="$tree.cache" FAKE_CAS="$tree.cas"
+  export "$@"
+  make_declared "$tree"
+  remote_build "$label" "$tree" T.D:elabArts || status=$?
+  test_exp "$status" = 1
+  match_text 'hello has no boundSourcePath' "$W/$label.out"
+  test_cmd_eq '' run_targets "$label"
+  test_exp ! -e "$W/$label.requests.actions"
+  test_exp ! -e "$tree/$OUT/D.olean"
+  test_exp ! -e "$tree/$OUT/D.trace"
+  check_lines "$label" --modules T.D --expect 'T.D:result=error,code=source-binding-unverified'
+)
+
+check_unbound_client old-digest FAKE_INLINE_SOURCE_PATH=0 FAKE_BOUND_SOURCE_PATH=0
+check_unbound_client later-digest FAKE_BOUND_SOURCE_PATH_LATER="$W/later-digest.state"
+test_exp "$(grep -c hello "$W/later-digest.state")" -ge 2

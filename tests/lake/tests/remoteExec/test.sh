@@ -13,7 +13,6 @@ PYTHON="${PYTHON:-python3}"
 TEST_DIR="$(norm_path "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)")"
 WORK="$TEST_DIR/work"; mkdir -p "$WORK"
 
-# The fake and the checkers first, so that the cases below test Lake and not them.
 test_cmd bash "$TEST_DIR/fake_selftest.sh"
 test_cmd "$PYTHON" "$TEST_DIR/lines_check.py" --self-test
 test_cmd "$PYTHON" "$TEST_DIR/probe_check.py" --self-test
@@ -49,28 +48,32 @@ same_outputs() {
 }
 # same_actions: the second build's 5 actions are the first build's, from another directory
 same_actions() { diff <(head -n 5 "$FAKE_LOG.actions" | sort) <(sed -n '6,10p' "$FAKE_LOG.actions" | sort); }
-# lock_free LOCK: whether no process holds the `flock` on LOCK (the workspace build lock)
-lock_free() {
-  "$PYTHON" -c 'import fcntl, sys
-with open(sys.argv[1], "a") as f:
-    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError: sys.exit(1)' "$1"
-}
-# kill_lake SIG PID LOCK: send SIG (KILL, TERM) to PID (-PGID: to its process group) and print the
-# milliseconds until LOCK is free (-1 after 10 s)
-kill_lake() {
-  "$PYTHON" -c 'import fcntl, os, signal, sys, time
-sig, pid, lock = getattr(signal, "SIG" + sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-os.kill(pid, sig); t0 = time.monotonic()
-while True:
-    with open(lock, "a") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); break
-        except OSError:
-            pass
-    if time.monotonic() - t0 > 10: print(-1); sys.exit()
-    time.sleep(0.005)
-print(round((time.monotonic() - t0) * 1000))' "$1" "$2" "$3"
+# Use the fake's PID-specific temporary file to observe the write at the requested destination.
+wait_slow_write() (
+  shopt -s dotglob globstar nullglob
+  local pidfile=$1 lake_pid=$2 bridge
+  local files
+  for _ in $(seq 1 1200); do
+    if [ -s "$pidfile" ]; then
+      bridge=$(cat "$pidfile")
+      files=(.lake/build/lib/lean/Rx/**/A.olean.fake-"$bridge"-*.tmp
+             .lake/build/lib/.lake-output.*.tmp/lib/lean/Rx/A.olean.fake-"$bridge"-*.tmp)
+      if [ "${#files[@]}" = 1 ] && [ -f "${files[0]}" ]; then
+        printf '%s\n' "${files[0]}"
+        return 0
+      fi
+    fi
+    dead "$lake_pid" && break
+    sleep 0.1
+  done
+  echo "FAILURE: bridge did not start writing Rx/A.olean" >&2
+  return 1
+)
+kill_if_set() {
+  local pid
+  for pid in "$@"; do
+    [ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true
+  done
 }
 # wait_run RUNS: wait up to 120 s until the fake has logged more than RUNS `run` requests
 wait_run() {
@@ -197,9 +200,8 @@ no_match_text "$WORK" "$FAKE_LOG.actions"
 
 # The same modules from another directory are the same actions, and the service's cache serves them.
 # Lake ends the bridge that carried the build's requests by closing its input, not by killing it, so
-# that bridge logs its exit; it starts after the bridge that only made the decision (before the build
-# lock), so the pid file names it. The decision bridge carried no write and is killed at once, right
-# after Lake closes its input, so it can log its exit too: only the build bridge's line is counted.
+# that bridge logs its exit. It starts after the bridge that made the decision, so the PID file
+# names it. The decision bridge can log its exit too, so only the build bridge's line is counted.
 hellos=$(count_method hello)
 (cd "$WORK/remote2" && FAKE_EXIT_LOG="$WORK/exits.log" FAKE_PIDFILE="$WORK/remote2.pid" LAKE_REMOTE_EXEC=grpc://fake:1 \
   test_out "lake: remote: ok; 5 cached (0 from manifest), 0 executed, 0 local;" build Rx)
@@ -261,12 +263,8 @@ for var in FAKE_OOM_TARGET FAKE_DISK_TARGET; do
   match_text "lake: remote: ok; 2 cached (0 from manifest), 1 executed, 0 local;" "$WORK/timeout/produced.out"
 done
 
-# The bridge that carries a build's actions says its own `hello`, after the decision and the wait for
-# the workspace build lock; when the service no longer answers by then, no request is sent and nothing
-# is recorded. With `LAKE_REMOTE_EXEC_FALLBACK=fail` every module fails once a new `hello` (on a bridge of
-# its own) finds the service gone too, the end-of-build line says `unreachable`, and Lake exits with code
-# 75, as every failure is the service's. The `hello`s: the decision's, the build bridge's, and the new one
-# that Rx.A and Rx.M share, or one each when one of them starts only after the other's has answered.
+# The build bridge says its own `hello` after the decision. A later probe may be shared by Rx.A and
+# Rx.M or run once each. If those calls find the service gone, no action is sent or recorded.
 runs=$(count_method run)
 (cd "$WORK/later" && FAKE_UNREACHABLE_LATER="$WORK/later.state" LAKE_REMOTE_EXEC_FALLBACK=fail LAKE_REMOTE_EXEC=grpc://fake:1 \
   test_status_out 75 "build service at grpc://fake:1 did not answer: fake: unreachable" build Rx)
@@ -361,7 +359,7 @@ check_lines "$WORK/fb-unavail.jsonl" --modules Rx,Rx.A,Rx.B,Rx.C,Rx.M \
 # then asks the service again and the fake answers, so Rx may go to the service: Rx.C, compiled locally, is
 # promoted first, and that promotion's materialize answers UNAVAILABLE again, so Rx compiles locally too (a
 # promotion shows none of Rx.C's messages). The end-of-build line's state is as in `fb-unavail`.
-(cd "$WORK/fb-mat" && FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/Rx/C.olean LAKE_REMOTE_EXEC=grpc://fake:1 \
+(cd "$WORK/fb-mat" && FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/C.olean LAKE_REMOTE_EXEC=grpc://fake:1 \
   LAKE_REMOTE_EXEC_LOG="$WORK/fb-mat.jsonl" \
   test_out_pat "lake: remote: (ok|unreachable); 3 cached \(0 from manifest\), 0 executed, 2 local;" build Rx)
 test_cmd_eq 1 grep -c "c says hi" "$WORK/fb-mat/produced.out"
@@ -373,7 +371,7 @@ check_lines "$WORK/fb-mat.jsonl" --modules Rx,Rx.A,Rx.B,Rx.C,Rx.M \
 # Under `fail`, an unanswered materialize starts the action again. Only the second, failing result counts:
 # the other three modules and Rx.C count as cached once each, and nothing compiles locally.
 skip=$(log_lines)
-(cd "$WORK/fb-mat-fail" && FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/Rx/C.olean LAKE_REMOTE_EXEC_FALLBACK=fail \
+(cd "$WORK/fb-mat-fail" && FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/C.olean LAKE_REMOTE_EXEC_FALLBACK=fail \
   LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_REMOTE_EXEC_LOG="$WORK/fb-mat-fail.jsonl" \
   test_status_out 75 "materializing Rx.C from the build service failed" build Rx)
 match_text "lake: remote: unreachable; 4 cached (0 from manifest), 0 executed, 0 local;" "$WORK/fb-mat-fail/produced.out"
@@ -388,7 +386,7 @@ check_lines "$WORK/fb-mat-fail.jsonl" --modules Rx,Rx.A,Rx.B,Rx.C,Rx.M \
 
 # Any other materialize failure is not a fallback: the build fails, and the module's one line is `error`
 # with code `materialize`.
-(cd "$WORK/fb-mat-nf" && FAKE_MATERIALIZE_FAIL=NOT_FOUND:/Rx/B.olean LAKE_REMOTE_EXEC=grpc://fake:1 \
+(cd "$WORK/fb-mat-nf" && FAKE_MATERIALIZE_FAIL=NOT_FOUND:/B.olean LAKE_REMOTE_EXEC=grpc://fake:1 \
   LAKE_REMOTE_EXEC_LOG="$WORK/fb-mat-nf.jsonl" \
   test_status_out 1 "materializing Rx.B from the build service failed" build Rx)
 check_lines "$WORK/fb-mat-nf.jsonl" --modules Rx,Rx.A,Rx.B,Rx.C,Rx.M \
@@ -503,103 +501,103 @@ runs=$(count_method run)
 test_cmd_eq "$runs" count_method run
 test_exp ! -e "$WORK/wrongtc/.lake/build/lib/lean/Rx/A.olean"
 
-# After a kill -9 of Lake, its bridge gets only end of input: it cancels the request in flight and
-# exits, freeing the workspace build lock it inherited, and the daemon it started (which outlives
-# Lake and closes every descriptor it inherited) holds no lock and no descriptor of it. So once the
-# bridge has exited, no process holds the lock, and the next build does not wait for one.
+# Killing Lake during a run closes the bridge's input. The detached daemon must not prevent
+# cancellation or a new build while it is still alive.
 (
   cd "$WORK/killed"
   LAKE_REMOTE_EXEC=grpc://fake:1 test_run build Rx
-  has_lock=0; [ -e .lake/build.lock ] && has_lock=1
+  cp .lake/build/lib/lean/Rx/A.olean "$WORK/killed.before.olean"
   printf '/-! A leaf module, changed. -/\n\ndef a := 2\n' > Rx/A.lean
   runs=$(count_method run); actions=$(grep -c . "$FAKE_LOG.actions")
+  materializes=$(count_method materialize)
   FAKE_SLEEP_MS=600000 FAKE_DAEMON_S=600 FAKE_PIDFILE="$WORK/killed.pid" FAKE_EXIT_LOG="$WORK/killed.exits" \
     LAKE_REMOTE_EXEC=grpc://fake:1 "$LAKE" lean Rx/C.lean >"$WORK/killed.out" 2>&1 &
   lake_pid=$!
+  bridge= daemon=
+  trap 'kill_if_set "$lake_pid" "$bridge" "$daemon"' EXIT
   wait_run "$runs"
   test_cmd_eq "$((runs + 1))" count_method run
   bridge=$(cat "$WORK/killed.pid"); daemon=$(cat "$WORK/killed.pid.daemon")
-  trap 'kill -9 "$bridge" "$daemon" 2> /dev/null || true' EXIT
-  [ $has_lock = 0 ] || test_cmd_fails lock_free .lake/build.lock
-  ms=$(kill_lake KILL "$lake_pid" .lake/build.lock); wait "$lake_pid" || true
-  echo "workspace build lock free $ms ms after kill -9 of Lake"
+  test_cmd kill -KILL "$lake_pid"
+  rc=0; wait "$lake_pid" || rc=$?
+  lake_pid=
+  test_exp "$rc" = 137
   test_cmd wait_dead "$bridge"
-  trap 'kill -9 "$daemon" 2> /dev/null || true' EXIT
-  test_cmd_eq 1 grep -c "end of input" "$WORK/killed.exits"
+  test_cmd_eq 1 grep -cxF "\"end of input $bridge\"" "$WORK/killed.exits"
+  bridge=
   # The run in flight was cancelled in its 600 s sleep: the fake logs a run's action after that sleep
   test_cmd_eq "$actions" grep -c . "$FAKE_LOG.actions"
-  test_cmd lock_free .lake/build.lock
-  test_cmd_eq 0 fds_on "$daemon" .lake/build.lock
-  # The daemon was alive for both checks above
+  test_cmd_eq "$materializes" count_method materialize
+  test_cmd cmp "$WORK/killed.before.olean" .lake/build/lib/lean/Rx/A.olean
   test_cmd kill -0 "$daemon"
-  LAKE_REMOTE_EXEC=grpc://fake:1 test_not_out "waiting for another Lake" build Rx
+  LAKE_REMOTE_EXEC=grpc://fake:1 test_cmd timeout 120 "$LAKE" build Rx
+  test_cmd kill -0 "$daemon"
+  printf 'import Rx.A\nexample : a = 2 := rfl\n' > Check.lean
+  test_run env lean Check.lean
 )
 
-# A SIGTERM to Lake's process group (as GNU `timeout` sends) kills Lake. The bridge, which ignores
-# SIGTERM once connected, outlives it, gets end of input, cancels the request in flight and exits,
-# freeing the workspace build lock.
+# The bridge ignores SIGTERM and cancels the run when Lake's death closes its input.
 (
   cd "$WORK/termed"
   LAKE_REMOTE_EXEC=grpc://fake:1 test_run build Rx
+  cp .lake/build/lib/lean/Rx/A.olean "$WORK/termed.before.olean"
   printf '/-! A leaf module, changed. -/\n\ndef a := 4\n' > Rx/A.lean
   runs=$(count_method run); actions=$(grep -c . "$FAKE_LOG.actions")
+  materializes=$(count_method materialize)
   FAKE_SLEEP_MS=600000 FAKE_PIDFILE="$WORK/termed.pid" FAKE_EXIT_LOG="$WORK/termed.exits" \
     LAKE_REMOTE_EXEC=grpc://fake:1 setsid "$LAKE" lean Rx/C.lean >"$WORK/termed.out" 2>&1 &
   lake_pid=$!
+  bridge=
+  trap 'kill_if_set "$lake_pid" "$bridge"' EXIT
   wait_run "$runs"
   test_cmd_eq "$((runs + 1))" count_method run
+  bridge=$(cat "$WORK/termed.pid")
   pgid=$(ps -o pgid= -p "$lake_pid" | tr -d ' ')
   test_exp "$pgid" = "$lake_pid" -a "$pgid" != "$(ps -o pgid= -p $$ | tr -d ' ')"
-  rc=0; ms=$(kill_lake TERM "-$pgid" .lake/build.lock); wait "$lake_pid" || rc=$?
-  echo "workspace build lock free $ms ms after SIGTERM to Lake's process group"
-  # Lake died of the signal (128 + 15)
+  test_cmd kill -TERM -- "-$pgid"
+  test_cmd wait_dead "$lake_pid"
+  rc=0; wait "$lake_pid" || rc=$?
+  lake_pid=
   test_exp "$rc" = 143
-  test_cmd wait_dead "$(cat "$WORK/termed.pid")"
-  test_cmd_eq 1 grep -c "end of input" "$WORK/termed.exits"
+  test_cmd wait_dead "$bridge"
+  test_cmd_eq 1 grep -cxF "\"end of input $bridge\"" "$WORK/termed.exits"
+  bridge=
   test_cmd_eq "$actions" grep -c . "$FAKE_LOG.actions"
-  test_cmd lock_free .lake/build.lock
+  test_cmd_eq "$materializes" count_method materialize
+  test_cmd cmp "$WORK/termed.before.olean" .lake/build/lib/lean/Rx/A.olean
 )
 
-# The same SIGTERM during a write of the bridge into the workspace: the bridge finishes that write
-# before it exits, so the workspace build lock stays held until the file has landed whole. The write
-# lasts until Lake is gone and the test lets it finish (`FAKE_SLOW_WRITE_GO`).
+# A bridge can finish an in-flight materialize after SIGTERM kills its Lake. Only the Lake
+# process that requested the materialize can publish those bytes at the canonical path.
 (
   cd "$WORK/termed-write"
-  trap 'touch "$WORK/termedw.go"' EXIT
-  FAKE_SLOW_WRITE=lib/lean/Rx/A.olean FAKE_SLOW_WRITE_GO="$WORK/termedw.go" FAKE_PIDFILE="$WORK/termedw.pid" \
+  lake_pid= bridge=
+  trap 'touch "$WORK/termedw.go"; kill_if_set "$lake_pid" "$bridge"' EXIT
+  FAKE_SLOW_WRITE=/A.olean FAKE_SLOW_WRITE_GO="$WORK/termedw.go" FAKE_PIDFILE="$WORK/termedw.pid" \
     FAKE_EXIT_LOG="$WORK/termedw.exits" LAKE_REMOTE_EXEC=grpc://fake:1 \
     setsid "$LAKE" build Rx >"$WORK/termedw.out" 2>&1 &
   lake_pid=$!
-  # whether a temporary file of the write exists; a glob test, not `compgen`, which a bash built without
-  # programmable completion (Nix's, which CI's shell runs) does not have
-  write_started() {
-    local f
-    for f in .lake/build/lib/lean/Rx/A.olean.fake-*.tmp; do [ -e "$f" ] && return 0; done
-    return 1
-  }
-  for _ in $(seq 1 1200); do
-    write_started && break
-    sleep 0.1
-  done
-  test_cmd write_started
-  if [ ! -e .lake/build.lock ]; then
-    echo "SKIP: this Lake takes no workspace build lock, so nothing holds the write's lock"
-    kill -9 "$lake_pid"; wait "$lake_pid" || true
-    exit 0
-  fi
+  tmp=$(wait_slow_write "$WORK/termedw.pid" "$lake_pid") || { cat "$WORK/termedw.out"; exit 1; }
+  bridge=$(cat "$WORK/termedw.pid")
+  staged=${tmp%.fake-*}
+  canonical=.lake/build/lib/lean/Rx/A.olean
   pgid=$(ps -o pgid= -p "$lake_pid" | tr -d ' ')
   test_exp "$pgid" = "$lake_pid" -a "$pgid" != "$(ps -o pgid= -p $$ | tr -d ' ')"
-  rc=0; kill -TERM -- "-$pgid"; wait "$lake_pid" || rc=$?
+  test_cmd kill -TERM -- "-$pgid"
+  test_cmd wait_dead "$lake_pid"
+  rc=0; wait "$lake_pid" || rc=$?
+  lake_pid=
   test_exp "$rc" = 143
-  test_cmd write_started
-  test_cmd_fails lock_free .lake/build.lock
+  test_cmd kill -0 "$bridge"
+  test_exp -f "$tmp"
+  test_exp ! -e "$canonical"
   touch "$WORK/termedw.go"
-  bridge=$(cat "$WORK/termedw.pid")
   test_cmd wait_dead "$bridge"
-  test_cmd lock_free .lake/build.lock
-  # The build's bridge, which the pid file names, not the decision's (see `remote2`)
   test_cmd_eq 1 grep -cxF "\"end of input $bridge\"" "$WORK/termedw.exits"
-  test_cmd cmp .lake/build/lib/lean/Rx/A.olean "$WORK/local/.lake/build/lib/lean/Rx/A.olean"
+  bridge=
+  test_exp ! -e "$tmp"
+  test_exp ! -e "$canonical"
+  test_cmd cmp "$staged" "$WORK/local/$canonical"
 )
 
 # A bridge that does not exit on end of input (its daemon never closes the connection) is killed
@@ -634,54 +632,59 @@ test_exp ! -e "$WORK/wrongtc/.lake/build/lib/lean/Rx/A.olean"
   test_cmd_eq 1 echo "$(($(count_method hello) - hellos))"
 )
 
-# A write that the bridge of a killed Lake has started lands before the next Lake takes the workspace
-# build lock, so the next build hashes no file that changes afterwards. The bridge's write of
-# `Rx/A.olean` lasts until the next build waits for the lock (`FAKE_SLOW_WRITE_GO`); Lake is killed
-# during it, and `Rx/A.lean` changes before the next build.
+# The new build must finish before the bridge of the killed build can finish its old write.
 (
   cd "$WORK/late"
-  trap 'touch "$WORK/late.go"' EXIT
-  FAKE_SLOW_WRITE=lib/lean/Rx/A.olean FAKE_SLOW_WRITE_GO="$WORK/late.go" FAKE_PIDFILE="$WORK/late.pid" \
-    LAKE_REMOTE_EXEC=grpc://fake:1 "$LAKE" build Rx >"$WORK/late1.out" 2>&1 &
+  lake_pid= bridge=
+  trap 'touch "$WORK/late.go"; kill_if_set "$lake_pid" "$bridge"' EXIT
+  FAKE_SLOW_WRITE=/A.olean FAKE_SLOW_WRITE_GO="$WORK/late.go" FAKE_PIDFILE="$WORK/late.pid" \
+    FAKE_EXIT_LOG="$WORK/late.exits" LAKE_REMOTE_EXEC=grpc://fake:1 "$LAKE" build Rx >"$WORK/late1.out" 2>&1 &
   lake_pid=$!
-  slow_write_started() {
-    local f
-    for f in .lake/build/lib/lean/Rx/A.olean.fake-*.tmp; do [ -e "$f" ] && return 0; done
-    return 1
-  }
-  for _ in $(seq 1 1200); do
-    slow_write_started && break
-    sleep 0.1
-  done
-  test_cmd slow_write_started
-  if [ ! -e .lake/build.lock ]; then
-    echo "SKIP: this Lake takes no workspace build lock, so nothing orders the bridge's write before the next build"
-    kill -9 "$lake_pid"; wait "$lake_pid" || true
-    exit 0
-  fi
-  kill -9 "$lake_pid"; wait "$lake_pid" || true
-  test_cmd_fails lock_free .lake/build.lock
+  tmp=$(wait_slow_write "$WORK/late.pid" "$lake_pid") || { cat "$WORK/late1.out"; exit 1; }
+  bridge=$(cat "$WORK/late.pid")
+  staged=${tmp%.fake-*}
+  canonical=.lake/build/lib/lean/Rx/A.olean
+  test_cmd kill -KILL "$lake_pid"
+  rc=0; wait "$lake_pid" || rc=$?
+  lake_pid=
+  test_exp "$rc" = 137
   new_a='/-! A leaf module, changed again. -/\n\ndef a := 3\n'
-  printf "$new_a" > Rx/A.lean
-  LAKE_REMOTE_EXEC=grpc://fake:1 "$LAKE" build Rx >"$WORK/late2.out" 2>&1 & next_pid=$!
-  next_waits() { grep -q "waiting for another Lake" "$WORK/late2.out"; }
-  for _ in $(seq 1 1200); do
-    { next_waits || dead "$next_pid"; } && break
-    sleep 0.1
-  done
-  touch "$WORK/late.go"
-  rc=0; wait "$next_pid" || rc=$?
+  printf '%b' "$new_a" > Rx/A.lean
+  LAKE_REMOTE_EXEC=grpc://fake:1 test_cmd timeout 120 "$LAKE" build Rx >"$WORK/late2.out" || {
+    cat "$WORK/late2.out"
+    exit 1
+  }
   cat "$WORK/late2.out"
-  test_exp "$rc" = 0
-  match_text "waiting for another Lake" "$WORK/late2.out"
-  end=$("$PYTHON" -c 'import time; print(time.time())')
-  test_cmd wait_dead "$(cat "$WORK/late.pid")"
-  test_cmd_eq none "$PYTHON" -c 'import os, sys
-late = [os.path.join(d, f) for d, _, fs in os.walk(".lake/build") for f in fs
-        if os.stat(os.path.join(d, f)).st_mtime > float(sys.argv[1])]
-print(" ".join(sorted(late)) or "none")' "$end"
-  (cd "$WORK/late-ref" && printf "$new_a" > Rx/A.lean && LAKE_REMOTE_EXEC=grpc://fake:1 test_run build Rx)
-  test_cmd cmp .lake/build/lib/lean/Rx/A.olean "$WORK/late-ref/.lake/build/lib/lean/Rx/A.olean"
+  test_exp ! -e "$WORK/late.go"
+  test_cmd kill -0 "$bridge"
+  test_exp -f "$tmp"
+  test_exp -f "$canonical"
+  test_cmd_fails cmp -s "$canonical" "$WORK/local/$canonical"
+  cp "$canonical" "$WORK/late.next.olean"
+
+  # The held write may replace its own temporary file. Any other build file must stay intact.
+  build_files() {
+    "$PYTHON" -c 'from pathlib import Path
+import sys
+temporary, destination, canonical = map(Path, sys.argv[1:])
+for file in sorted(Path(".lake/build").rglob("*")):
+    if file == temporary or (file == destination and file != canonical) or not file.is_file():
+        continue
+    stat = file.stat()
+    print(file, stat.st_ino, stat.st_size, stat.st_mtime_ns)' "$tmp" "$staged" "$canonical"
+  }
+  build_files > "$WORK/late.before"
+  touch "$WORK/late.go"
+  test_cmd wait_dead "$bridge"
+  test_cmd_eq 1 grep -cxF "\"end of input $bridge\"" "$WORK/late.exits"
+  bridge=
+  test_exp ! -e "$tmp"
+  test_cmd cmp "$staged" "$WORK/local/$canonical"
+  test_cmd cmp "$canonical" "$WORK/late.next.olean"
+  build_files > "$WORK/late.after"
+  test_cmd diff -u "$WORK/late.before" "$WORK/late.after"
+  (cd "$WORK/late-ref" && printf '%b' "$new_a" > Rx/A.lean && LAKE_REMOTE_EXEC=grpc://fake:1 test_run build Rx)
+  test_cmd cmp "$canonical" "$WORK/late-ref/$canonical"
 )
 
 # A non-module file under `compiler.postponeCompile` still gets `-c` and its `.c`, as compileLeanModule.

@@ -8,11 +8,10 @@
                                                      that writes a file of MODULE in TREE
   restore_check.py no-native LOG                     no `run` of a native action, and no `materialize` that
                                                      writes a native artifact
-  restore_check.py by-path LOG TARGET TREE REF MODULE
+  restore_check.py by-path LOG TARGET TREE REF MODULE CACHE
                                                      the one `run` of TARGET takes each file of MODULE that it
-                                                     takes at all by path, the file of MODULE in TREE, with the
-                                                     bytes of that file in REF; it takes MODULE's `.olean` (for a
-                                                     native action, MODULE's `.c`)
+                                                     takes at all by path, with the bytes of that file in REF;
+                                                     it takes MODULE's `.olean` (for a native action, MODULE's `.c`)
   restore_check.py outputs TREE MODULE...            each compile output of each MODULE in TREE with its SHA-256
   restore_check.py messages OUT                      the severity and text of each Lean message in a build's
                                                      output, without its position
@@ -128,7 +127,22 @@ def no_native(log):
             assert not written, f'materialized {written}'
 
 
-def by_path(log, target, tree, ref, module):
+def action_input_matches(log, run, rel, expected):
+    # The fake hashes the input while it still exists, before Lake removes the private directory.
+    fields = ('argv', 'env', 'outputs', 'platform', 'workingDirectory')
+    actions = [json.loads(line) for line in Path(str(log) + '.actions').read_text().splitlines()]
+    matching = [action for action in actions if all(action[field] == run.get(field) for field in fields)]
+    assert len(matching) == 1, f'{run["target"]}: expected one fake action, got {len(matching)}'
+    matches = [(d, x) for name, d, x in matching[0]['inputs'] if name == rel]
+    wanted = (f'{sha256(expected)}/{expected.stat().st_size}', bool(mode(expected) & 0o111))
+    assert matches == [wanted], f'{run["target"]}: {rel} has {matches}, expected {wanted} from {expected}'
+
+
+def private_input_path(path):
+    return any(part.startswith('.lake-output.') for part in path.parts)
+
+
+def by_path(log, target, tree, ref, module, cache):
     runs = [r['params'] for r in requests(log) if r['method'] == 'run' and r['params'].get('target') == target]
     assert len(runs) == 1, f'{target}: {len(runs)} run requests'
     suffixes = {f'/{module_path(module)}.{ext}': ext for ext in OUTPUTS}
@@ -139,9 +153,15 @@ def by_path(log, target, tree, ref, module):
             continue
         assert 'digest' not in item and 'path' in item, f'{target}: {item["rel"]} is not by path: {item}'
         local = module_files(tree, module)[ext]
-        assert Path(item['path']).resolve() == local.resolve(), f'{target}: {item["path"]} is not {local}'
+        path = Path(item['path']).resolve()
         expected = module_files(ref, module)[ext]
-        assert sha256(item['path']) == sha256(expected), f'{target}: {item["path"]} has other bytes than {expected}'
+        if path == local.resolve():
+            assert sha256(path) == sha256(expected), f'{target}: {path} has other bytes than {expected}'
+        else:
+            cache_entry = path.parent == (Path(cache) / 'artifacts').resolve()
+            staged = path.is_relative_to(Path(tree).resolve() / BUILD) and private_input_path(path)
+            assert cache_entry or staged, f'{target}: {path} is outside {local}, the cache, and private staging'
+            action_input_matches(log, runs[0], item['rel'], expected)
         taken[ext] = item['path']
     required = 'c' if ':' in target else 'olean'
     assert required in taken, f'{target}: takes no {module}.{required} ({sorted(taken)})'
@@ -269,18 +289,28 @@ def native_inputs(run):
 def native_by_path(log, target, tree, ref, rels):
     build = (Path(tree) / BUILD).resolve()
     taken = set()
-    for item in native_inputs(one_run(log, target)):
+    run = one_run(log, target)
+    for item in native_inputs(run):
         assert 'digest' not in item and 'path' in item, f'{target}: {item["rel"]} is not by path: {item}'
         path = Path(item['path']).resolve()
-        assert path.is_relative_to(build), f'{target}: {path} is not in {build}'
-        rel = str(path.relative_to(build))
-        expected = Path(ref) / BUILD / rel
-        # A library's initializer comes from its file name, which the action sees in the input's `rel`
-        assert Path(item['rel']).name == path.name, f'{target}: takes {path} as {item["rel"]}'
-        assert expected.is_file(), f'{target}: {rel} is not at that path in {ref}'
-        assert sha256(path) == sha256(expected), f'{target}: {path} has other bytes than {expected}'
-        assert mode(path) == mode(expected), \
-            f'{target}: {path} has the mode {oct(mode(path))}, {expected} {oct(mode(expected))}'
+        rel_path = Path(item['rel'])
+        if private_input_path(path):
+            assert rel_path.parts[0] == 'ir', f'{target}: unexpected private native input {rel_path}'
+            rel = str(Path('ir', *rel_path.parts[2:]))
+            expected = Path(ref) / BUILD / rel
+            assert rel_path.name == path.name and rel in rels, f'{target}: unexpected input {path} as {rel_path}'
+            action_input_matches(log, run, item['rel'], expected)
+            assert mode(build / rel) == mode(expected), f'{target}: canonical {rel} has an unexpected mode'
+        else:
+            assert path.is_relative_to(build), f'{target}: {path} is not in {build}'
+            rel = str(path.relative_to(build))
+            expected = Path(ref) / BUILD / rel
+            # A library's initializer comes from its file name, which the action sees in the input's `rel`.
+            assert rel_path.name == path.name, f'{target}: takes {path} as {rel_path}'
+            assert expected.is_file(), f'{target}: {rel} is not at that path in {ref}'
+            assert sha256(path) == sha256(expected), f'{target}: {path} has other bytes than {expected}'
+            assert mode(path) == mode(expected), \
+                f'{target}: {path} has the mode {oct(mode(path))}, {expected} {oct(mode(expected))}'
         taken.add(rel)
     missing = set(rels) - taken
     assert not missing, f'{target}: takes no {sorted(missing)} by path ({sorted(taken)})'

@@ -8,6 +8,7 @@ prelude
 public import Lean.Util.ModuleUsage.Basic
 import Std.Time.DateTime.Timestamp
 import Init.System.Platform
+import Lake.Util.IO
 
 /-!
 # Packed usage-cutoff sidecars
@@ -110,10 +111,9 @@ public def encode (usekey? usage? resolved? : Option ByteArray) : ByteArray :=
   let line := s!"{magic} {version}" ++ field "k" usekey? ++ field "u" usage? ++ field "v" resolved? ++ "\n"
   line.toUTF8 ++ usekey?.getD .empty ++ usage?.getD .empty ++ resolved?.getD .empty
 
-/-- Writes the pack `pack` of the given parts as a new file renamed over it (`ModuleUsage.writeFileReplacing`), never
-through the file at `pack`, which can be a read-only link to a cache entry. -/
+/-- Writes the usage pack by replacing the file, which can be a read-only link to a cache entry. -/
 public def write (pack : FilePath) (usekey? usage? resolved? : Option ByteArray) : IO Unit :=
-  ModuleUsage.writeFileReplacing pack (encode usekey? usage? resolved?)
+  writeBinFileReplacing pack (encode usekey? usage? resolved?)
 
 /-- The pieces of `bytes` between the bytes `sep`, in order (empty pieces included). -/
 def splitBytes (bytes : List UInt8) (sep : UInt8) : List (List UInt8) :=

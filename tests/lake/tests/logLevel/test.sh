@@ -53,3 +53,6 @@ test_out "info:" resolve-deps -R -Klog=info
 test_not_out "info:" resolve-deps -R -Klog=info -q
 test_out "warning:" resolve-deps -R -Klog=warning
 test_not_out "warning:" resolve-deps -R -Klog=warning --log-level=error
+
+test_run build fileReplayHash
+test_run build --no-build fileReplayHash

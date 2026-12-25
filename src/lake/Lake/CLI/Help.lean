@@ -175,8 +175,8 @@ to a remote cache with `lake cache put`. This will only include the artifacts
 from the covered targets. Other targets in the package will not be tracked.
 
 ENVIRONMENT:
-  LAKE_NO_BUILD_LOCK    if true (e.g., `1`), take neither the workspace's
-                        `.lake/build.lock` nor the input lock
+  LAKE_NO_INPUT_LOCK    if true (e.g., `1`), disable the per-input lock
+                        that coalesces module builds and service promotions
 
   The artifact cache is writable for a package that sets
   `enableArtifactCache = true`, or that leaves it unset in a workspace that

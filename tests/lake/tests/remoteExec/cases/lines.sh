@@ -502,7 +502,7 @@ row_L20() (
 # and outputs
 row_L21() (
   enter L21; log_to L21
-  FAKE_MATERIALIZE_FAIL=NOT_FOUND:/Rx/B.olean LAKE_REMOTE_EXEC=grpc://fake:1 \
+  FAKE_MATERIALIZE_FAIL=NOT_FOUND:/B.olean LAKE_REMOTE_EXEC=grpc://fake:1 \
     test_status_out 1 "materializing Rx.B from the build service failed" build Rx
   lines L21 --modules "$MODS" --expect "Rx.C|Rx:$IMPORT_FAILED" \
     --expect 'Rx.B:result=error,code=materialize,action=digest,outputs=digests'
@@ -511,7 +511,7 @@ row_L21() (
 # L22: a materialize that answers UNAVAILABLE: under `local` the fallback compiles Rx.C; under `fail` Rx.C
 # fails with UNAVAILABLE, Rx's import failed, and Lake exits with code 75
 row_L22() (
-  export LAKE_REMOTE_EXEC=grpc://fake:1 FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/Rx/C.olean
+  export LAKE_REMOTE_EXEC=grpc://fake:1 FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/C.olean
   enter L22-local; log_to L22-local
   test_run build Rx
   lines L22-local --modules "$MODS" --expect 'Rx.C:result=local,action=null,outputs=null,exitCode=0'

@@ -256,19 +256,22 @@ held_bridges() {
 # S10s: S10t with a bridge command whose probe neither the kill of the bridge's process group nor end of input
 # ends (`held_bridges`): its fake holds Lake's read of the `hello` answer for 60 s. The build ends while that
 # `hello` is held, and Lake waits at most 1 s for the probe and exits without it, within 3 s of the build's end
-# (as in S10): with code 0, after its end-of-build line, a line of its log for each module and the build lock's
-# release
+# (as in S10). A second build of the same tree can finish while the held fake is still alive.
 row_S10s() (
-  local rc=0
+  local rc=0 probe_pid
   enter_row S10s; held_bridges
   slow Sl 5000
   lbuild Rx.Sl || rc=$?
   test_exp "$rc" = 0
   pcheck "exit=$(cat "$D/exit")"
-  pcheck held hellos=1
   lines --modules Rx.Sl --expect 'Rx.Sl:result=local,action=null,outputs=null,exitCode=0'
   match_text "lake: remote: unreachable; 0 cached (0 from manifest), 0 executed, 1 local;" "$D/out"
-  test_cmd lock_free .lake/build.lock
+  probe_pid=$(cat "$B/2.fakepid")
+  test_cmd kill -0 "$probe_pid"
+  printf '/-! A replacement for the slow module. -/\n\ndef sl := 2\n' > Rx/Sl.lean
+  LAKE_REMOTE_EXEC= test_cmd_out "Built Rx.Sl" timeout 20 "$LAKE" build Rx.Sl
+  test_cmd kill -0 "$probe_pid"
+  pcheck held hellos=1
 )
 
 # S10f: S10s with a build that fails (Rx.Bad, which imports Rx.Sl, does not compile): Lake exits as it does

@@ -188,7 +188,8 @@ for enabled in 0 1; do
     LAKE_USAGE_CUTOFF="$enabled" run_failure "$label" "${kind%:*}" "$result"
     logs+=("$label")
     if [ -n "${C_SOURCE_REFERENCE_LAKE:-}" ]; then
-      LAKE="$C_SOURCE_REFERENCE_LAKE" LAKE_USAGE_CUTOFF="$enabled" run_failure "release-$label" "${kind%:*}" "$result"
+      LAKE_USAGE_CUTOFF="$enabled" with_reference_lake "$C_SOURCE_REFERENCE_LAKE" "$W/release-$label.loader" \
+        run_failure "release-$label" "${kind%:*}" "$result"
       check_lines "$label" --modules T.A --same-as \
         "$W/release-$label.jsonl:kind,target,result,action,outputs,exitCode,terminationSignal,stdoutDigest,stderrDigest,code,limits"
     fi

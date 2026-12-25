@@ -88,7 +88,7 @@ assert m.get("service") is None and "o" in m["data"] and "kf" not in m["data"], 
   line_result "race-$s" T.A bucket
   test_cmd_eq T.B run_targets "race-$s"
   restore_check untouched "$W/race-$s.requests" "$W/race-$s" T.A
-  restore_check by-path "$W/race-$s.requests" T.B "$W/race-$s" "$W/push-$s" T.A
+  restore_check by-path "$W/race-$s.requests" T.B "$W/race-$s" "$W/push-$s" T.A "$W/race-$s.cache"
   restore_check mark "$W/race-$s/$OUT/A.trace"
   test_cmd diff <("$PYTHON" "$RESTORE_CHECK" outputs "$W/push-$s" T.A) \
     <("$PYTHON" "$RESTORE_CHECK" outputs "$W/race-$s" T.A)

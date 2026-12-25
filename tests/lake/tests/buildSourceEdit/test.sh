@@ -17,8 +17,8 @@ mkp() {
   mkdir -p "$1/P"
   printf 'name = "p"\n\n[[lean_lib]]\nname = "P"\n' > "$1/lakefile.toml"
   printf 'import P.D\nimport P.E\n' > "$1/P.lean"
-  printf '#eval show IO Unit from do\n  for _ in [0:1200] do\n    if ← System.FilePath.pathExists "%s" then return\n    IO.sleep 50\n' \
-    "$GO" > "$1/P/Slow.lean"
+  printf '#eval show IO Unit from do\n  IO.FS.writeFile "%s.ready" ""\n  for _ in [0:1200] do\n    if ← System.FilePath.pathExists "%s" then return\n    IO.sleep 50\n  throw (IO.userError "timed out waiting for the test edit")\n' \
+    "$GO" "$GO" > "$1/P/Slow.lean"
   printf 'import P.X\ntheorem D.ok : X.v = 1 := rfl\n' > "$1/P/D.lean"
   printf 'import P.X\ntheorem E.ok : X.v = 2 := rfl\n' > "$1/P/E.lean"
 }
@@ -33,7 +33,7 @@ wait_until() { for _ in $(seq 600); do "$@" && return 0; sleep 0.1; done; return
 mkp t; setx t 2
 "$LAKE" -d t build P.D P.E > build.log 2>&1 &
 pid=$!
-test_cmd wait_until test -f t/.lake/build/ir/P/Slow.setup.json
+test_cmd wait_until test -f "$GO.ready"
 test_cmd cp -p t/P/X.lean x.ref
 setx t 1
 test_cmd touch -r x.ref t/P/X.lean
@@ -54,7 +54,7 @@ test_cmd rm -f t2/P/X.lean
 printf 'import P.Slow\n-- written so far\n' > t2/P/X.lean
 "$LAKE" -d t2 build P.D P.E > build2.log 2>&1 &
 pid=$!
-test_cmd wait_until test -f t2/.lake/build/ir/P/Slow.setup.json
+test_cmd wait_until test -f "$GO.ready"
 test_cmd cp -p t2/P/X.lean x2.ref
 printf 'def X.v : Nat := 1\n' >> t2/P/X.lean
 test_cmd touch -r x2.ref t2/P/X.lean

@@ -45,14 +45,35 @@ test_not_out '"plugins":[]' -v setup-file LibImports.lean
 test_maybe_err "-lBogus" build -KlinkArgs=-lBogus
 ./clean.sh
 
-# Test that dynlibs are part of the module trace unless `platformIndependent` is set
+# Rehash repairs a damaged generated library before deciding whether its importers must rebuild.
+bar_lib=".lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT"
 test_run build -R
-echo foo > .lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
-test_err "Building Foo" build --rehash
-test_cmd rm -f .lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
+test_cmd cp "$bar_lib" Foo_Bar.before
+printf 'foo\n' > "$bar_lib"
+test_out 'Built Foo.Bar:dynlib' build --rehash
+test_cmd cmp Foo_Bar.before "$bar_lib"
+no_match_pat 'Building Foo([[:space:](]|$)' produced.out
+
+# A change to the linked bytes, with the Lean inputs unchanged, does invalidate the importer.
+if [ "$UNAME" = Linux ]; then
+  test_out 'Built Foo' build -R -KlinkArgs=-Wl,--build-id=0x4c414b45
+  match_pat 'Built Foo( |$)' produced.out
+  test_cmd_fails cmp Foo_Bar.before "$bar_lib"
+  test_out 'Built Foo' build -R
+  match_pat 'Built Foo( |$)' produced.out
+  test_cmd cmp Foo_Bar.before "$bar_lib"
+fi
 test_run build -R -KplatformIndependent=true
-echo foo > .lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
-test_run build --rehash --no-build
+printf 'foo\n' > "$bar_lib"
+test_status 3 build --rehash --no-build
+test_out 'Built Foo.Bar:dynlib' build --rehash
+test_cmd cmp Foo_Bar.before "$bar_lib"
+if [ "$UNAME" = Linux ]; then
+  test_out 'Built Foo.Bar:dynlib' build -R -KplatformIndependent=true -KlinkArgs=-Wl,--build-id=0x4c414b45
+  test_cmd_fails cmp Foo_Bar.before "$bar_lib"
+  no_match_pat 'Built Foo( |$)' produced.out
+fi
+test_cmd rm -f Foo_Bar.before
 
 # Test that `platformIndependent` can be toggled without a rebuild
 # if the library does not depend on any dynamic libraries

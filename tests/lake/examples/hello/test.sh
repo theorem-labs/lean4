@@ -17,9 +17,14 @@ $LAKE -q build hello 2>&1 | diff - /dev/null
 test -f lake-manifest.json
 
 # Test pack/unpack
+mkdir -p .lake/build/lib/.lake-output.1.1.abc.tmp
+touch .lake/build/lib/.lake-output.1.1.abc.tmp/unpublished.ilean
+touch .lake/build/lib/pack-witness
 $LAKE pack .lake/build.tgz 2>&1 | grep --color "packing"
 rm -rf .lake/build
 $LAKE unpack .lake/build.tgz 2>&1 | grep --color "unpacking"
+test ! -e .lake/build/lib/.lake-output.1.1.abc.tmp
+test -f .lake/build/lib/pack-witness
 .lake/build/bin/hello
 $LAKE pack 2>&1 | grep --color "packing"
 rm -rf .lake/build

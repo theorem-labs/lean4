@@ -26,24 +26,37 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #     T/C.lean` exits 0 with no run.
 export LAKE_REMOTE_EXEC_LAZY=1
 
-# skew toolchain: $SKEW_LAKE, a Lake whose `lean` compiles T/B.lean with one more definition while the file $SKEW_ON
-# exists, so that a local compile gives other bytes than the service, whose actions use the sysroot's own `lean`
+# $SKEW_LAKE runs Lean with one more definition in T/B.lean while $SKEW_ON exists.
+# The fake service uses the sysroot's own Lean. $SKEW_LOG records the local .olean digest and source path.
 ( with_toolchain skew-toolchain )
 rm "$W/skew-toolchain/bin/lean"
 cat > "$W/skew-toolchain/bin/lean" <<'SH'
 #!/usr/bin/env bash
 skew=
+stdin=
+olean=
 if [ -e "${SKEW_ON:-/nonexistent}" ]; then
-  for a in "$@"; do case $a in */T/B.lean | T/B.lean) skew=$a ;; esac; done
+  prev=
+  for arg in "$@"; do
+    if [ "$prev" = -o ]; then olean=$arg; fi
+    case $arg in
+      --stdin) stdin=1 ;;
+      */T/B.lean | T/B.lean) skew=$arg ;;
+    esac
+    prev=$arg
+  done
 fi
-if [ -z "$skew" ]; then exec "$REAL_LEAN" "$@"; fi
-cp -p -- "$skew" "$skew.skew-orig"
-printf '\ndef localSkew : Nat := 7\n' >> "$skew"
-st=0
-"$REAL_LEAN" "$@" || st=$?
-mv -f -- "$skew.skew-orig" "$skew"
-echo "$skew" >> "$SKEW_LOG"
-exit "$st"
+if [ -z "$skew" ] || [ -z "$olean" ]; then exec "$REAL_LEAN" "$@"; fi
+# Lake may send captured source bytes or give Lean a path to read.
+if [ -z "$stdin" ]; then
+  exec < "$skew" || exit $?
+  set -- --stdin "$@"
+fi
+set -o pipefail
+{ cat && printf '\ndef localSkew : Nat := 7\n'; } | "$REAL_LEAN" "$@" || exit $?
+hash=$(sha256sum < "$olean") || exit $?
+size=$(stat -c %s -- "$olean") || exit $?
+printf '%s/%s %s\n' "${hash%% *}" "$size" "$skew" >> "$SKEW_LOG"
 SH
 chmod +x "$W/skew-toolchain/bin/lean"
 export REAL_LEAN="$LAKE_REMOTE_EXEC_SYSROOT/bin/lean" SKEW_ON="$W/skew-on" SKEW_LOG="$W/skew.log"
@@ -130,8 +143,8 @@ on_off_builds() {
 }
 
 entry_outage() (
-  local name=$1 how=$2 tree before b entry got checked=no
-  export LAKE=$SKEW_LAKE
+  local name=$1 how=$2 tree before b entry got compiled=missing checked=no
+  export LAKE=$SKEW_LAKE SKEW_LOG="$W/$name-step.skew"
   kept_fixture "$name"
   if [ "$how" = changed ]; then flip_last "$entry"; else test_cmd rm -- "$entry"; fi
   : > "$SKEW_ON"
@@ -140,11 +153,14 @@ entry_outage() (
     remote_build "$name-step" "$tree" +T.B:olean
   rm -f -- "$W/$name.down" "$SKEW_ON"
   got=$(file_digest "$tree/$OUT/B.olean")
+  if [ -s "$SKEW_LOG" ]; then read -r compiled _ < "$SKEW_LOG"; fi
   if grep -q 'local compilation changed its .olean' "$W/$name-step.out"; then checked=yes; fi
-  echo "INFO: $name-step: results: $(remote_results "$name-step" | tr '\n' ','); skewed compiles:" \
-    "$(grep -c . "$SKEW_LOG" 2> /dev/null || true); check message: $checked; T.B .olean: $got; record: $b"
+  echo "INFO: $name-step: results: $(remote_results "$name-step" | tr '\n' ','); check message: $checked;" \
+    "compiled T.B .olean: $compiled; on disk: $got; record: $b"
   test_exp "$(status_of "$name-step")" != 0
   test_exp "$checked" = yes
+  test_exp "$compiled" != missing
+  test_exp "$compiled" != "$b"
   if [ "$how" = changed ]; then
     blob_back "$name"
     on_off_builds "$name" T.C

@@ -3,13 +3,13 @@ source ../common.sh
 
 ./clean.sh
 
-# Every process Lake's own code starts is spawned by `Lake.spawnProc` (`Lake/Util/Proc.lean`), one
-# spawn at a time: the kept-module checker's spawn turns off the inheritance of the workspace build
-# lock, and no other spawn may run meanwhile, or a compiler it starts would not hold the lock. The test
-# reads the C that Lean generated for the Lake under test (`Lake/`, `Lake.c`, `LakeMain.c`) and for
-# the library Lake links (`Init`, `Std`, `Lean`, `LeanExport`). The spawners are the runtime's spawn
-# (`lean_io_process_spawn`) and every library function, constant or initialized global whose code or
-# value reaches it through other library code. Code reached only through a table that an initializer
+# The test reads the C Lean generated for Lake and the library it links. Lake's own process
+# creation uses `Lake.spawnProc` (`Lake/Util/Proc.lean`). Keeping one compiled spawn site makes
+# direct calls to the runtime spawner visible here.
+# The scanner follows generated code for `Lake/`, `Lake.c`, `LakeMain.c`, `Init`, `Std`, `Lean`,
+# and `LeanExport`.
+# The spawners are `lean_io_process_spawn` and every library item whose code or value reaches
+# it through other library code. Code reached only through a table that an initializer
 # fills and a dispatcher reads (a builtin registry, such as the tactics a lakefile's elaboration runs)
 # is not followed: that is code a package's configuration runs, which `Lake.spawnProc`'s
 # documentation leaves out. Of Lake's files, only `Lake/Util/Proc.c` refers to a spawner, and in it

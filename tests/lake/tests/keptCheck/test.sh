@@ -206,10 +206,12 @@ export STUB_LOG="$PWD/t14.log"
 LAKE_KEPT_CHECKER="$STUB" test_status 3 -d t14 build P --no-build
 test_exp ! -e t14.log
 
-# The trace written for an accepted module is for the source as Lake read it: a source rewritten
-# (under its old modification time) while the check is outstanding is compiled by the next build
+# An edit while the checker is outstanding, even with the old mtime, aborts the check's
+# publication. A new build compiles the edited source.
 mkp t15
 test_run -d t15 build P
+test_cmd cp "t15/$OUT/B.olean" t15-B.olean
+test_cmd cp "t15/$OUT/B.trace" t15-B.trace
 seta t15 2
 export STUB_LOG="$PWD/t15.log" STUB_GO="$PWD/t15.go"
 ( if LAKE_KEPT_CHECKER="$STUB" STUB_MODE=wait-go "$LAKE" -d t15 build P > t15.out 2>&1
@@ -223,7 +225,11 @@ test_cmd touch -r t15.mtime t15/P/B.lean
 test_cmd touch "$STUB_GO"
 wait
 test_cmd cat t15.out
-test_exp "$(cat t15.rc)" = 0
+test_exp "$(cat t15.rc)" = 1
+test_cmd grep -Fx 'error: P/B.lean: source file was modified during the build (build again to compile the current version)' t15.out
+test_cmd grep -Fx 'error: build failed' t15.out
+test_cmd cmp t15-B.olean "t15/$OUT/B.olean"
+test_cmd cmp t15-B.trace "t15/$OUT/B.trace"
 test_out 'Built P.B' -d t15 build P
 
 # Every input of a module except its imports is part of its local inputs (`localTrace`): when one
@@ -603,10 +609,10 @@ match_text 'Built P.Y' produced.out
 # another workspace rebuilds that kept module normally before this compile ends: `Module.writeUsekey`
 # reads the closure's trust as the compile starts (`untrustedBefore?`), not only when it ends. The
 # `shared` package (lib `Sh`) is a path dependency of `w` (lib `W`); `Sh.K` defines `K.u := A.w` and
-# `W.X` proves `X.t : K.u = V` by `rfl`. In round 1 `w` keeps `Sh.K` (re-checked) and compiles `W.X`
-# against it while, held at a gate after it has loaded `Sh.K`'s `.olean`, the `shared` tree rebuilds
-# `Sh.K` normally and gives it an ordinary key. `W.X` still gets no key, so round 2 (no checker, `A.w`
-# back to `0`) recompiles `W.X` on `Sh.K`'s honest outputs and the false proof fails.
+# `W.X` pins the kept `Sh.K`. The `shared` tree then rebuilds `Sh.K` with an ordinary key. `W.X`
+# still gets no key. The later `W` compile fails because its selected `Sh.K` has been replaced,
+# and must leave the prior complete `W` outputs in place. When `A.w` returns to `0`, the next
+# build recompiles `W.X` against `Sh.K`'s ordinary outputs and its false proof fails.
 mkrace() { # mkrace DIR -- `shared` (lib Sh: `A.w := 0`, `K.u := A.w`) required by path by `w` (lib W:
   # `W.X` imports `Sh.K` and proves `X.t : K.u = 0`)
   mkdir -p "$1/shared/Sh" "$1/w/W"
@@ -618,17 +624,25 @@ mkrace() { # mkrace DIR -- `shared` (lib Sh: `A.w := 0`, `K.u := A.w`) required 
   printf 'import W.X\n' > "$1/w/W.lean"
   printf 'import Sh.K\ntheorem X.t : K.u = 0 := rfl\n' > "$1/w/W/X.lean"
 }
-XPACK=t62/w/.lake/build/lib/lean/W/X.usepack
-KPACK=t62/shared/.lake/build/lib/lean/Sh/K.usepack
-gate="$PWD/t62/w"
-mkrace t62
-# round 0: every module compiles under the cutoff, so each gets a key
-test_run -d t62/w build W
-test_cmd usepack_has "$XPACK" k
-# round 1: `A.w` changes meaning, and `W.X` waits at a gate after it has loaded `Sh.K`'s `.olean`
-rm -f t62/shared/Sh/A.lean; printf 'def A.w : Nat := 5\n' > t62/shared/Sh/A.lean
-rm -f t62/w/W/X.lean
-cat > t62/w/W/X.lean <<EOF
+kept_republication() {
+  local tree=$1
+  local xpack="$tree/w/.lake/build/lib/lean/W/X.usepack"
+  local kpack="$tree/shared/.lake/build/lib/lean/Sh/K.usepack"
+  local outputs="$tree/w/.lake/build/lib/lean"
+  local gate="$PWD/$tree/w"
+  local child
+  mkrace "$tree"
+  # Round 0 publishes an ordinary usage key and a complete bundle for W.
+  test_run -d "$tree/w" build W
+  test_cmd usepack_has "$xpack" k
+  for ext in olean olean.hash ilean trace; do
+    test_cmd cp "$outputs/W.$ext" "$tree/W.before.$ext"
+  done
+  # Round 1 holds W.X after it loads the kept Sh.K.
+  rm -f "$tree/shared/Sh/A.lean"
+  printf 'def A.w : Nat := 5\n' > "$tree/shared/Sh/A.lean"
+  rm -f "$tree/w/W/X.lean"
+  cat > "$tree/w/W/X.lean" <<EOF
 import Sh.K
 #eval show IO Unit from do
   IO.FS.writeFile "$gate/started" ""
@@ -637,31 +651,49 @@ import Sh.K
     IO.sleep 100
 theorem X.t : K.u = 5 := rfl
 EOF
-export STUB_LOG="$PWD/t62.log"
-( LAKE_KEPT_CHECKER="$STUB" "$LAKE" -d t62/w build W > t62.r1 2>&1; echo $? > t62.r1.rc ) &
-r1pid=$!
-for _ in $(seq 3000); do [ -e "$gate/started" ] && break; sleep 0.1; done
-test_exp -e "$gate/started"
-# `Sh.K` is kept right now; the `shared` tree rebuilds it normally, giving it an ordinary key
-usepack_part "$KPACK" k > kkey.tmp
-test_cmd grep -q '"kept":true' kkey.tmp
-rm -f t62/shared/Sh/K.lean; printf 'import Sh.A\nnoncomputable def K.u : Nat := A.w\n-- edited in round 1\n' > t62/shared/Sh/K.lean
-test_run -d t62/shared build Sh.K
-test_cmd usepack_has "$KPACK" k
-usepack_part "$KPACK" k > kkey.tmp
-test_cmd_fails grep -q '"kept":true' kkey.tmp
-touch "$gate/go"
-wait $r1pid
-test_cmd cat t62.r1
-test_exp "$(cat t62.r1.rc)" = 0
-# `W.X` compiled against the kept `Sh.K`, so it has no usage key although `Sh.K` now has an ordinary one
-test_exp -f "$XPACK"
-test_cmd_fails usepack_has "$XPACK" k
+  export STUB_LOG="$PWD/$tree.log"
+  ( if LAKE_KEPT_CHECKER="$STUB" "$LAKE" -d "$tree/w" build --no-ansi W > "$tree.r1" 2>&1
+    then echo 0; else echo $?; fi > "$tree.r1.rc" ) &
+  child=$!
+  for _ in $(seq 3000); do [ -e "$gate/started" ] && break; sleep 0.1; done
+  test_exp -e "$gate/started"
+  usepack_part "$kpack" k > "$tree/kkey.tmp"
+  test_cmd grep -q '"kept":true' "$tree/kkey.tmp"
+  printf 'Sh.K\n' > "$tree/exclude"
+  LAKE_KEPT_EXCLUDE="$PWD/$tree/exclude" test_out 'Built Sh.K' -d "$tree/shared" build Sh.K
+  test_cmd usepack_has "$kpack" k
+  usepack_part "$kpack" k > "$tree/kkey.tmp"
+  test_cmd_fails grep -q '"kept":true' "$tree/kkey.tmp"
+  touch "$gate/go"
+  wait "$child"
+  test_cmd cat "$tree.r1"
+  test_exp "$(cat "$tree.r1.rc")" = 1
+  test_cmd grep -F 'Built W.X' "$tree.r1"
+  test_cmd grep -Fx "error: Sh.K: could not pin import artifact $PWD/$tree/shared/.lake/build/lib/lean/Sh/K.olean (build again to compile the current version)" "$tree.r1"
+  test_cmd grep -Fx 'error: build failed' "$tree.r1"
+  for ext in olean olean.hash ilean trace; do
+    test_cmd cmp "$tree/W.before.$ext" "$outputs/W.$ext"
+  done
+  test_exp -f "$xpack"
+  test_cmd_fails usepack_has "$xpack" k
+}
+kept_republication t62
 # round 2 (no checker): `A.w` back to `0` and `Sh.K` touched; with no key `W.X` recompiles and its
 # false `X.t : K.u = 5` fails
 rm -f t62/shared/Sh/A.lean; printf 'def A.w : Nat := 0\n' > t62/shared/Sh/A.lean
-rm -f t62/shared/Sh/K.lean; printf 'import Sh.A\nnoncomputable def K.u : Nat := A.w\n-- edited in round 1\n-- edited in round 2\n' > t62/shared/Sh/K.lean
-test_status 1 -d t62/w build W
+rm -f t62/shared/Sh/K.lean; printf 'import Sh.A\nnoncomputable def K.u : Nat := A.w\n-- edited in round 2\n' > t62/shared/Sh/K.lean
+test_err 'error: W/X.lean' -d t62/w build W
+# A retry with unchanged sources selects the newly published Sh.K and recompiles the importer.
+kept_republication t62retry
+test_out 'Built W.X' -d t62retry/w build W
+no_match_text 'Replayed W.X' produced.out
+retry_outputs=t62retry/w/.lake/build/lib/lean
+test_cmd cp "$retry_outputs/W.olean" W.retry.olean
+test_cmd rm "$retry_outputs/W.olean" "$retry_outputs/W.trace"
+test_out 'Built W' -d t62retry/w build W
+match_pat 'Built W( |$)' produced.out
+test_cmd cmp W.retry.olean "$retry_outputs/W.olean"
+test_cmd usepack_has t62retry/w/.lake/build/lib/lean/W/X.usepack k
 # A name `P.C`'s code refers to now resolves to another module: it compiles, and the checker is not
 # asked, though a constant it used changed meaning too. `P.C` calls `foo._redArg`, a kernel constant of
 # `P.K`, and imports `P.A` first, which gains `foo`, whose compile creates the compiler-only name

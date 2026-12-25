@@ -1,18 +1,15 @@
 /*
-Preloaded into Lake by save_integrity.py (LD_PRELOAD). It holds Lake at one step of a save until the test's writer has
-changed the output, so that the writer acts before that step also on a loaded machine, where its thread can wake after
-Lake has finished the save.
+Preloaded into Lake by save_integrity.py (LD_PRELOAD). Holds the first matching call at LAKE_TEST_HOLD_POINT:
+`pin` links a staged output to its temporary pin, `cache-link` links it into the cache, and `publish` renames
+it to its canonical path. LAKE_TEST_HOLD_FILE names the output's basename.
 
-LAKE_TEST_HOLD_CALL names the call: `rename`, the rename pin's rename of the output (`withPinnedFile`), or `link`, the
-link pin's link of its private name into the cache (`withLinkedFile`). LAKE_TEST_HOLD_FROM is the output's path relative
-to the tree. The first matching call makes `<LAKE_TEST_HOLD_MARKER>.held`, so that the test can tell that Lake waited at
-that step, then waits until LAKE_TEST_HOLD_MARKER exists, which the writer makes once it has acted, for at most
-LAKE_TEST_HOLD_MS milliseconds by the monotonic clock; every other call goes straight to libc.
+The hook publishes the link's source and destination, separated by NUL, in <LAKE_TEST_HOLD_MARKER>.held and waits for
+the writer to create LAKE_TEST_HOLD_MARKER. On receipt, it renames .held to .released before letting the call proceed.
 */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
-#include <fcntl.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,22 +19,13 @@ LAKE_TEST_HOLD_MS milliseconds by the monotonic clock; every other call goes str
 
 static atomic_int held;
 
-/* Whether the first `len` bytes of `s` end with the `n` bytes of `suffix`, starting at a path component. */
-static int ends_with_component(const char *s, size_t len, const char *suffix, size_t n) {
-  return len >= n && strncmp(s + len - n, suffix, n) == 0 && (len == n || n == 0 || s[len - n - 1] == '/');
-}
-
-/* `rename` takes the output itself; `link` takes a name `<output>.<suffix>` beside it. */
-static int matches(const char *call, const char *from) {
-  const char *want = getenv("LAKE_TEST_HOLD_CALL"), *out = getenv("LAKE_TEST_HOLD_FROM");
-  if (!want || !out || strcmp(want, call) != 0) return 0;
-  if (strcmp(call, "rename") == 0) return ends_with_component(from, strlen(from), out, strlen(out));
-  const char *out_base = strrchr(out, '/'), *base = strrchr(from, '/');
-  out_base = out_base ? out_base + 1 : out;
-  base = base ? base + 1 : from;
-  size_t n = strlen(out_base);
-  return strncmp(base, out_base, n) == 0 && base[n] == '.' &&
-         ends_with_component(from, (size_t)(base - from), out, (size_t)(out_base - out));
+/* The part of the basename following the requested staged output's name. */
+static const char *staged_suffix(const char *path) {
+  const char *name = getenv("LAKE_TEST_HOLD_FILE");
+  if (!name || !strstr(path, "/.lake-output.")) return NULL;
+  const char *base = strrchr(path, '/') + 1;
+  size_t len = strlen(name);
+  return strncmp(base, name, len) == 0 ? base + len : NULL;
 }
 
 static long ms_since(const struct timespec *start) {
@@ -46,33 +34,58 @@ static long ms_since(const struct timespec *start) {
   return (now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
 }
 
-static void hold(const char *call, const char *from) {
-  if (!matches(call, from) || atomic_exchange(&held, 1)) return;
-  const char *marker = getenv("LAKE_TEST_HOLD_MARKER"), *ms = getenv("LAKE_TEST_HOLD_MS");
-  if (!marker) return;
+static void hold(const char *from, const char *to) {
+  if (atomic_exchange(&held, 1)) return;
+  const char *marker = getenv("LAKE_TEST_HOLD_MARKER");
+  char pending[PATH_MAX], note[PATH_MAX], released[PATH_MAX];
+  if (!marker ||
+      snprintf(pending, sizeof pending, "%s.pending", marker) >= (int)sizeof pending ||
+      snprintf(note, sizeof note, "%s.held", marker) >= (int)sizeof note ||
+      snprintf(released, sizeof released, "%s.released", marker) >= (int)sizeof released) return;
   int saved = errno;
-  char note[4096];
-  if (snprintf(note, sizeof note, "%s.held", marker) < (int)sizeof note) {
-    int fd = open(note, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-    if (fd >= 0) close(fd);
+  FILE *file = fopen(pending, "w");
+  if (file) {
+    int written = fputs(from, file) != EOF && fputc('\0', file) != EOF && fputs(to, file) != EOF;
+    if (fclose(file) == 0 && written && rename(pending, note) == 0) {
+      struct timespec start, tick = {0, 1000000};
+      clock_gettime(CLOCK_MONOTONIC, &start);
+      while (ms_since(&start) < 30000) {
+        if (access(marker, F_OK) == 0) {
+          rename(note, released);
+          break;
+        }
+        nanosleep(&tick, NULL);
+      }
+    }
   }
-  long limit = ms ? atol(ms) : 30000;
-  struct timespec start, tick = {0, 1000000};
-  clock_gettime(CLOCK_MONOTONIC, &start);
-  while (access(marker, F_OK) != 0 && ms_since(&start) < limit) nanosleep(&tick, NULL);
   errno = saved;
 }
 
-int rename(const char *from, const char *to) {
-  static int (*real)(const char *, const char *);
-  if (!real) real = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename");
-  hold("rename", from);
+int link(const char *from, const char *to) {
+  int (*real)(const char *, const char *) = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "link");
+  const char *point = getenv("LAKE_TEST_HOLD_POINT"), *suffix = staged_suffix(from);
+  if (point && suffix) {
+    if (strcmp(point, "pin") == 0) {
+      size_t len = strlen(from);
+      if (*suffix == '\0' && strncmp(to, from, len) == 0 && to[len] == '.') hold(from, to);
+    } else if (strcmp(point, "cache-link") == 0) {
+      const char *cache = getenv("LAKE_TEST_HOLD_CACHE");
+      if (cache && (*suffix == '\0' || *suffix == '.')) {
+        size_t len = strlen(cache);
+        if (strncmp(to, cache, len) == 0 && to[len] == '/') hold(from, to);
+      }
+    }
+  }
   return real(from, to);
 }
 
-int link(const char *from, const char *to) {
-  static int (*real)(const char *, const char *);
-  if (!real) real = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "link");
-  hold("link", from);
+int rename(const char *from, const char *to) {
+  int (*real)(const char *, const char *) = (int (*)(const char *, const char *))dlsym(RTLD_NEXT, "rename");
+  const char *point = getenv("LAKE_TEST_HOLD_POINT"), *suffix = staged_suffix(from);
+  const char *dest = getenv("LAKE_TEST_HOLD_DEST");
+  if (point && strcmp(point, "publish") == 0 && suffix && dest) {
+    size_t len = strlen(to), dest_len = strlen(dest);
+    if (len >= dest_len && strcmp(to + len - dest_len, dest) == 0) hold(from, to);
+  }
   return real(from, to);
 }

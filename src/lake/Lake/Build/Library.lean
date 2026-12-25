@@ -116,31 +116,22 @@ public def LeanLib.leanArtsFacetConfig : LibraryFacetConfig leanArtsFacet :=
     mod.nativeFacets shouldExport |>.mapM (·.fetch mod)
   let moreOJobs ← self.moreLinkObjs.mapM (·.fetchIn self.pkg)
   let libFile := if shouldExport then self.staticExportLibFile else self.staticLibFile
+  let oJobs := oJobs ++ moreOJobs
   let bootstrap := self.pkg.bootstrap
-  (Job.collectArray (oJobs ++ moreOJobs) "objs").mapM fun oFiles => do
-    let art ← buildArtifactUnlessUpToDate libFile (ext := "a") (restore := true) do
-      if bootstrap then
-        -- The Lean core build is not built with the bundled `llvm-ar`,
-        -- so it must be special-cased to resolve issues with the system `ar`.
-        if System.Platform.isOSX then
-          -- macOS BSD `ar` does not support `@file` response files.
-          -- Use `libtool -static -filelist` instead, which handles long argument lists natively.
-          createParentDirs libFile
-          let filelistPath := libFile.addExtension "filelist"
-          let h ← IO.FS.Handle.mk filelistPath .write
-          oFiles.forM fun f => h.putStr s!"{f}\n"
+  if bootstrap && System.Platform.isOSX then
+    -- The system BSD ar does not support the response file used by buildStaticLib.
+    (Job.collectArray oJobs "objs").mapM fun oFiles => do
+      let art ← buildStagedArtifactUnlessUpToDate libFile (ext := "a") (restore := true) fun tmp => do
+        Internal.withPinnedLinkInputs tmp oFiles (some (oJobs.map (·.getTrace)))
+          (preservePaths := false) fun files => do
+          let filelistPath := tmp.addExtension "filelist"
+          writeFileFlushed filelistPath (String.join (files.toList.map fun f => s!"{f}\n"))
           withBuildSlot <| proc (lend := true) {cmd := "libtool", args := #["-static", "-o",
-            libFile.toString, "-filelist", filelistPath.toString]}
-        else if System.Platform.isWindows then
-          -- The Lean core build requires a thin static library
-          -- with exported symbols as part of its build process on Windows.
-          compileStaticLib libFile oFiles (← getLeanAr) (thin := shouldExport)
-        else
-          -- The normal build process currently works fine on Linux.
-          compileStaticLib libFile oFiles (← getLeanAr)
-      else
-        compileStaticLib libFile oFiles (← getLeanAr)
-    return art.path
+            tmp.toString, "-filelist", filelistPath.toString]}
+      return art.path
+  else
+    -- The Lean core build on Windows needs a thin archive with exported symbols.
+    buildStaticLib libFile oJobs (thin := bootstrap && System.Platform.isWindows && shouldExport)
 
 /-- The `LibraryFacetConfig` for the builtin `staticFacet`. -/
 public def LeanLib.staticFacetConfig : LibraryFacetConfig staticFacet :=

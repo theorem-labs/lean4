@@ -28,7 +28,7 @@ def LeanExe.recBuildExe (self : LeanExe) : FetchM (Job FilePath) :=
   infoJob.mapM fun info => do
     let args := self.exeOnlyLinkArgs ++ info.args
     addPureTrace self.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
-    buildLeanExeSync self.file info.objs info.libs args self.sharedLean
+    buildLeanExeSync self.file info.objs info.libs args self.sharedLean (linkObjTraces? := info.objTraces?)
 
 /-- The facet configuration for the builtin `LeanExe.exeFacet`. -/
 public def LeanExe.exeFacetConfig : LeanExeFacetConfig exeFacet :=

@@ -294,9 +294,7 @@ public configuration PackageConfig (p : Name) (n : Name) extends WorkspaceConfig
   to external consumers who expect them in the build directory.
 
   Lake copies some artifacts into the build directory regardless of this setting: static and
-  shared libraries, executables, and `.ilean` files. It also places a module's C file there before
-  it compiles the module's object file, because the C compiler records the name of the file it
-  compiles in the object file.
+  shared libraries, executables, and `.ilean` files.
 
   If `none` (the default), this will fallback to (in order):
   * The `LAKE_RESTORE_ARTIFACTS` environment variable (if set).

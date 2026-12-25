@@ -106,11 +106,8 @@ def reap {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg) : BaseIO 
 /--
 How long Lake waits for a bridge to exit after closing its standard input, before it kills it. End
 of input tells the bridge that Lake is gone: its daemon cancels the requests in flight, starts no
-further write into the workspace, and closes the connection once they have returned, and only then
-does the bridge exit (measured: 12 ms). The bridge inherits the workspace build lock, so the lock is
-held until no write of this Lake can land. The bound is the bridge's own limit for reaching its
-daemon (10 s, contract C5.1): far above that time, and it caps how long a wedged daemon can delay
-Lake's exit.
+further writes, and closes the connection once they have returned. The bridge's connection limit
+also bounds how long a wedged daemon can delay Lake's exit.
 -/
 def bridgeExitTimeoutMs : Nat := 10000
 
@@ -215,10 +212,10 @@ def ProbeStop.unwatch (s : ProbeStop) : BaseIO Unit :=
 
 /-- Starts a bridge (`lean-remote bridge`, with `--socket` if set) with `spawnProc`, its messages on
 Lake's standard error; with `setsid`, in a session and process group of its own. -/
-def spawnBridge (cfg : ClientConfig) (setsid : Bool) (inheritBuildLock := true) :
+def spawnBridge (cfg : ClientConfig) (setsid : Bool) :
     BaseIO (Except Error (IO.Process.Child {stdin := .piped, stdout := .piped, stderr := .inherit})) := do
   let args := #["bridge"] ++ (cfg.socket?.elim #[] fun s => #["--socket", s.toString])
-  match ← (spawnProc (inheritBuildLock := inheritBuildLock)
+  match ← (spawnProc
       {cmd := cfg.exe.toString, args, stdin := .piped, stdout := .piped, stderr := .inherit, setsid}).toBaseIO with
   | .ok c => return .ok c
   | .error e => return .error {code := .invalid, message := s!"LAKE_REMOTE_EXEC is set but `{cfg.exe}` cannot run: {e}"}
@@ -242,8 +239,7 @@ def connect (cfg : ClientConfig) : BaseIO (Except Error Conn) := do
   -- The bridge writes its messages to Lake's standard error. A reader of that stream (a pipe, `tee`)
   -- therefore sees it end only when the bridge exits too, which after a killed Lake is once the
   -- daemon has cancelled that Lake's requests; no limit of Lake's applies then.
-  -- It stays in Lake's process group (unlike a probe's bridge), so a signal to the group reaches it
-  -- as the build lock design expects: a connected bridge ignores it and outlives Lake until end of input.
+  -- Unlike a probe's bridge, it stays in Lake's process group and receives signals sent to it.
   let spawnedChild ← match ← spawnBridge cfg (setsid := false) with
     | .ok c => pure c
     | .error e => return .error e
@@ -287,9 +283,7 @@ public def probe (cfg : ClientConfig) (stop? : Option ProbeStop := none) : BaseI
   -- A process group of its own, so that a kill also reaches a bridge that the bridge command runs as
   -- its child (a wrapper without `exec`), which would otherwise hold its standard output open until it
   -- answers; the daemon that a bridge may start is in a session of its own, which the kill never reaches.
-  -- Without the build lock: it carries no write into the workspace, and one that hangs on its `hello`
-  -- after a killed Lake must not keep the workspace locked
-  let child ← match ← spawnBridge cfg (setsid := true) (inheritBuildLock := false) with
+  let child ← match ← spawnBridge cfg (setsid := true) with
     | .ok c => pure c
     | .error e => return .error e
   if let some stop := stop? then
@@ -335,6 +329,13 @@ public def killBridge : BaseIO Unit :=
       reap conn.child
     set (none : Option Conn)
 
+def usesBoundSourcePath (params : Json) : Bool := Id.run do
+  unless (params.getObjValAs? String "mnemonic").toOption == some "LeanModule" do return false
+  let .ok inputs := params.getObjValAs? (Array Json) "inputs" | return false
+  let some input := inputs[0]? | return false
+  let has (key : String) := ((input.getObjValAs? String key).toOption.getD "").isEmpty == false
+  return has "path" && has "digest"
+
 /-- Writes one request on this process's connection, started (with its `hello`) if there is none, and
 returns the task of its answer without waiting for it: the task holds what `call` returns. A request
 that is written sets `Lake.lendingWorkers`, from which on the build's blocking waits lend their
@@ -346,6 +347,14 @@ public def callTask (cfg : ClientConfig) (method : String) (params : Json) :
     | .error e => return .pure (.error e)
   if let some why ← cfg.admit conn.hello then
     return .pure (.error {code := .unavailable, message := why})
+  -- This hello and the request belong to the same bridge connection, including after a restart.
+  if method == "run" && usesBoundSourcePath params &&
+      !((conn.hello.getObjValAs? Bool "boundSourcePath").toOption.getD false) then
+    return .pure (.error {
+      code := .invalid
+      codeText := "source-binding-unverified"
+      message := "the lean-remote bridge's hello has no boundSourcePath; refusing to send the module source by path"
+    })
   let id ← conn.nextId.modifyGet fun n => (n, n + 1)
   let promise ← IO.Promise.new
   conn.pending.atomically (modify (·.insert id promise))

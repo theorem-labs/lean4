@@ -8,6 +8,7 @@
                 does (a service that lost the blob), and creates `<FAKE_CAS>.review-lost`. The other files of a request
                 are materialized as the fake does.
   REVIEW_LOSE_REFETCH_OK `1`: the later ones are answered as the fake answers them (a refetch gets the bytes).
+  REVIEW_NATIVE_REPLAY  `same` records the native producer replay, `flip` changes only its returned executable bit.
 """
 import fcntl
 import importlib.util
@@ -21,6 +22,7 @@ fake = importlib.util.module_from_spec(spec)
 sys.modules['fake_lean_remote'] = fake
 spec.loader.exec_module(fake)
 plain_materialize = fake.materialize
+plain_respond = fake.respond
 
 
 def count(path):
@@ -41,7 +43,9 @@ def materialize(p):
     state = os.path.normpath(fake.CAS)
     n = count(state + '.review-lose')
     if n > 1 and os.environ.get('REVIEW_LOSE_REFETCH_OK') == '1':
-        return plain_materialize(p)
+        result = plain_materialize(p)
+        open(state + '.review-refetched', 'a').close()
+        return result
     if n > 1:
         f = matching[0]
         try:
@@ -68,6 +72,27 @@ def materialize(p):
     return {'written': res['written'] + written, 'present': res['present'], 'bytes': res['bytes'] + nbytes}
 
 
+def respond(req, greeted, skip_cache=False):
+    reply = plain_respond(req, greeted, skip_cache)
+    mode = os.environ.get('REVIEW_NATIVE_REPLAY')
+    if not mode or req['method'] != 'run':
+        return reply
+    params = req['params']
+    if params['target'] == 'T.A:dynlib' and reply.get('error', {}).get('missing'):
+        fake.append(fake.LOG, {'nativeIdentity': 'missing', 'reply': reply})
+    if params['target'] == 'T.A:c.o.export' and params.get('skipCacheLookup') and 'result' in reply:
+        before = reply['result']
+        sent = before
+        if (mode == 'flip' and before['exitCode'] == 0 and len(before.get('outputs') or []) == 1
+                and fake.once('native-identity', 'A')):
+            output, = before['outputs']
+            sent = dict(before, outputs=[dict(output, executable=not output['executable'])])
+        fake.append(fake.LOG, {'nativeIdentity': 'replay', 'id': req['id'], 'before': before, 'sent': sent})
+        return dict(reply, result=sent)
+    return reply
+
+
+fake.respond = respond
 fake.materialize = materialize
 
 if __name__ == '__main__':

@@ -55,6 +55,10 @@ def materialized(log):
 
 
 def build_relative(path):
+    parts = Path(path).parts
+    for index, part in enumerate(parts):
+        if re.fullmatch(r'\.lake-output\.\d+\.\d+\.[0-9a-f]{1,16}\.tmp', part):
+            return '/'.join(parts[index + 1:])
     return ('/' + str(path)).split('/.lake/build/', 1)[-1]
 
 
@@ -109,7 +113,10 @@ def no_write(tree, *modules):
     required = {stem(Path(tree), m).with_suffix('.trace') for m in modules}
     assert required <= actual, (tree, required - actual)
     stamps = {base / f'{kind}.stamps{suffix}' for kind in ('source', 'outputs') for suffix in ('', '.lock')}
-    unexpected = actual - required - stamps
+    locks = {path.with_suffix('.trace.lock') for path in required}
+    for path in actual & locks:
+        assert not path.is_symlink() and path.stat().st_size == 0, path
+    unexpected = actual - required - stamps - locks
     assert all(p.suffix == '.log' for p in unexpected), (tree, unexpected)
 
 
@@ -175,8 +182,20 @@ def text(file, tree, sysroot):
 
 
 def request_keys(log, tree, sysroot):
-    params = sorted(normalize(json.dumps(r['params'], sort_keys=True), tree, sysroot)
-                    for r in rows(log) if r.get('method') in ('run', 'materialize'))
+    params = []
+    for row in rows(log):
+        if row.get('method') not in ('run', 'materialize'):
+            continue
+        request = row['params']
+        for item in request.get('inputs', []) + request.get('files', []):
+            if 'path' not in item:
+                continue
+            path = normalize(item['path'], tree, sysroot)
+            if path.startswith('<TREE>/.lake/build/') and '/.lake-output.' in path:
+                path = re.sub(r'/(\.lake-output|request)\.\d+\.\d+\.[0-9a-f]+\.tmp(?=/)', r'/\1.tmp', path)
+            item['path'] = path
+        params.append(normalize(json.dumps(request, sort_keys=True), tree, sysroot))
+    params.sort()
     assert params, log
     print('REQUESTS', sha('\n'.join(params) + '\n'))
 

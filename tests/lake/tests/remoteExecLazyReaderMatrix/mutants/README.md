@@ -15,7 +15,7 @@ In the table, `\|` stands for `|`.
 
 | Control | Change | Required cells | `MATRIX_CELLS` |
 | --- | --- | --- | --- |
-| M1 | `lake pack` runs its fetch in a build run: `packArchive` gives `runFetchMWithLockHeld` the build configuration `cfg` in place of `cfg.asReader` | F2 and F7 `pack` cells | `^pack:F(2\|7):` |
+| M1 | `lake pack` runs its fetch in a build run: `packArchive` gives `runFetchM` the build configuration `cfg` in place of `cfg.asReader` | F2 and F7 `pack` cells | `^pack:F(2\|7):` |
 | M6 | the reader check in `Module.fetchHeldOutputs` removed (`if (← getHeldReader) then` becomes `if false then`), so that a reader's failed fetch reaches the local fallback | F2 cells of `serve`, `pack`, `upload`, `shake`, `shake-force` | `^(serve\|pack\|upload\|shake\|shake-force):F2:` |
 | M8 | `finalizeBuild`'s writes allowed in reader mode | the cell whose listing shows a `finalizeBuild` write in a reader run in the first full run with reader mode; if no run shows one, no guard is added, M8 is not run, and its record says so | named then |
 | M15 | a reader replays, as at c180a1e4: `Module.fetchHeldOutputs` without its reader check, so that a reader fetches with the record's replay, and `materializeHeldFiles?` skips its `getNoBuild` refusal in a reader's run when a replay is given | the lost-blob cells of F5, F8, F15 and F16, and the F13 and F14 cells but plain shake's | `^(env\|serve\|pack\|upload\|shake\|shake-force):F(5\|8):\|^(env\|serve\|pack\|upload\|shake\|shake-force):F1[56]:.*lost\|^(env\|serve\|pack\|upload\|shake-force):F1[34]:` |

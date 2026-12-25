@@ -72,11 +72,8 @@ mixed_case() {
 mixed_case mixon on
 mixed_case mixoff off
 
-# The same, with the unpack killed (Lake and leantar, so Lake cleans up nothing) before leantar
-# writes the `.olean`: the `.olean` must not keep its replaced contents next to the freshly
-# unpacked trace and `.ilean`, where a cache-off retry would take every output as unpacked. A
-# `LEAN_SYSROOT` farm's `leantar` runs the real one, then puts the `.olean` path back as it was
-# before the unpack (its old bytes, or no file), leaves a marker, and kills Lake and itself.
+# Kill Lake after leantar extracts the archive. The original canonical files must survive until
+# Lake publishes the staged outputs, and a later build must restore the genuine outputs.
 if [ "$OS" = Windows_NT ]; then
   echo "SKIPPED: killing Lake from a leantar shim is not supported on Windows"
 else
@@ -93,12 +90,9 @@ else
   cat > "$FARM/bin/leantar" << EOF
 #!/usr/bin/env bash
 unpack=false; for a; do [ "\$a" = -x ] && unpack=true; done
-\$unpack && [ -n "\${LEANTAR_KILL_BEFORE:-}" ] || exec "$SYSROOT/bin/leantar" "\$@"
-f=\$LEANTAR_KILL_BEFORE; had=false
-if [ -e "\$f" ]; then cp -p "\$f" "\$f.before-unpack"; had=true; fi
+\$unpack && [ -n "\${LEANTAR_KILL_AFTER_EXTRACT:-}" ] || exec "$SYSROOT/bin/leantar" "\$@"
 "$SYSROOT/bin/leantar" "\$@" || exit 3
-rm -f "\$f"; if \$had; then mv "\$f.before-unpack" "\$f"; fi
-touch "$KILLED"
+touch "\$LEANTAR_KILL_AFTER_EXTRACT"
 kill -9 \$PPID \$\$
 EOF
   chmod +x "$FARM/bin/leantar"
@@ -107,22 +101,28 @@ EOF
   test_run -d k build P.X -o "$PWD/k.jsonl"
   test_exp -f "k/$X_LTAR"
   test_cmd cp "k/$X_OLEAN" k.genuine
+  X_TRACE=.lake/build/lib/lean/P/X.trace
+  test_cmd cp "k/$X_TRACE" k.before.trace
+  test_cmd cp "k/$X_LTAR" k.before.ltar
+  test_cmd cp "k/$X_LTAR.hash" k.before.ltar.hash
   test_cmd rm -f "k/$X_OLEAN" "k/$X_ILEAN"
   test_cmd cp "u/$X_OLEAN" "k/$X_OLEAN"
   echo "# lake -d k build P.X, killed during the unpack"
   rc=0
-  LAKE_OVERRIDE_LEAN=true LEAN_SYSROOT="$FARM" LEANTAR_KILL_BEFORE="$PWD/k/$X_OLEAN" \
+  LAKE_OVERRIDE_LEAN=true LEAN_SYSROOT="$FARM" LEANTAR_KILL_AFTER_EXTRACT="$KILLED" \
     LAKE_ARTIFACT_CACHE=false "$LAKE" -d k build P.X || rc=$?
   # Lake was killed (128 + SIGKILL) at the injection point, after a successful real extraction
   test_exp "$rc" = 137
   test_exp -f "$KILLED"
-  # What the kill left: the archive, the unpacked trace and `.ilean`, and no `.olean`
-  test_exp -f "k/$X_LTAR"
-  test_exp -f k/.lake/build/lib/lean/P/X.trace
-  test_exp -f "k/$X_ILEAN"
-  test_exp ! -e "k/$X_OLEAN"
+  test_cmd cmp k.before.trace "k/$X_TRACE"
+  test_cmd cmp k.before.ltar "k/$X_LTAR"
+  test_cmd cmp k.before.ltar.hash "k/$X_LTAR.hash"
+  test_cmd cmp "u/$X_OLEAN" "k/$X_OLEAN"
+  test_exp ! -e "k/$X_ILEAN"
   LAKE_ARTIFACT_CACHE=false test_truth k
   test_cmd cmp k.genuine "k/$X_OLEAN"
+  test_cmd cmp k.before.ltar "k/$X_LTAR"
+  test_cmd cmp k.before.ltar.hash "k/$X_LTAR.hash"
 fi
 
 # The module's local archive replaced while all its other outputs stay intact, so a build is a

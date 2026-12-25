@@ -1126,7 +1126,7 @@ protected def update : CliM PUnit := do
   updateManifest config toUpdate
 
 def packArchive (ws : Workspace) (opts : LakeOptions) (file : FilePath) : CliStateM Unit := do
-  -- Without a service there is nothing to fetch: plain Lake packs with no trace read and no workspace lock.
+  -- Without a service there are no remote artifacts to fetch.
   unless ws.lakeEnv.remoteExec?.isSome do
     ws.root.pack file
     return
@@ -1134,9 +1134,9 @@ def packArchive (ws : Workspace) (opts : LakeOptions) (file : FilePath) : CliSta
   let pack : LogIO Unit := do
     let needsFetch ← ws.root.anyTracedModule (·.hasMissingRecordedOutputs (fun _ => true))
     if needsFetch then
-      ws.runFetchMWithLockHeld (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg.asReader "fetch archive outputs"
+      ws.runFetchM (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg.asReader "fetch archive outputs"
     ws.root.pack file
-  let packed? ← ws.withBuildLock (pack.toBaseIO opts.toLogConfig)
+  let packed? ← pack.toBaseIO opts.toLogConfig
   if packed?.isNone then exit 1
 
 protected def pack : CliM PUnit := do
@@ -1413,7 +1413,7 @@ protected def shake : CliM PUnit := do
   let args := {opts.shake with mods}
   unless args.force do
     let specs ← parseTargetSpecs ws []
-    let upToDate ← ws.withBuildLock (ws.checkNoBuild (buildSpecs specs))
+    let upToDate ← ws.checkNoBuild (buildSpecs specs)
     unless upToDate do
       error "there are out of date oleans; run `lake build` or fetch them from a cache first"
   let externalPath ← externalLeanPath ws

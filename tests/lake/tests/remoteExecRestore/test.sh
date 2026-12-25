@@ -66,7 +66,7 @@ case_1() {
   line_result "restore-$s" T.A bucket
   test_cmd_eq T.B run_targets "restore-$s"
   restore_check untouched "$W/restore-$s.requests" "$W/restore-$s" T.A
-  restore_check by-path "$W/restore-$s.requests" T.B "$W/restore-$s" "$W/push-$s" T.A
+  restore_check by-path "$W/restore-$s.requests" T.B "$W/restore-$s" "$W/push-$s" T.A "$W/restore-$s.cache"
   restore_check mark "$W/restore-$s/$OUT/A.trace"
   restore_check shared-reads "$SERVER_LOG" "$a_hash" 1
   "$PYTHON" "$RESTORE_CHECK" outputs "$W/restore-$s" T.A T.B > "$W/restore-$s.outputs"
@@ -83,7 +83,7 @@ case_1() {
   line_result "lazy-$s" T.A bucket
   test_cmd_eq T.B lazy_check runs "$W/lazy-$s.requests" LeanModule
   restore_check untouched "$W/lazy-$s.requests" "$W/lazy-$s" T.A
-  restore_check by-path "$W/lazy-$s.requests" T.B "$W/lazy-$s" "$W/push-$s" T.A
+  restore_check by-path "$W/lazy-$s.requests" T.B "$W/lazy-$s" "$W/push-$s" T.A "$W/lazy-$s.cache"
   restore_check mark "$W/lazy-$s/$OUT/A.trace"
   restore_check shared-reads "$SERVER_LOG" "$a_hash" 1
   "$PYTHON" "$RESTORE_CHECK" messages "$W/lazy-$s.out" > "$W/lazy-$s.messages"
@@ -122,7 +122,7 @@ case_2() {
   restore_build "edited-$s" "restore-$s" "$W/restore-$s" T.B
   test_cmd_eq T.B run_targets "edited-$s"
   restore_check untouched "$W/edited-$s.requests" "$W/restore-$s" T.A
-  restore_check by-path "$W/edited-$s.requests" T.B "$W/restore-$s" "$W/push-$s" T.A
+  restore_check by-path "$W/edited-$s.requests" T.B "$W/restore-$s" "$W/push-$s" T.A "$W/restore-$s.cache"
   restore_check shared-reads "$SERVER_LOG" "$a_hash" 0
 }
 
@@ -310,7 +310,7 @@ case_10() {
   LAKE_CACHE_DIR="$W/replay-$s.cache" FAKE_CAS="$W/replay-$s.cas" remote_build "replay-edited-$s" "$tree" T.B
   restore_check untouched "$W/replay-edited-$s.requests" "$tree" T.A
   test_cmd_eq T.B run_targets "replay-edited-$s"
-  restore_check by-path "$W/replay-edited-$s.requests" T.B "$tree" "$push" T.A
+  restore_check by-path "$W/replay-edited-$s.requests" T.B "$tree" "$push" T.A "$W/replay-$s.cache"
   restore_check mark "$tree/$OUT/A.trace"
 
   # Only a restore's mark has that effect. An unpack outside service mode of an archive whose trace has the
@@ -668,13 +668,11 @@ failed_check() {
   test_exp "exit $([ "$2" = 0 ] && echo 0 || echo 'not 0'), marked: ${marked:-none}" = 'exit not 0, marked: none'
 }
 
-# (20) An unpack whose tar fails after it unpacked other members removes the shared-cache mark as well, as a user other
-# than root. Each archive is case 18's with a last member that makes GNU tar exit 2: `../dotdot.trace`, which tar
-# refuses, or 1 MiB of random bytes with the archive cut inside them. `lake unpack`, a download into a tree without a
-# build directory and one into a tree whose build directory exists each fail after tar unpacked Q's trace, and no trace
-# in the build directory keeps the mark.
+# (20) Both malformed archives let tar extract Q's trace before it fails. Direct unpack
+# and explicit release overlay into an existing build directory strip the extracted marks.
+# A release downloaded into a fresh build directory publishes no archive files on failure.
 case_20() {
-  local pack="$W/failed-pack-$s" kind release archive route tree status size
+  local pack="$W/failed-pack-$s" kind release archive route tree status size log
   pack_rodir "failed-pack-$s"
   restore_check archived-mark "$pack-0555.tgz" lib/lean/T/A.trace
   restore_check archived-mark "$pack-0555.tgz" lib/lean/T/Z/Q.trace
@@ -698,10 +696,28 @@ case_20() {
     for route in new existing; do
       tree="$W/failed-released-$kind-$route-$s"
       make_release_tree "$tree" "$release"
-      if [ "$route" = existing ]; then mkdir -p "$tree/.lake/build"; fi
+      if [ "$route" = existing ]; then
+        mkdir -p "$tree/.lake/build"
+        printf 'keep local file\n' > "$tree/.lake/build/local.txt"
+      fi
       status=0
-      test_run -d "$tree" build -v cutoff:release || status=$?
-      failed_check "$tree" "$status"
+      log="$W/failed-release-$kind-$route-$s.log"
+      LC_ALL=C test_run -d "$tree" build -v cutoff:release > "$log" 2>&1 || status=$?
+      cat "$log"
+      test_exp "$status" != 0
+      match_pat '[[:space:]]\./lib/lean/T/Z/Q[.]trace$' "$log"
+      case "$kind" in
+        dotdot) match_text "Member name contains '..'" "$log" ;;
+        cut) match_text 'Unexpected EOF in archive' "$log" ;;
+      esac
+      if [ "$route" = existing ]; then
+        failed_check "$tree" "$status"
+        test_cmd_eq 'keep local file' cat "$tree/.lake/build/local.txt"
+      else
+        test_exp ! -e "$tree/$OUT/Z/Q.trace"
+        test_exp ! -e "$tree/$OUT/A.trace"
+        test_exp ! -e "$tree/.lake/build/pad.bin"
+      fi
     done
   done
 }

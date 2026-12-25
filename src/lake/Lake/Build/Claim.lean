@@ -908,9 +908,7 @@ the build's next queued output starts a push again; the build reports the failur
 cache failure (see `queueCompiledOutputs`).
 
 The push runs in a session of its own, with the environment of this process and its cache, so it
-outlives the build and a Ctrl-C that stops it. Its output goes to `Cache.pushLogFile`. It is spawned
-without the workspace build lock (`spawnProc` with `inheritBuildLock := false`), which it would hold
-until it ends, past the build.
+outlives the build and a Ctrl-C that stops it. Its output goes to `Cache.pushLogFile`.
 -/
 public def startBuildPush (env : Env) (cache : Cache) : IO Bool :=
   buildPush.atomically do
@@ -927,7 +925,7 @@ public def startBuildPush (env : Env) (cache : Cache) : IO Bool :=
     modify ({· with followLock? := some lock})
     reapFollowFiles cache followFile
     rotatePushLog cache
-    match (← (spawnProc (inheritBuildLock := false) {
+    match (← (spawnProc {
       cmd := (detachedPushShell env).toString
       args := #["-c", detachedPushScript, "sh", cache.pushLogFile.toString,
         env.lake.lake.toString, "cache", "push", "--wait", "--follow", followFile.toString]

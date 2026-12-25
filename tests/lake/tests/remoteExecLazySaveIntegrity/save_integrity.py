@@ -2,39 +2,25 @@
 Lake must never save into its local cache, nor leave in the build tree, a build-service output whose bytes are not the
 ones the service's answer gave (LINUX-2371).
 
-A writer changes an output once: P.olean, or the C object that the service compiles from P.c. It puts the first 37
-bytes there, or the same bytes with the last one flipped, either by a rename over the path (a new file) or by a write
-into the file. A fresh tree then restores the output from the same local cache. Lake must end with the service's bytes
+A writer changes an output once: P.olean, or the C object that the service compiles from P.c. It truncates the
+output to 37 bytes or flips its last byte, either by replacing the file or by writing in place.
+A fresh tree then restores the output from the same local cache. Lake must end with the service's bytes
 in its tree and in every cache entry and mapping, or fail with an integrity error (in a lazy fetch, with the fetch's
 error), never with a cache-write warning; the restore must give the service's bytes or fail, never the writer's.
 
-Each race's label names the moment the writer acts and, in parentheses, what in Lake it tests:
-- `at hash` (rename pin): in an eager build, when Lake closes the output's `.hash` after writing it, when Lake has
-  hashed the service's bytes and not yet saved them. Lake saves the outputs of the job's own service action with the
-  rename pin: it renames the file to a private name, checks and saves that file, and links it back. A write into the
-  file is caught by that check only if it lands before Lake reads the file; an attempt where it lands later does not
-  count, because the cache entry is then the same file, which no pin protects.
-- `at materialize` (digest check): when the service's bridge renames the output into place, before Lake hashes it.
-  Lake's check of the service's digest, before any pin, must notice it.
-- `at read, in a lazy fetch` (link pin): after `lake build P` in lazy mode leaves P.olean on the service, `lake build
-  +P:olean` fetches it. Lake saves a fetched file with the link pin: it hard-links the file to a private name, checks
-  and saves that file, and after the save checks the file that has the path then. When Lake closes the file that it
-  read for its check, the writer replaces P.olean. A write into the file is not tested there, for the reason above.
-  Promotions and replays, which also save with the link pin, have no race here.
+The writer acts on the private staged output at one of these points:
+- `at hash`: Lake has validated the service's digest and is about to hard-link the output to its private pin.
+- `at materialize`: the bridge has renamed the output into its staged path and has yet to answer Lake.
+- `at cache link`: Lake is about to link the checked bytes into the cache. The writer replaces the original staged
+  path. In the lazy fetch, `lake build P` first leaves P.olean on the service, and `lake build +P:olean` fetches it.
+  The native case can also arm when Lake tries to cache the staged output directly.
+- `at publish`: Lake is about to rename verified native output into its canonical path. The writer replaces the
+  materialization path after the cache save finished, with or without an artifact cache.
 In one race the writer also corrupts the service's blob of P.olean, so that Lake cannot fetch it again.
 
-Lake waits for the writer at each race's step, so that the writer acts in time also on a loaded machine, where its
-thread can wake after Lake has saved the output: a library preloaded into Lake (`hold.c`) holds the rename pin's rename
-of the output (`at hash`) and the link pin's link of its private name into the cache (`at read`), and the bridge holds
-its answer after it renames the output into place (`FAKE_MATERIALIZE_HOLD`, `at materialize`), each until the writer has
-acted, at most 30 s, and each makes `<marker>.held` when it waits. A race passes only on an attempt where Lake waited
-and there is evidence that the writer acted in time: before Lake's save, Lake's warning about the output, a cache
-mapping that names another hash than the trace, or a trace whose hash is not that of the service's bytes; before Lake's
-hash, the warning of its check of the service's digest, or such a trace; in the lazy fetch, Lake's error about the
-fetched bytes, or a cache entry that holds the writer's bytes. It fails on any attempt that leaves other bytes than the
-service's in the cache, waited or not, since that is the fault whatever the timing (a Lake without the pins never
-waits). An attempt with neither is tried again in new directories, at most ATTEMPTS times; a race that is never decided
-fails as inconclusive.
+The bridge or preloaded library publishes the path it reached in `<marker>.held` and waits for the writer. The
+writer verifies the staged path and the mutated bytes before releasing the hold. The hook renames `.held` to
+`.released` when it sees the release, within 30 seconds. A missing release acknowledgment fails the control.
 
 Beside the races: an intact run, a corrupt blob in the service's store that the bridge passes on unchecked (Lake's own
 digest check must refuse it), a corrupt entry already in the cache (Lake repairs it), and a cache that cannot be written
@@ -42,16 +28,15 @@ digest check must refuse it), a corrupt entry already in the cache (Lake repairs
 
 Usage: save_integrity.py WORK FAKE_BRIDGE LAKE
 """
-import ctypes, hashlib, json, os, re, select, shutil, struct, subprocess, sys, threading
+import hashlib, json, os, re, shutil, subprocess, sys, threading
 from pathlib import Path
 
-W, FAKE, LAKE = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+W, FAKE, LAKE = Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3]
 SYSROOT = os.environ["LAKE_REMOTE_EXEC_SYSROOT"]
 CC = shutil.which("cc")
 CAS = W / "cas"
-ATTEMPTS, HOLD_MS = 6, 30000
 HOLD = W / "hold.so"
-IN_CLOSE_WRITE, IN_CLOSE_NOWRITE, IN_MOVED_TO = 0x8, 0x10, 0x80
+TMP_SUFFIX = r"\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp"
 verdicts = []
 
 
@@ -157,7 +142,7 @@ def check_cache(out, cache, problems, bad=None):
     return [h for _, h in mappings if h]
 
 
-def consume(out, case, cache, problems, bad=None, expect_local=False):
+def consume(out, case, cache, problems, bad=None, expect_local=0):
     """A fresh tree with an empty build directory restores `out` with the same local cache."""
     tree = make_tree(f"{case}/consumer")
     rc, _, results = lake_build(case, "consumer", tree, cache, out.args)
@@ -166,7 +151,7 @@ def consume(out, case, cache, problems, bad=None, expect_local=False):
         problems.append(f"the fresh tree's build succeeded with {describe(out, data, bad)} in {out.label}")
     elif rc != 0 and data is not None and data != good[out]:
         problems.append(f"the fresh tree's build failed and left {describe(out, data, bad)} in {out.label}")
-    if expect_local and results != ["local-cache"]:
+    if expect_local and results != ["local-cache"] * expect_local:
         problems.append(f"the fresh tree's build has the results {results}, not a restore from the local cache")
 
 
@@ -179,78 +164,126 @@ def verdict(row, problems, note=""):
 
 
 class Writer:
-    """Changes the file `target` once, when an event of `mask` names a file of its directory that matches `trigger`;
-    then, if given, also writes `store_blob` (the service's blob of the file) with the same bytes. It then makes the
-    file `marker`, for which Lake or the bridge waits at the race's step (`hold`), also when it could not act."""
+    """Mutates the staged output named by a hook and releases that hook."""
 
-    def __init__(self, target, trigger, mask, kind, how, bad, scratch, marker, store_blob=None):
-        self.target, self.trigger, self.kind, self.how, self.bad = target, re.compile(trigger.encode()), kind, how, bad
-        self.replacement, self.marker, self.store_blob = scratch, marker, store_blob
+    def __init__(self, out, tree, cache, at, kind, how, bad, marker, store_blob=None):
+        self.out, self.tree, self.cache, self.at = out, tree, cache, at
+        self.kind, self.how, self.bad = kind, how, bad
+        self.marker, self.store_blob = marker, store_blob
+        self.replacement = marker.with_name("replacement")
         if how == "replace":
-            scratch.write_bytes(bad)
-        libc = ctypes.CDLL(None, use_errno=True)
-        self.fd = libc.inotify_init1(os.O_CLOEXEC)
-        if self.fd < 0 or libc.inotify_add_watch(self.fd, os.fsencode(target.parent), mask) < 0:
-            raise OSError(ctypes.get_errno(), f"inotify on {target.parent}")
-        self.outcome = f"did not act: nothing matched {trigger}"
+            self.replacement.write_bytes(bad)
+        self.outcome = "the hook did not announce a staged path"
+        self.target = None
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.watch)
         self.thread.start()
 
     def watch(self):
+        held = self.marker.with_suffix(".held")
         while not self.stop.is_set():
-            if not select.select([self.fd], [], [], 0.1)[0]:
-                continue
-            buf = os.read(self.fd, 65536)
-            while buf:
-                _, _, _, size = struct.unpack_from("iIII", buf)
-                name = buf[16:16 + size].split(b"\0")[0]
-                buf = buf[16 + size:]
-                if self.trigger.fullmatch(name):
-                    self.change()
-                    return
-
-    def change(self):
-        try:
-            if self.how == "replace":
-                os.replace(self.replacement, self.target)
+            try:
+                self.control = held.read_bytes()
+            except FileNotFoundError:
+                self.stop.wait(0.01)
             else:
-                # The service's files are read-only; a writer that owns them can still write after a chmod.
-                os.chmod(self.target, 0o644)
-                fd = os.open(self.target, os.O_RDWR)
-                try:
-                    if self.kind == "truncate":
-                        os.ftruncate(fd, len(self.bad))
-                    else:
-                        last = os.fstat(fd).st_size - 1
-                        os.pwrite(fd, bytes([os.pread(fd, 1, last)[0] ^ 1]), last)
-                finally:
-                    os.close(fd)
-            if self.store_blob:
-                self.store_blob.unlink()
-                self.store_blob.write_bytes(self.bad)
+                break
+        else:
+            return
+        try:
+            self.change()
             self.outcome = "acted"
-        except OSError as e:
-            self.outcome = f"could not act: {e}"
+        except (OSError, ValueError) as e:
+            self.outcome = f"the writer could not act: {e}"
         finally:
             self.marker.touch()
 
-    def close(self):
+    def change(self):
+        raw_from, separator, raw_to = self.control.partition(b"\0")
+        if not raw_from or not separator or b"\0" in raw_to:
+            raise ValueError(f"invalid hold marker: {self.control!r}")
+        self.source = Path(os.fsdecode(raw_from))
+        self.destination = Path(os.fsdecode(raw_to)) if raw_to else None
+        name = self.out.path.name
+        pin = re.fullmatch(re.escape(name) + TMP_SUFFIX, self.source.name)
+        if self.at == "cache-link":
+            if not pin and not (self.out is OBJECT and self.source.name == name):
+                raise ValueError(f"expected a checked pin, got {self.source}")
+            if (self.destination is None or
+                (self.tree / self.destination).resolve().parent != self.cache / "artifacts" or
+                not self.out.name_re.fullmatch(self.destination.name)):
+                raise ValueError(f"expected a link into the artifact cache, got {self.destination}")
+        elif self.at == "publish":
+            if (self.destination is None or (self.tree / self.destination).resolve() != self.tree / self.out.path
+                    or not (pin or self.source.name == name)):
+                raise ValueError(f"expected a rename to {self.out.path}, got {self.source} -> {self.destination}")
+        elif self.source.name != name:
+            raise ValueError(f"expected staged {name}, got {self.source}")
+        elif self.at == "hash" and (self.destination is None or
+                                    not re.fullmatch(re.escape(str(self.source)) + TMP_SUFFIX, str(self.destination))):
+            raise ValueError(f"expected a link to a pin of {self.source}, got {self.destination}")
+        elif self.at == "materialize" and self.destination is not None:
+            raise ValueError(f"expected a materialize hold, got a link to {self.destination}")
+
+        self.reported_target = self.source.with_name(name)
+        target = (self.tree / self.reported_target).resolve(strict=True)
+        relative = target.relative_to(self.tree / ".lake/build")
+        if (target.name != name or
+            not any(re.fullmatch(r"\.lake-output" + TMP_SUFFIX, part) for part in relative.parts[:-1])):
+            raise ValueError(f"expected a private staged output, got {target}")
+        source = (self.tree / self.source).resolve(strict=True)
+        if not source.samefile(target) or read(target) != good[self.out]:
+            raise ValueError(f"{source} and {target} do not name the same intact output")
+
+        if self.how == "replace":
+            os.replace(self.replacement, target)
+        else:
+            # The writer owns the output and can make it writable.
+            os.chmod(target, 0o644)
+            with target.open("r+b") as f:
+                if self.kind == "truncate":
+                    f.truncate(len(self.bad))
+                else:
+                    f.seek(-1, os.SEEK_END)
+                    last = f.read(1)[0]
+                    f.seek(-1, os.SEEK_END)
+                    f.write(bytes([last ^ 1]))
+        if read(target) != self.bad:
+            raise ValueError(f"{target} does not hold the writer's bytes")
+        if pin and (source.samefile(target) or read(source) != good[self.out]):
+            raise ValueError(f"replacing {target} changed the checked pin {source}")
+        if self.store_blob:
+            self.store_blob.unlink()
+            self.store_blob.write_bytes(self.bad)
+        self.target = target
+
+    def finish(self, row):
         self.stop.set()
         self.thread.join()
-        os.close(self.fd)
-        return self.outcome
+        if self.outcome != "acted":
+            return f"unarmed control: {self.outcome}"
+        if read(self.marker.with_suffix(".released")) != self.control:
+            return f"unarmed control: the hold at {self.source} timed out or did not acknowledge the writer"
+        print(f"{row}: armed: from={self.source} to={self.destination} target={self.target}")
+        return None
+
+    def warnings(self, text, *phrases):
+        if self.target is None:
+            return []
+        paths = (str(self.reported_target), str(self.target))
+        return [line.strip() for line in text.splitlines()
+                if any(path in line for path in paths) and any(phrase in line for phrase in phrases)]
 
 
-def hold(out, at, marker):
-    """The settings with which Lake waits for the writer's `marker` at the race's step `at`: the rename pin's rename of
-    `out` (`hash`), the link pin's link of its private name into the cache (`read`), or the bridge's answer after it
-    renames `out` into place (`materialize`)."""
+def hold(out, at, cache, marker):
+    """Selects the hook that will report the staged path to the writer."""
     if at == "materialize":
-        return {"FAKE_MATERIALIZE_HOLD": f"{out.path}:{marker}"}
+        return {"FAKE_MATERIALIZE_HOLD": f"{out.path.name}:{marker}"}
     return {"LD_PRELOAD": ":".join(filter(None, [str(HOLD), os.environ.get("LD_PRELOAD")])),
-            "LAKE_TEST_HOLD_CALL": "rename" if at == "hash" else "link", "LAKE_TEST_HOLD_FROM": str(out.path),
-            "LAKE_TEST_HOLD_MARKER": str(marker), "LAKE_TEST_HOLD_MS": str(HOLD_MS)}
+            "LAKE_TEST_HOLD_POINT": "pin" if at == "hash" else at,
+            "LAKE_TEST_HOLD_FILE": out.path.name, "LAKE_TEST_HOLD_CACHE": str(cache / "artifacts"),
+            "LAKE_TEST_HOLD_DEST": str(out.path),
+            "LAKE_TEST_HOLD_MARKER": str(marker)}
 
 
 def seed():
@@ -282,7 +315,7 @@ def intact():
             problems.append(f"the build printed '{text_}'")
     if not check_cache(OLEAN, cache, problems):
         problems.append("the local cache has no mapping of P's outputs")
-    consume(OLEAN, case, cache, problems, expect_local=True)
+    consume(OLEAN, case, cache, problems, expect_local=1)
     verdict(case, problems)
 
 
@@ -328,7 +361,7 @@ def corrupt_entry():
         problems.append("the build did not report the corrupt cache entry")
     if not check_cache(OLEAN, cache, problems, good[OLEAN][:37]):
         problems.append("the local cache has no mapping of P's outputs")
-    consume(OLEAN, case, cache, problems, good[OLEAN][:37], expect_local=True)
+    consume(OLEAN, case, cache, problems, good[OLEAN][:37], expect_local=1)
     verdict(case, problems, "the corrupt entry was quarantined and replaced")
 
 
@@ -348,143 +381,129 @@ def unwritable_cache():
 
 
 def race(out, kind, how, at="hash", store_fault=False):
-    """`at` is `hash` (the writer acts when Lake closes the output's `.hash`, before its save with the rename pin) or
-    `materialize` (when the bridge renames the output into place, before Lake's digest check and hash). With
-    `store_fault`, the writer also corrupts the service's blob of the output, so that Lake cannot fetch the service's
-    bytes again."""
-    tested = "digest check" if at == "materialize" else "rename pin"
-    row = f"race {out.label}, {kind} by {how} at {at}{', then the store' if store_fault else ''} ({tested})"
+    tested = "digest check" if at == "materialize" else "link pin"
+    point = at.replace("-", " ")
+    row = f"race {out.label}, {kind} by {how} at {point}{', then the store' if store_fault else ''} ({tested})"
     bad = good[out][:37] if kind == "truncate" else good[out][:-1] + bytes([good[out][-1] ^ 1])
-    for attempt in range(1, ATTEMPTS + 1):
-        case = f"race-{out.ext}-{kind}-{how}-{at}{'-store' if store_fault else ''}-{attempt}"
-        tree, cache = make_tree(case), W / case / "cache"
-        (tree / out.path).parent.mkdir(parents=True)
-        cas = CAS
-        if store_fault:
-            cas = W / case / "cas"
-            shutil.copytree(CAS, cas)
-        store_blob = cas / hashlib.sha256(good[out]).hexdigest() if store_fault else None
-        name = f"{out.path.name}.hash" if at == "hash" else out.path.name
-        trigger, mask = re.escape(name), IN_CLOSE_WRITE if at == "hash" else IN_MOVED_TO
-        writer = Writer(tree / out.path, trigger, mask, kind, how, bad, W / case / "replacement", W / case / "acted",
-                        store_blob)
-        try:
-            rc, text, results = lake_build(case, "producer", tree, cache, out.args, cas=cas,
-                                           **hold(out, at, W / case / "acted"))
-        finally:
-            acted = writer.close()
-        # Before the hash, only the check of the service's digest can notice the writer, or else the trace's hash
-        # is the writer's; before the save, the save's check can notice it too, or the mapping disagrees with the trace
-        warned = ("expected digest",) if at == "materialize" else ("does not match its trace",
-                                                                   "does not have the build service's bytes")
-        evidence = [line.strip() for line in text.splitlines() if out.path.name in line
-                    and any(w in line for w in warned)]
-        traced = named_hash(out, tree / out.trace, "outputs")
-        mapped = [h for h in (named_hash(out, m, "data") for m in cache_files(cache, "outputs", "*.json")) if h]
-        if at == "hash" and traced and any(h != traced for h in mapped):
-            evidence.append(f"the cache mapping names {', '.join(mapped)}.{out.ext}, the trace {traced}.{out.ext}")
-        if traced and traced != good_name[out]:
-            evidence.append(f"the trace names {traced}.{out.ext}, not the service's {good_name[out]}.{out.ext}")
-        entries = [f"{p.name}: {describe(out, p.read_bytes(), bad)}"
-                   for p in cache_files(cache, "artifacts", f"*.{out.ext}")]
-        moment = "Lake hashed the output" if at == "materialize" else "Lake's save"
-        waited = (W / case / "acted.held").exists()
-        counted = acted == "acted" and waited and evidence
-        saved = []
-        check_cache(out, cache, saved, bad)
-        if not counted and not saved:
-            noticed = "Lake noticed it" if evidence else f"nothing shows that it acted before {moment}"
-            print(f"{row}, attempt {attempt}: not counted: the writer {acted}, Lake "
-                  f"{'waited' if waited else 'did not wait'} for it at its step, and {noticed} ({out.label} holds "
-                  f"{describe(out, read(tree / out.path), bad)}; the cache's .{out.ext} entries: {entries or 'none'}); "
-                  "trying again")
-            continue
-        problems = []
-        if counted:
-            print(f"{row}, attempt {attempt}: counted: the writer acted on {name} before {moment}: "
-                  f"{' | '.join(evidence)}")
-            quarantined = [describe(out, p.read_bytes(), bad) for p in cache_files(cache, "quarantine", "*")]
-            print(f"{row}: quarantine holds {quarantined or 'nothing'}; the service got "
-                  f"{requests(case, 'producer', 'materialize')} materialize requests")
-            data = read(tree / out.path)
-            if rc == 0 and data != good[out]:
-                problems.append(f"the build succeeded with {describe(out, data, bad)} in {out.label}")
-            elif rc != 0 and "integrity error" not in text:
-                problems.append(f"the build failed (exit {rc}) without an integrity error")
-            elif rc != 0 and "error" not in results:
-                problems.append(f"the build failed, but its LAKE_REMOTE_EXEC_LOG lines have the results {results}")
-            if "could not save build-service outputs" in text:
-                problems.append("the build reported the changed output as a failed cache write")
-        else:
-            print(f"{row}, attempt {attempt}: the writer {acted}, Lake {'waited' if waited else 'did not wait'} for it "
-                  "at its step, and the cache holds other bytes than the service's")
-        problems += saved
-        consume(out, case, cache, problems, bad)
-        outcome = f"the service's bytes in the tree and the cache" if rc == 0 else "an integrity error"
-        verdict(row, problems, f"{outcome}; the fresh tree got the service's bytes or failed")
-        return
-    verdict(row, [f"inconclusive: the writer did not act in time in {ATTEMPTS} attempts"])
+    case = f"race-{out.ext}-{kind}-{how}-{at}{'-store' if store_fault else ''}"
+    tree, cache = make_tree(case), W / case / "cache"
+    cas, store_blob = CAS, None
+    if store_fault:
+        cas = W / case / "cas"
+        shutil.copytree(CAS, cas)
+        store_blob = cas / hashlib.sha256(good[out]).hexdigest()
+    marker = W / case / "acted"
+    writer = Writer(out, tree, cache, at, kind, how, bad, marker, store_blob)
+    try:
+        rc, text, results = lake_build(case, "producer", tree, cache, out.args, cas=cas,
+                                       **hold(out, at, cache, marker))
+    finally:
+        unarmed = writer.finish(row)
+
+    problems = [unarmed] if unarmed else []
+    warned = ("expected digest",) if at == "materialize" else ("does not match its trace",
+                                                               "does not have the build service's bytes")
+    evidence = writer.warnings(text, *warned)
+    traced = named_hash(out, tree / out.trace, "outputs")
+    mapped = check_cache(out, cache, problems, bad)
+    if at != "materialize" and traced and any(h != traced for h in mapped):
+        evidence.append(f"the cache mapping names {', '.join(mapped)}.{out.ext}, the trace {traced}.{out.ext}")
+    if traced and traced != good_name[out]:
+        evidence.append(f"the trace names {traced}.{out.ext}, expected {good_name[out]}.{out.ext}")
+    if evidence:
+        print(f"{row}: {' | '.join(evidence)}")
+    elif not unarmed:
+        problems.append("Lake gave no evidence that it detected the changed staged output")
+    quarantined = [describe(out, p.read_bytes(), bad) for p in cache_files(cache, "quarantine", "*")]
+    print(f"{row}: quarantine holds {quarantined or 'nothing'}, "
+          f"materialize requests: {requests(case, 'producer', 'materialize')}")
+
+    data = read(tree / out.path)
+    if rc == 0 and data != good[out]:
+        problems.append(f"the build succeeded with {describe(out, data, bad)} in {out.label}")
+    if rc != 0:
+        if data is not None and data != good[out]:
+            problems.append(f"the failed build left {describe(out, data, bad)} in {out.label}")
+        if "integrity error" not in text:
+            problems.append(f"the build failed (exit {rc}) without an integrity error")
+        if "error" not in results:
+            problems.append(f"the build failed, but its LAKE_REMOTE_EXEC_LOG lines have the results {results}")
+    if "could not save build-service outputs" in text:
+        problems.append("the build reported the changed output as a failed cache write")
+    consume(out, case, cache, problems, bad)
+    outcome = "kept the service's bytes" if rc == 0 else "failed with an integrity error"
+    verdict(row, problems, f"{outcome}, and the fresh tree got the service's bytes or failed")
+
+
+def native_publish(cache_enabled):
+    """A published object uses the checked inode even if the materialization path is replaced after the save."""
+    out = OBJECT
+    case = "native-publish-cache" if cache_enabled else "native-publish-no-cache"
+    tree, cache = make_tree(case), W / case / "cache"
+    marker, bad = W / case / "acted", good[out][:37]
+    writer = Writer(out, tree, cache, "publish", "truncate", "replace", bad, marker)
+    try:
+        rc, _, _ = lake_build(case, "producer", tree, cache, out.args,
+                              LAKE_ARTIFACT_CACHE="true" if cache_enabled else "false",
+                              **hold(out, "publish", cache, marker))
+    finally:
+        unarmed = writer.finish(case)
+
+    problems = [unarmed] if unarmed else []
+    data = read(tree / out.path)
+    if rc != 0 or data != good[out]:
+        problems.append(f"canonical publication exited {rc} with {describe(out, data, bad)}")
+    mapped = check_cache(out, cache, problems, bad)
+    if bool(mapped) != cache_enabled:
+        problems.append(f"expected cache mapping={cache_enabled}, found {mapped}")
+    if cache_enabled:
+        consume(out, case, cache, problems, bad, expect_local=2)
+    verdict(case, problems)
 
 
 def lazy_race():
-    """After `lake build P` in lazy mode leaves P.olean on the service, `lake build +P:olean` fetches it and saves it
-    with the link pin. When Lake closes the file that it read to check the fetched bytes (the private link, or P.olean
-    itself on a Lake without the pin), the writer replaces P.olean with its first 37 bytes."""
+    """Replaces the staged P.olean while Lake is about to put its checked hard link into the cache."""
     row = "race P.olean, truncate by replace at read, in a lazy fetch (link pin)"
-    bad = good[OLEAN][:37]
-    # The bridge's own temporary names have no process number right after `P.olean.`
-    trigger = r"P\.olean(\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp)?"
+    case, bad = "race-olean-lazy", good[OLEAN][:37]
     lazy = {"LAKE_REMOTE_EXEC_LAZY": "1"}
-    for attempt in range(1, ATTEMPTS + 1):
-        case = f"race-olean-lazy-{attempt}"
-        tree, cache = make_tree(case), W / case / "cache"
-        rc, _, _ = lake_build(case, "holder", tree, cache, OLEAN.args, **lazy)
-        held = read(tree / OLEAN.path)
-        if rc != 0 or held is not None:
-            verdict(row, [f"`lake build P` in lazy mode exited {rc} and left {describe(OLEAN, held)} in P.olean, so "
-                          "no fetch saves it"])
-            return
-        writer = Writer(tree / OLEAN.path, trigger, IN_CLOSE_NOWRITE, "truncate", "replace", bad,
-                        W / case / "replacement", W / case / "acted")
-        try:
-            rc, text, _ = lake_build(case, "producer", tree, cache, ["+P:olean"], **lazy,
-                                     **hold(OLEAN, "read", W / case / "acted"))
-        finally:
-            acted = writer.close()
-        evidence = [line.strip() for line in text.splitlines()
-                    if "P.olean" in line and "do not match the digest or hash recorded" in line]
-        evidence += [f"the cache's entry {p.name} holds the writer's bytes"
-                     for p in cache_files(cache, "artifacts", "*.olean") if p.read_bytes() == bad]
-        waited = (W / case / "acted.held").exists()
-        counted = acted == "acted" and waited and evidence
-        saved = []
-        check_cache(OLEAN, cache, saved, bad)
-        if not counted and not saved:
-            noticed = ("Lake noticed it" if evidence
-                       else "nothing shows that it acted before Lake's checks after its read")
-            print(f"{row}, attempt {attempt}: not counted: the writer {acted}, Lake "
-                  f"{'waited' if waited else 'did not wait'} for it at its step, and {noticed} (P.olean holds "
-                  f"{describe(OLEAN, read(tree / OLEAN.path), bad)}); trying again")
-            continue
-        problems = []
-        if counted:
-            print(f"{row}, attempt {attempt}: counted: {' | '.join(evidence)}")
-            data = read(tree / OLEAN.path)
-            if rc == 0 and data != good[OLEAN]:
-                problems.append(f"the build succeeded with {describe(OLEAN, data, bad)} in P.olean")
-            elif rc != 0 and data is not None and data != good[OLEAN]:
-                problems.append(f"the build failed and left {describe(OLEAN, data, bad)} in P.olean")
-            if "could not save build-service outputs" in text:
-                problems.append("the build reported the changed output as a failed cache write")
-        else:
-            print(f"{row}, attempt {attempt}: the writer {acted}, Lake {'waited' if waited else 'did not wait'} for it "
-                  "at its step, and the cache holds other bytes than the service's")
-        problems += saved
-        consume(OLEAN, case, cache, problems, bad)
-        outcome = "the service's bytes in the tree and the cache" if rc == 0 else "the fetch failed"
-        verdict(row, problems, f"{outcome}; the fresh tree got the service's bytes or failed")
+    tree, cache = make_tree(case), W / case / "cache"
+    rc, _, _ = lake_build(case, "holder", tree, cache, OLEAN.args, **lazy)
+    held = read(tree / OLEAN.path)
+    if rc != 0 or held is not None:
+        verdict(row, [f"`lake build P` in lazy mode exited {rc} and left {describe(OLEAN, held)} in P.olean"])
         return
-    verdict(row, [f"inconclusive: the writer did not act in time in {ATTEMPTS} attempts"])
+    if cache_files(cache, "artifacts", "*.olean"):
+        verdict(row, ["`lake build P` populated the local .olean cache before the fetch"])
+        return
+    marker = W / case / "acted"
+    writer = Writer(OLEAN, tree, cache, "cache-link", "truncate", "replace", bad, marker)
+    try:
+        rc, text, _ = lake_build(case, "producer", tree, cache, ["+P:olean"], **lazy,
+                                 **hold(OLEAN, "cache-link", cache, marker))
+    finally:
+        unarmed = writer.finish(row)
+
+    problems = [unarmed] if unarmed else []
+    fetches = answers(case, "producer", "materialize")
+    if not any(a.get("result", {}).get("written") for a in fetches):
+        problems.append(f"the bridge did not write any file in the lazy fetch: {fetches}")
+    expected = f"error: {tree / OLEAN.path}: the build service's bytes do not match the digest or hash recorded for P"
+    evidence = [line for line in text.splitlines() if line == expected]
+    if evidence:
+        print(f"{row}: {' | '.join(evidence)}")
+    elif not unarmed:
+        problems.append("Lake did not report that the replaced staged output failed its post-pin check")
+    data = read(tree / OLEAN.path)
+    if rc == 0 and data != good[OLEAN]:
+        problems.append(f"the build succeeded with {describe(OLEAN, data, bad)} in P.olean")
+    elif rc != 0 and data is not None and data != good[OLEAN]:
+        problems.append(f"the build failed and left {describe(OLEAN, data, bad)} in P.olean")
+    if "could not save build-service outputs" in text:
+        problems.append("the build reported the changed output as a failed cache write")
+    check_cache(OLEAN, cache, problems, bad)
+    consume(OLEAN, case, cache, problems, bad)
+    outcome = "kept the service's bytes" if rc == 0 else "the fetch failed"
+    verdict(row, problems, f"{outcome}, and the fresh tree got the service's bytes or failed")
 
 
 W.mkdir(parents=True)
@@ -501,6 +520,9 @@ race(OLEAN, "truncate", "replace", store_fault=True)
 race(OLEAN, "truncate", "replace", at="materialize")
 race(OBJECT, "truncate", "replace")
 race(OBJECT, "truncate", "replace", at="materialize")
+race(OBJECT, "truncate", "replace", at="cache-link")
+native_publish(cache_enabled=True)
+native_publish(cache_enabled=False)
 lazy_race()
 print("\nsummary:")
 for row, problems in verdicts:

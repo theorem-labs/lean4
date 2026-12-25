@@ -72,17 +72,19 @@ race 'def sharedValue : Nat := 1\ndef other : Nat := 0\n'
 test_exp $rc = 0
 match_text "Replayed T.M" race.log
 
-# `sharedValue` changes after `a`'s build first read `D.usage`: `M` is checked against the
-# rewritten `D.usage`, so it is compiled against the new `D`, and its proof fails.
+# `sharedValue` changes after `a`'s build first read `D.usage`. The in-flight build aborts, and a
+# fresh build compiles against the new `D` and reports the invalid proof.
+test_cmd cp a/.lake/build/lib/lean/T/M.olean before-race.olean
 race 'def sharedValue : Nat := 2\n'
-test_exp $rc != 0
+test_exp "$rc" = 1
 no_match_text "Replayed T.M" race.log
-match_text "T/M.lean" race.log
-test_exp ! -f a/.lake/build/lib/lean/T/M.olean
+test_cmd grep -Fx 'error: D.lean: source file was modified during the build (build again to compile the current version)' race.log
+test_cmd cmp before-race.olean a/.lake/build/lib/lean/T/M.olean
+test_err 'error: T/M.lean' -d a build T.M
+test_cmd cmp before-race.olean a/.lake/build/lib/lean/T/M.olean
 
-# `T.X`, checked before `D` is rewritten, looks up the specialization key of `myMap k2` in `D`. `D` then
-# gains a specialization of `myMap k`, the key `M` looked up: `M`'s check reads the rewritten `D.usage`,
-# so `M` is compiled against the new `D` rather than replayed with its own specialization.
+# `D` gains a specialization of `myMap k`, the key `T.M` looked up. The in-flight build aborts
+# on the edited dependency, and the next build compiles `T.M` against the new specialization.
 spec_d='@[noinline] def k (n : Nat) : Nat := n + 1\n@[noinline] def k2 (n : Nat) : Nat := n + 2\n@[specialize] def myMap (f : Nat → Nat) : List Nat → List Nat\n  | [] => []\n  | x :: xs => f x :: myMap f xs\ndef sharedValue : Nat := 1\n'
 printf "$spec_d" > dep/D.lean
 printf 'import T.E\nimport D\ndef xs : List Nat := myMap k2 [5]\n' > a/T/X.lean
@@ -90,10 +92,13 @@ printf 'import T.Slow\nimport D\ndef h : List Nat := myMap k [1, 2, 3]\n' > a/T/
 touch release
 (cd a && test_run build T.M)
 (cd b && test_run build D)
+test_cmd cp a/.lake/build/lib/lean/T/M.olean before-specialization.olean
 race "${spec_d}def y : List Nat := myMap k [0]\n"
-test_exp $rc = 0
+test_exp "$rc" = 1
 no_match_text "Replayed T.M" race.log
-match_text "Built T.M" race.log
+test_cmd grep -Fx 'error: D.lean: source file was modified during the build (build again to compile the current version)' race.log
+test_cmd cmp before-specialization.olean a/.lake/build/lib/lean/T/M.olean
+test_out 'Built T.M' -d a build T.M
 
 # Waits until the build running in the background holds (it creates `ready`), or fails.
 await_ready() {
@@ -170,18 +175,17 @@ test_exp $rc != 0
 no_match_text "Replayed T.M" after.log
 match_text "T/M.lean" after.log
 
-# A module checked after another workspace rewrites a shared dependency is compiled again in that build, not replayed.
-# `D` <- `M` <- `S` <- `N`, with `M` calling `slowFn` from `F`. `a`'s build keeps `D` and `M`, then compiles `S`, which
-# holds. Meanwhile `b` rebuilds `D` with a `@[csimp]` lemma that redirects `slowFn`. `M` still records `D`'s old closure,
-# so the edge `M` -> `D` of `N`'s closure is stale when `N` is checked, and `N` is compiled again: its C file is the one
-# a fresh build of the same sources produces.
+# `D` <- `M` <- `S` <- `N`. While `S` holds the build, `b` rebuilds `D` with a `@[csimp]` lemma redirecting
+# `slowFn`. `N` detects that the source selected for `D` changed. The failed build leaves `N`'s bundle intact,
+# and a retry generates the same C as a fresh build.
 printf '[[lean_lib]]\nname = "F"\n' >> dep/lakefile.toml
 f_src='@[noinline] def slowFn (n : Nat) : Nat := n + 0\n@[noinline] def fastFn (n : Nat) : Nat := n\ntheorem slow_eq'"'"' : slowFn = fastFn := by funext n; simp [slowFn, fastFn]\n'
 imp_d='import F\ndef d0 : Nat := 0\n'
 write_s() { { printf 'import T.M\n'; waiter; printf 'def slowv : Nat := %s\n' $1; } > a/T/S.lean; }
-# Builds `T.N` in `a` after an edit to `T.S`. While `T.S` holds that build, writes `$1` to `dep/D.lean` and rebuilds
-# `D` from `b`. The build of `a` must succeed; its output is `race.log`.
+# While the edited `T.S` holds the build, rewrite `dep/D.lean` and rebuild `D` from `b`.
 race_n() {
+  local rc pid
+  sha256sum a/.lake/build/lib/lean/T/N.{olean,ilean,trace,usepack} a/.lake/build/ir/T/N.c > before-N.sha
   rm -f ready release
   write_s $2
   (cd a && "$LAKE" build -v T.N) > race.log 2>&1 &
@@ -190,8 +194,13 @@ race_n() {
   printf "$1" > dep/D.lean
   (cd b && test_run build D)
   touch release
-  wait $pid
+  wait "$pid" && rc=0 || rc=$?
   cat race.log
+  test_exp "$rc" = 1
+  match_text "D.lean: source file was modified during the build (build again to compile the current version)" race.log
+  no_match_text "Replayed T.N" race.log
+  test_cmd sha256sum -c before-N.sha
+  (cd a && test_run build T.N)
 }
 printf "$f_src" > dep/F.lean
 printf "$imp_d" > dep/D.lean
@@ -203,17 +212,14 @@ touch release
 printf "${imp_d}def d1 : Nat := 1\n" > dep/D.lean
 (cd b && test_run build D)
 race_n "${imp_d}def d1 : Nat := 1\n@[csimp] theorem slow_eq : @slowFn = @fastFn := slow_eq'\n" 1
-no_match_text "Replayed T.N" race.log
-match_text "Built T.N" race.log
 mkdir fresh
 cp -r dep a fresh/
 rm -rf fresh/dep/.lake fresh/a/.lake
 (cd fresh/a && test_run build T.N)
 test_cmd cmp fresh/a/.lake/build/ir/T/N.c a/.lake/build/ir/T/N.c
 
-# The same race through an instance: `D` gains an instance of higher priority, which `N`'s proof then uses instead of
-# the axiom `axC`. `N` uses only `C.ok` and `axC`, which did not change, so only `D`'s closure shows the change.
-# `N` is compiled again in that build, and `saved` depends on the axioms a fresh build gives it: none.
+# The same race with a higher-priority instance in `D`. After retry, the proof of `saved` has the same axiom
+# dependencies as a fresh build.
 printf '[[lean_lib]]\nname = "K"\n' >> dep/lakefile.toml
 printf 'class C : Prop where\n  ok : True\naxiom axC : C\ndef cleanC : C := ⟨trivial⟩\nattribute [instance 100] axC\n' \
   > dep/K.lean
@@ -227,8 +233,6 @@ touch release
 (cd b && test_run build D)
 (cd a && test_cmd_out "depends on axioms: [axC]" "$LAKE" env lean Check.lean)
 race_n 'import K\nattribute [instance 200] cleanC\ndef d0 : Nat := 0\n' 1
-no_match_text "Replayed T.N" race.log
-match_text "Built T.N" race.log
 (cd a && "$LAKE" env lean Check.lean) > kept.out 2>&1
 cat kept.out
 mkdir fresh2
@@ -240,10 +244,9 @@ cat fresh.out
 match_text "does not depend on any axioms" fresh.out
 test_cmd cmp fresh.out kept.out
 
-# A build hashes a module-system file once and reuses the hash in its later checks only while the file's stamp is
-# unchanged. `U` is a module-system file of `dep` that `D` imports; `a`'s build hashes it in the checks of `T.E`,
-# `T.X` and `T.Slow`, then `b` rebuilds `U` with another value while `T.Slow` holds the build. `M`, checked after
-# that, must see `U`'s new bytes: it is compiled again, and its proof fails as it does from scratch.
+# An importer pauses after hashing a module-system file. Another workspace rebuilds the module during the pause.
+# The in-flight build rejects the changed selection and keeps its previous bundle. A retry then sees the new proof
+# failure that a clean build reports.
 printf '[[lean_lib]]\nname = "U"\n' >> dep/lakefile.toml
 printf 'module\npublic def uValue : Nat := 1\n' > dep/U.lean
 printf 'import U\ndef sharedValue : Nat := 1\n' > dep/D.lean
@@ -253,6 +256,7 @@ write_a 0
 touch release
 (cd a && test_run build T.M)
 (cd b && test_run build U)
+sha256sum a/.lake/build/lib/lean/T/M.{olean,ilean,trace,usepack} a/.lake/build/ir/T/M.c > before-M.sha
 # A hash is kept only for a file whose status-change time lies more than two seconds in the past.
 sleep 3
 rm -f ready release
@@ -265,6 +269,8 @@ printf 'module\npublic def uValue : Nat := 2\n' > dep/U.lean
 touch release
 wait $pid && rc=0 || rc=$?
 cat race.log
-test_exp $rc != 0
+test_exp "$rc" = 1
 no_match_text "Replayed T.M" race.log
-match_text "T/M.lean" race.log
+match_text "U.lean: source file was modified during the build (build again to compile the current version)" race.log
+test_cmd sha256sum -c before-M.sha
+(cd a && test_status_out 1 "T/M.lean" build T.M)

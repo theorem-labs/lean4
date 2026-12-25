@@ -268,10 +268,17 @@ printf 'module\npublic def du : Nat := 1\n' > Test/UH.lean
 printf 'def ux := 0\ndef ux2 := 0\n' > Test/UX.lean
 LAKE_ARTIFACT_CACHE=false test_err "error: Test/UN.lean" build -v Test.UN
 no_match_text "Replayed Test.UN" produced.out
-# a failed rebuild leaves no usage-cutoff records behind
+# A failed rebuild leaves the previous output bundle intact. The invalid input still fails on retry.
+for ext in olean trace usepack; do
+  test_cmd cp ".lake/build/lib/lean/Test/B.$ext" "B.before-failure.$ext"
+done
 printf 'import Test.A\ndef b : Bool := a\n' > Test/B.lean
-test_err "Test.B" build Test.B
-for ext in usepack usekey usage resolved; do test_exp ! -e .lake/build/lib/lean/Test/B.$ext; done
+test_err "error: Test/B.lean" build Test.B
+test_err "error: Test/B.lean" build Test.B
+for ext in olean trace usepack; do
+  test_cmd cmp "B.before-failure.$ext" ".lake/build/lib/lean/Test/B.$ext"
+done
+for ext in usekey usage resolved; do test_exp ! -e .lake/build/lib/lean/Test/B.$ext; done
 # module-system files in a non-module file's closure: K imports U's exported level, which carries no
 # digests, so an edit to U's private body must still rebuild the non-module importer (here N's proof
 # becomes false). N still has a key: it loads its whole closure at the private level, with digests

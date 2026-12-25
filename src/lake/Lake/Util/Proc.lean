@@ -7,37 +7,13 @@ module
 
 prelude
 public import Lake.Util.Log
-import Std.Sync.Mutex
 import Init.Data.String.TakeDrop
 
 namespace Lake
 
-/-- Serializes the spawns of `spawnProc`. -/
-builtin_initialize spawnMutex : Std.Mutex Unit ← Std.Mutex.new ()
-
-/--
-The handle of the workspace build lock this process holds (`Workspace.withBuildLock`), if any: the
-processes Lake spawns while it is held inherit it (see `spawnProc`).
--/
-public builtin_initialize buildLockHandle : IO.Ref (Option IO.FS.Handle) ← IO.mkRef none
-
-/--
-Spawns a process. Every process Lake's own code starts is spawned here, one spawn at a time (code
-that a package's configuration runs, such as a custom target, may start processes itself). The
-processes a build spawns inherit the workspace build lock (`buildLockHandle`), so that the compilers
-of a killed Lake keep the workspace locked until they exit. A process that may outlive the build in
-a session of its own (the kept-module checker, the detached `lake cache push` of the shared remote
-cache, the cache token command, the `lean-remote` bridge of a probe of the build service) is spawned
-with `inheritBuildLock := false`: the lock is made non-inheritable for that spawn only, which no
-other spawn can overlap.
--/
-public def spawnProc (args : IO.Process.SpawnArgs) (inheritBuildLock := true) :
+@[noinline] public def spawnProc (args : IO.Process.SpawnArgs) :
     IO (IO.Process.Child args.toStdioConfig) :=
-  spawnMutex.atomically do
-    let lock? ← if inheritBuildLock then pure none else buildLockHandle.get
-    if let some h := lock? then h.setInheritable false
-    try IO.Process.spawn args
-    finally if let some h := lock? then h.setInheritable true
+  IO.Process.spawn args
 
 /--
 Runs a process to completion, as `IO.Process.output` does, spawning it with `spawnProc`: its

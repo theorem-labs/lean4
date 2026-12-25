@@ -15,6 +15,7 @@ import Lake.Build.Common
 import Lake.Build.Targets
 import Lake.Build.Job.Register
 import Lake.Reservoir
+meta import all Lake.Build.Data
 
 /-! # Package Facet Builds
 Build function definitions for a package's builtin facets.
@@ -83,6 +84,8 @@ def Package.fetchOptBuildCacheCore (self : Package) : FetchM (Job Bool) := do
 public def Package.optBuildCacheFacetConfig : PackageFacetConfig optBuildCacheFacet :=
   mkFacetJobConfig (·.fetchOptBuildCacheCore)
 
+builtin_facet autoBuildCacheFacet @ autoCache : Package => Bool
+
 /-- Tries to download the package's build cache (if configured). -/
 def Package.maybeFetchBuildCache (self : Package) : FetchM (Job Bool) := do
   let shouldFetch :=
@@ -92,7 +95,7 @@ def Package.maybeFetchBuildCache (self : Package) : FetchM (Job Bool) := do
       ((self.scope == "leanprover" || self.scope == "leanprover-community")
         && !(← getElanToolchain).isEmpty)) -- Reservoir
   if shouldFetch then
-    self.optBuildCache.fetch
+    (self.facetCore autoBuildCacheFacet).fetch
   else
     return pure true
 
@@ -171,26 +174,78 @@ fails, which can leave the members tar extracted before it stopped. The unpack f
 (`mkOptBuildArchiveFacetConfig`) goes on after that failure, so a marked trace that the walk could neither replace nor
 remove keeps its mark.
 -/
-public def Package.unpackBuildArchive (self : Package) (file : FilePath) : LogIO PUnit := do
+def unpackBuildArchiveAt (file dir displayDir : FilePath) : LogIO PUnit := do
   try
-    untar file self.buildDir
+    untar file dir
   finally
-    if (← self.buildDir.pathExists) then
-      unless (← removeRemoteCacheMarksUnder self.buildDir) do
+    if (← dir.pathExists) then
+      unless (← removeRemoteCacheMarksUnder dir displayDir) do
         error s!"{file}: the shared-cache mark could not be removed from every unpacked trace"
+
+public def Package.unpackBuildArchive (self : Package) (file : FilePath) : LogIO PUnit :=
+  unpackBuildArchiveAt file self.buildDir self.buildDir
+
+def Package.unpackColdBuildArchive (self : Package) (archiveFile : FilePath) : JobM Bool := do
+  let parts := self.buildDir.components.reverse.dropWhile (fun part => part.isEmpty || part == ".")
+  let dir := mkFilePath parts.reverse
+  if dir.fileName.isNone || (← dir.pathExists) then return false
+  withStagedFiles #[dir] fun stage => do
+    let tmp := stage dir
+    unpackBuildArchiveAt archiveFile tmp dir
+    publish tmp dir
+where
+  publish (tmp dir : FilePath) : IO Bool := do
+    if ← dir.pathExists then return false
+    try
+      IO.FS.rename tmp dir
+      return true
+    catch e =>
+      -- A concurrent local build can still publish after the existence check.
+      if ← dir.pathExists then return false
+      throw e
 
 /-- Tries to download and unpack a build archive for the package from a URL. -/
 def Package.fetchBuildArchive
   (self : Package) (url : String) (archiveFile : FilePath)
-  (headers : Array String := #[])
+  (headers : Array String := #[]) (coldOnly := false)
 : JobM PUnit := do
   let depTrace := Hash.ofString url
   let traceFile := archiveFile.addExtension "trace"
-  let upToDate ← buildUnlessUpToDate? (action := .fetch) archiveFile depTrace traceFile do
-    download url archiveFile headers
-  unless upToDate && (← self.buildDir.pathExists) do
-    updateAction .unpack
-    self.unpackBuildArchive archiveFile
+  let pendingFile := archiveFile.addExtension "unpack-pending"
+  Internal.withOutputPublicationLock traceFile do
+    let hasBuildDir ← self.buildDir.pathExists
+    if coldOnly && hasBuildDir then return ()
+    let upToDate ← buildUnlessUpToDate? (action := .fetch) archiveFile depTrace traceFile do
+      download url archiveFile headers (check := fun _ => do
+        IO.FS.writeFile pendingFile ""
+        removeFileIfExists traceFile)
+    unless upToDate && hasBuildDir && !(← pendingFile.pathExists) do
+      -- A later explicit fetch must retry if unpacking did not publish the downloaded archive.
+      IO.FS.writeFile pendingFile ""
+      updateAction .unpack
+      let unpacked ← if hasBuildDir then
+        self.unpackBuildArchive archiveFile
+        pure true
+      else
+        self.unpackColdBuildArchive archiveFile
+      if unpacked then
+        removeFileIfExists pendingFile
+      else
+        unless coldOnly do
+          error s!"{self.buildDir}: could not publish the unpacked archive"
+
+def Package.fetchOptBuildArchive
+  (pkg : Package) (facet : Name) (archiveFile : FilePath)
+  (getUrl : Package → JobM String) (headers : Array String := #[]) (coldOnly := false)
+: FetchM (Job Bool) :=
+  withRegisterJob s!"{pkg.baseName}:{Name.eraseHead facet}" (optional := true) <| Job.async do
+  try
+    let url ← getUrl pkg
+    pkg.fetchBuildArchive url archiveFile headers coldOnly
+    return true
+  catch _ =>
+    updateAction .fetch
+    return false
 
 @[inline]
 def Package.mkOptBuildArchiveFacetConfig
@@ -198,14 +253,7 @@ def Package.mkOptBuildArchiveFacetConfig
   (getUrl : Package → JobM String) (headers : Array String := #[])
   [FamilyDef FacetOut facet Bool]
 : PackageFacetConfig facet := mkFacetJobConfig fun pkg =>
-  withRegisterJob s!"{pkg.baseName}:{Name.eraseHead facet}" (optional := true) <| Job.async do
-  try
-    let url ← getUrl pkg
-    pkg.fetchBuildArchive url (archiveFile pkg) headers
-    return true
-  catch _ =>
-    updateAction .fetch
-    return false
+  pkg.fetchOptBuildArchive facet (archiveFile pkg) getUrl headers
 
 @[inline]
 def Package.mkBuildArchiveFacetConfig
@@ -234,6 +282,14 @@ public def Package.barrelFacetConfig : PackageFacetConfig reservoirBarrelFacet :
 /-- The `PackageFacetConfig` for the builtin `optGitHubReleaseFacet`. -/
 public def Package.optGitHubReleaseFacetConfig : PackageFacetConfig optGitHubReleaseFacet :=
   mkOptBuildArchiveFacetConfig buildArchiveFile getReleaseUrl
+
+def Package.autoBuildCacheFacetConfig : PackageFacetConfig autoBuildCacheFacet :=
+  mkFacetJobConfig (buildable := false) fun pkg =>
+    if pkg.preferReleaseBuild then
+      pkg.fetchOptBuildArchive optGitHubReleaseFacet pkg.buildArchiveFile getReleaseUrl (coldOnly := true)
+    else
+      pkg.fetchOptBuildArchive optReservoirBarrelFacet pkg.barrelFile getBarrelUrl
+        Reservoir.lakeHeaders (coldOnly := true)
 
 /-- The `PackageFacetConfig` for the builtin `gitHubReleaseFacet`. -/
 public def Package.gitHubReleaseFacetConfig : PackageFacetConfig gitHubReleaseFacet :=
@@ -274,6 +330,7 @@ public def Package.initFacetConfigs : DNameMap PackageFacetConfig :=
   |>.insert defaultModulesFacet defaultModulesFacetConfig
   |>.insert extraDepFacet extraDepFacetConfig
   |>.insert optBuildCacheFacet optBuildCacheFacetConfig
+  |>.insert autoBuildCacheFacet autoBuildCacheFacetConfig
   |>.insert buildCacheFacet buildCacheFacetConfig
   |>.insert optReservoirBarrelFacet optBarrelFacetConfig
   |>.insert reservoirBarrelFacet barrelFacetConfig

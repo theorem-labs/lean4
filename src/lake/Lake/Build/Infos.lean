@@ -78,6 +78,9 @@ are not seen, and on Windows `symlinkMetadata` follows links.
   let .ok mdata ← path.symlinkMetadata.toBaseIO | return none
   return if mdata.type == .file then some mdata else none
 
+/-- Identities of a module's published trace and primary output before its input is read. -/
+public abbrev ModulePublication := Option String × Option String
+
 /-- A module's source file path plus its parsed header. -/
 public structure ModuleInput where
   path : FilePath
@@ -86,6 +89,8 @@ public structure ModuleInput where
   imports : Array ModuleImport
   /-- The source identity before hashing, if available for the usage key. -/
   srcStamp? : Option String := none
+  elabPublication? : Option ModulePublication := none
+  irPublication? : Option ModulePublication := none
 
 /--
 The module's processed Lean source file.
@@ -114,6 +119,8 @@ public structure ModulePreSetup where
   srcFile : FilePath
   /-- The source identity from `ModuleInput`; without it a compile cannot write a usage key. -/
   srcStamp? : Option String := none
+  elabPublication? : Option ModulePublication := none
+  irPublication? : Option ModulePublication := none
   isModule : Bool
   directImports : Array ModuleImport
   directImportArts : NameMap ImportArtifacts

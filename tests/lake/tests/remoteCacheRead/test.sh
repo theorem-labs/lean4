@@ -782,7 +782,7 @@ case_archives_bad() {
   fresh
   : > "$UNPACK_LOG"
   (export LAKE_OVERRIDE_LEAN=true LEAN_SYSROOT="$FARM" FAIL_ARCHIVE="$failed" \
-    LAKE_REMOTE_CACHE=slow LAKE_RESTORE_ARTIFACTS=true
+    FAIL_ARCHIVE_STEM=M7 LAKE_REMOTE_CACHE=slow LAKE_RESTORE_ARTIFACTS=true
     test_out 'SHA-256' -v build Many Chain Apart)
   archives built produced.out Many.M3 Many.M7
   match_text "$failed did not unpack" produced.out
@@ -797,7 +797,7 @@ case_archives_bad() {
 
 case_archives_truncated() {
   # A truncated local archive bypasses download validation, but only its module may compile.
-  local m5
+  local m5 rejected_path
   m5="$(archive_of Many/M5)"
   test_cmd rm -rf staging
   LAKE_CACHE_DIR="$ARCHIVE_CACHE_DIR" test_run cache stage archives.jsonl staging
@@ -808,7 +808,9 @@ case_archives_truncated() {
     "$CACHE_DIR/artifacts/$m5"
   : > "$UNPACK_LOG"
   (export LAKE_OVERRIDE_LEAN=true LEAN_SYSROOT="$FARM" LAKE_RESTORE_ARTIFACTS=true
-    test_out "$m5: file is corrupted" -v build Many Chain Apart)
+    test_out "$m5 did not unpack" -v build Many Chain Apart)
+  rejected_path=$("$PYTHON" "$ARCHIVES" failed-input-path "$UNPACK_LOG" "$m5")
+  match_text "$rejected_path: file is corrupted" produced.out
   archives built produced.out Many.M5
   archives alone "$UNPACK_LOG" "$m5"
   archives snapshot .lake/build "$WORK_DIR/truncated.json"
@@ -1039,13 +1041,14 @@ case_artifact_copy_failure() {
 }
 
 case_place_copy_failure() {
-  # EXDEV forces placeFileAs to copy the cached C file through its temporary before compiling it.
+  # EXDEV forces Lake to copy the cached C file into its private stage before publication.
   if [ "$UNAME" != Linux ]; then
     echo "# place_copy_failure: the failing write comes from a Linux preload, not run"
     return
   fi
   local name=.lake/build/ir/Apart.c out="$WORK_DIR/place.out" log="$WORK_DIR/place-cross-device.log"
-  local src size output rc
+  local object="$name.o.export" src size output rc staged file
+  local staged_pattern='/ir/\.lake-output\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp/ir/Apart\.c$'
   file_faults
   fresh
   test_out 'Built Apart' build Apart
@@ -1053,33 +1056,39 @@ case_place_copy_failure() {
   echo "the C file of Apart: $src"
   test_exp "${src#"$CACHE_DIR/artifacts/"}" != "$src"
   size=$(wc -c < "$src")
-  test_exp "$size" -lt 4096
+  test_exp "$size" -gt 16 -a "$size" -lt 4096
   test_cmd rm -rf .lake/build "$log"
-  echo "\$ (preload: no hard link to ir/Apart.c, files stop at 16 bytes once a .src.tmp file is created; lake -v build +Apart:c.o.export)"
+  echo "\$ (preload: EXDEV on the staged Apart.c link, then a 16-byte limit on its copy; lake -v build +Apart:c.o.export)"
   rc=0
   output=$(env LD_PRELOAD="$WORK_DIR/file-faults.so" LAKE_TEST_CROSS_DEVICE=ir/Apart.c \
-    LAKE_TEST_CROSS_DEVICE_LOG="$log" LAKE_TEST_SMALL_FILES=.src.tmp LAKE_TEST_SMALL_FILES_TRACE=1 \
+    LAKE_TEST_CROSS_DEVICE_LOG="$log" LAKE_TEST_SMALL_FILES=.tmp/ir/Apart.c LAKE_TEST_SMALL_FILES_TRACE=1 \
     "$LAKE" -v build +Apart:c.o.export 2>&1) || rc=$?
   printf '%s\n' "$output" > "$out"
   cat "$out"
   echo "exit code $rc; files in .lake/build/ir:"
   ls -li .lake/build/ir || true
-  match_pat 'ir/Apart\.c$' "$log"
-  match_pat 'could not hard link .*, copying instead' "$out"
+  test_cmd_eq 1 grep -c . "$log"
+  match_pat "$staged_pattern" "$log"
+  staged=$(cat "$log")
   test_cmd_eq 1 grep -c '^file-faults: open ' "$out"
-  match_pat '^file-faults: open .*ir/Apart\.c\.o\.export\.[0-9]+\.src\.tmp$' "$out"
+  match_text "file-faults: open $staged" "$out"
   match_pat "^file-faults: fwrite $size of $size full\$" "$out"
-  match_pat '^file-faults: (fflush|fclose) -1 27$' "$out"
-  test_exp ! -e "$name" -a ! -L "$name"
-  test_cmd_eq "" find .lake/build -name '*.src.tmp'
+  match_pat '^file-faults: fflush -1 27$' "$out"
+  match_pat 'file too large \(error code: 27\)$' "$out"
   test_exp "$rc" != 0
-  match_pat 'could not copy .* to .*ir/Apart\.c: .*\(error code: 27\)$' "$out"
+  for file in "$name" "$name.hash" "$object"; do
+    test_exp ! -e "$file" -a ! -L "$file"
+  done
+  test_cmd_eq "" find .lake/build \( -name '.lake-output.*.tmp' -o -name '*.src.tmp' \)
+  test_cmd rm -f "$log"
   (export LD_PRELOAD="$WORK_DIR/file-faults.so" LAKE_TEST_CROSS_DEVICE=ir/Apart.c LAKE_TEST_CROSS_DEVICE_LOG="$log"
     test_out 'Built Apart:c.o' -v build +Apart:c.o.export)
+  test_cmd_eq 1 grep -c . "$log"
+  match_pat "$staged_pattern" "$log"
   test_cmd cmp "$src" "$name"
   test_exp "$(stat -c %i "$src")" != "$(stat -c %i "$name")"
-  test_exp -f .lake/build/ir/Apart.c.o.export
-  test_cmd_eq "" find .lake/build -name '*.src.tmp'
+  test_exp -s "$object"
+  test_cmd_eq "" find .lake/build \( -name '.lake-output.*.tmp' -o -name '*.src.tmp' \)
 }
 
 run_cases case_archives_alone case_archives_bad case_archives_truncated \

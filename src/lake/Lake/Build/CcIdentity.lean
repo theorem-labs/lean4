@@ -113,8 +113,7 @@ def readCurrentText (file : FilePath) : IO String := do
 
 /-- `outputWithin` on Windows, with the output read from pipes. -/
 def outputWithinPiped (args : IO.Process.SpawnArgs) (timeLimitMs : Nat) : IO IO.Process.Output := do
-  let child ← spawnProc (inheritBuildLock := false)
-    {args with stdin := .null, stdout := .piped, stderr := .piped}
+  let child ← spawnProc {args with stdin := .null, stdout := .piped, stderr := .piped}
   let deadline := (← IO.monoMsNow) + timeLimitMs
   let output ← IO.asTask (prio := .dedicated) do
     let stdout ← IO.asTask child.stdout.readToEnd .dedicated
@@ -131,9 +130,7 @@ def outputWithinPiped (args : IO.Process.SpawnArgs) (timeLimitMs : Nat) : IO IO.
 
 /--
 Runs a process to completion as `outputProc` does, with no standard input, and gives up on it if it
-has not exited `timeLimitMs` after it started: then Lake kills it and the run fails. It is spawned
-without the workspace build lock (`spawnProc` with `inheritBuildLock := false`), which a process
-that outlives Lake would keep.
+has not exited `timeLimitMs` after it started: then Lake kills it and the run fails.
 
 On POSIX, the process runs in a session and process group of its own, and `/bin/sh` (whatever `PATH` holds) sends
 its standard output and error to files in a new private temporary directory. Lake looks every 20 ms whether the
@@ -154,7 +151,7 @@ def outputWithin (args : IO.Process.SpawnArgs) (timeLimitMs : Nat) : IO IO.Proce
   try
     -- The directory, the program and its arguments are the script's positional parameters
     let script := "d=$1; shift; exec \"$@\" >\"$d/stdout\" 2>\"$d/stderr\""
-    let child ← spawnProc (inheritBuildLock := false) {args with
+    let child ← spawnProc {args with
       cmd := "/bin/sh", args := #["-c", script, "sh", dir.toString, args.cmd] ++ args.args
       stdin := .null, stdout := .null, stderr := .null, setsid := true}
     let deadline := (← IO.monoMsNow) + timeLimitMs

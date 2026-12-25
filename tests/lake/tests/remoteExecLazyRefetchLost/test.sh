@@ -24,8 +24,8 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #   r3-native-promote-refetch-lost: the setting off; T.A's object built on the service (`+T.A:c.o.export`). Then
 #     `lake build +T.A:dynlib T.D`, FALLBACK=fail, with FAKE_DROP_ONCE naming the object's digest, so that the link's
 #     run answers that the service lacks it and Lake promotes the object past the action cache (the build's one run of
-#     T.A:c.o.export), and REVIEW_LOSE=/T/A.c.o.export: the link fails (the object's integrity error), and the rest as
-#     in r3-promote-refetch-lost.
+#     T.A:c.o.export). The fake drops the refetch of the object's private staged file, and the link fails with
+#     an integrity error. The matched control lets the refetch succeed and checks the recovered bytes.
 #   r3-cutoff-decision-lost: the setting on and the usage cutoff on; T.B built on the service, its `.olean` and `.hash`
 #     deleted from the build directory (the service holds it), then an unused edit of T.A, so that the cutoff would
 #     keep T.B (a copy of the tree and the store keeps it after fetching the `.olean`). `lake build T.B`,
@@ -43,11 +43,12 @@ sd_tree() {
   printf 'import T.S\n/-! A module built after T.S. -/\ndef d : Nat := s\n' > "$W/$1/T/D.lean"
 }
 
-# gate NAME: releases T.S's answer once the fake answered the refetch of T.B's `.olean` (or after 25 s)
+# Release T.S after the fake answers the refetch, with a deadline for a missing request.
 gate() {
   local i
   for i in $(seq 1 250); do
     if [ -e "$FAKE_CAS.review-lost" ]; then echo lost > "$W/$1.gate"; break; fi
+    if [ -e "$FAKE_CAS.review-refetched" ]; then echo refetched > "$W/$1.gate"; break; fi
     sleep 0.1
   done
   [ -e "$W/$1.gate" ] || echo timeout > "$W/$1.gate"
@@ -98,7 +99,7 @@ row r3-promote-refetch-lost-local promote r3-promote-refetch-lost-local 0 local
 row r3-control-refetch-ok promote r3-control-refetch-ok 1 fail
 
 native_promote() (
-  local name=r3-native-promote-refetch-lost tree=$W/r3-native-promote-refetch-lost gpid o
+  local name=$1 refetch_ok=$2 tree=$W/$1 gpid o
   export FAKE_CAS="$W/$name-cas" LAKE_REMOTE_EXEC_LAZY=0 LAKE_REMOTE_EXEC_CC="$(command -v cc)"
   if command -v ld.lld > /dev/null; then
     export LAKE_REMOTE_EXEC_PATH="$(dirname "$(command -v ld.lld)"):/usr/bin:/bin"
@@ -109,17 +110,54 @@ native_promote() (
   test_exp "$o" != missing
   gate "$name" &
   gpid=$!
-  REVIEW_LOSE=/T/A.c.o.export FAKE_DROP_ONCE="$o" FAKE_CONCURRENT=1 FAKE_ANSWER_BARRIER="$W/$name.barrier" \
+  REVIEW_LOSE=/A.c.o.export REVIEW_LOSE_REFETCH_OK="$refetch_ok" FAKE_DROP_ONCE="$o" \
+    FAKE_CONCURRENT=1 FAKE_ANSWER_BARRIER="$W/$name.barrier" \
     FAKE_ANSWER_BARRIER_TARGET=T.S LAKE_REMOTE_EXEC_FALLBACK=fail run_status "$name-build" \
     remote_build "$name-build" "$tree" +T.A:dynlib T.D
   wait "$gpid"
-  test_cmd_eq lost cat "$W/$name.gate"
   test_cmd_eq 'T.A:c.o.export!' lazy_check runs "$W/$name-build.requests" CCompile
-  lazy_check lost "$W/$name-build.requests" "$o"
-  match_text 'Lake could not fetch them again from the build service' "$W/$name-build.out"
+  if [ "$refetch_ok" = 1 ]; then
+    test_cmd_eq refetched cat "$W/$name.gate"
+    test_exp "$(status_of "$name-build")" = 0
+    test_exp "$(file_digest "$tree/.lake/build/ir/T/A.c.o.export")" = "$o"
+  else
+    test_cmd_eq lost cat "$W/$name.gate"
+    test_exp "$(status_of "$name-build")" = 1
+    lazy_check lost "$W/$name-build.requests" "$o"
+    match_text 'Lake could not fetch them again from the build service' "$W/$name-build.out"
+  fi
   outcome "$name" "$name-build" "$tree"
 )
-row r3-native-promote-refetch-lost native_promote
+row r3-native-promote-refetch-lost native_promote r3-native-promote-refetch-lost 0
+row r3-native-control-refetch-ok native_promote r3-native-control-refetch-ok 1
+
+native_replay_identity() (
+  local mode=$1 name="r4-native-replay-$1" tree="$W/r4-native-replay-$1" o
+  local verify="$HERE/native_identity_check.py"
+  export FAKE_CAS="$W/$name-cas" LAKE_REMOTE_EXEC_LAZY=0 LAKE_REMOTE_EXEC_CC="$(command -v cc)"
+  export LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
+  if command -v ld.lld > /dev/null; then
+    export LAKE_REMOTE_EXEC_PATH="$(dirname "$(command -v ld.lld)"):/usr/bin:/bin"
+  fi
+  new_chain "$name"
+  remote_build "$name-seed" "$tree" +T.A:c.o.export
+  remote_build "$name-warm" "$tree" +T.A:c.o.export
+  test_cmd_eq '' lazy_check runs "$W/$name-warm.requests" CCompile
+  o=$(file_digest "$tree/.lake/build/ir/T/A.c.o.export")
+  test_exp "$o" != missing
+  "$PYTHON" "$verify" snapshot "$tree" "$LAKE_CACHE_DIR" > "$W/$name.before.json"
+  REVIEW_NATIVE_REPLAY=$mode FAKE_DROP_ONCE="$o" LAKE_REMOTE_EXEC_FALLBACK=fail \
+    run_status "$name-build" remote_build "$name-build" "$tree" +T.A:dynlib
+  test_exp -f "$FAKE_CAS.dropped-${o%/*}"
+  if [ "$mode" = flip ]; then
+    test_exp -f "$FAKE_CAS.native-identity-A"
+  fi
+  "$PYTHON" "$verify" snapshot "$tree" "$LAKE_CACHE_DIR" > "$W/$name.after.json"
+  test_cmd "$PYTHON" "$verify" check "$mode" "${REVIEW_NATIVE_EXPECT:-reject}" "$tree" "$W/$name.before.json" \
+    "$W/$name.after.json" "$W/$name-build.requests" "$W/$name-build.out" "$(status_of "$name-build")"
+)
+row r4-native-replay-same native_replay_identity same
+row r4-native-replay-flip native_replay_identity flip
 
 cutoff_decision() (
   local name=r3-cutoff-decision-lost tree=$W/r3-cutoff-decision-lost b

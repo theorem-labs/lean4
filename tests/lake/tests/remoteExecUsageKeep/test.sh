@@ -198,11 +198,8 @@ make_shared() {
   printf '/-! The shared input. -/\ndef sharedValue : Nat := 1\n' > "$dir/dep/D.lean"
 }
 
-# A request sends an import by its service record's digest, and the races below need D sent by path, so that the
-# service reads D's files as they are when it reads a held request's inputs: this removes the blobs of D's import
-# outputs from the fake's store, so that each request that takes them is answered that they are lost and is sent once
-# more with D's files by path (`remakeLost`, with `LAKE_REMOTE_EXEC_LAZY` off). D's record stays whole: a record that
-# lacks an output D requires is no record (`Module.usableRecord?`), and D would go to the service again.
+# Remove D's import blobs without changing its service record. An eager request for the missing
+# digests retries by path if Lake can still bind those paths to the selected outputs.
 by_path_d() {
   "$PYTHON" - "$1/dep/.lake/build/lib/lean/D.trace" "$FAKE_CAS" <<'PY'
 import json, os, sys
@@ -241,22 +238,36 @@ remote_build mtime-edited "$shared/first" T.B
 test_cmd_eq T.B run_targets mtime-edited
 test_cmd_eq 'executed T.B' remote_results mtime-edited executed
 
-# E has compiled against D, then Slow holds the request before M's decision.
-# The second workspace changes D before Lake checks whether to keep M's proof.
+snapshot_module_outputs() {
+  local tree=$1 dest=$2 mod=$3 dir
+  for dir in lib/lean/T ir/T; do
+    mkdir -p "$dest/$dir"
+    cp "$tree/.lake/build/$dir/$mod".* "$dest/$dir"
+  done
+}
+
+# Replace D while Slow's first request is held before the lost-blob check. Old D is
+# gone when Lake prepares the retry, so the attempt must reject it before sending Slow again.
 for edit in unused used; do (
   shared="$W/race-$edit"
   export FAKE_CAS="$shared-cas"
+  export LAKE_REMOTE_EXEC_LAZY=0
   make_shared "$shared"
   printf 'import D\n/-! The first reader of the shared module. -/\ndef e : Nat := 0\n' > "$shared/first/T/E.lean"
   printf 'import T.E\n/-! This action waits before reading its inputs. -/\ndef pause : Nat := 0\n' > "$shared/first/T/Slow.lean"
   printf 'import T.Slow\nimport D\n/-! A proof that depends on the shared value. -/\ntheorem m : sharedValue = 1 := rfl\n' > "$shared/first/T/M.lean"
   remote_build "race-seed-$edit" "$shared/first" T.M
+  shared_out="$shared/dep/.lake/build/lib/lean"
+  before="$W/race-$edit-before"
+  snapshot_module_outputs "$shared/first" "$before/Slow" Slow
+  snapshot_module_outputs "$shared/first" "$before/M" M
+  cp "$shared_out/D.trace" "$before/D.trace"
   by_path_d "$shared"
   usepack_part "$shared/first/$OUT/M.usepack" k > "$W/race-$edit.key"
   printf 'def otherE : Nat := 1\n' >> "$shared/first/T/E.lean"
   printf 'def otherPause : Nat := 1\n' >> "$shared/first/T/Slow.lean"
   barrier="$W/race-$edit.input"
-  FAKE_INPUT_BARRIER="$barrier" FAKE_INPUT_BARRIER_TARGET=T.Slow \
+  FAKE_INPUT_BARRIER="$barrier" FAKE_INPUT_BARRIER_TARGET=T.Slow FAKE_INPUT_BARRIER_AFTER_BLOBS=0 \
     remote_build "race-$edit" "$shared/first" -v T.M &
   pid=$!
   trap 'touch "$barrier.go"; wait "$pid" || true' EXIT
@@ -270,41 +281,79 @@ for edit in unused used; do (
     printf '/-! The changed shared input. -/\ndef sharedValue : Nat := 2\n' > "$shared/dep/D.lean"
   fi
   remote_build "race-dep-$edit" "$shared/second" D
+  test_cmd_eq D run_targets "race-dep-$edit"
   touch "$barrier.go"
   status=0
   wait "$pid" || status=$?
   trap - EXIT
+  test_exp "$status" = 1
+  match_text 'D.lean: source file was modified during the build' "$W/race-$edit.out"
+  test_cmd_eq $'T.E\nT.E\nT.Slow' run_targets "race-$edit"
+  "$PYTHON" - "$W/race-$edit.requests" "$W/race-$edit.jsonl" "$FAKE_CAS" \
+    "$before/D.trace" "$shared_out/D.olean" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+requests, outcomes, cas, old_trace, new_olean = map(Path, sys.argv[1:])
+old = json.loads(old_trace.read_text())['remote']['outputs']['olean']['digest']
+new_bytes = new_olean.read_bytes()
+new = f'{hashlib.sha256(new_bytes).hexdigest()}/{len(new_bytes)}'
+assert old != new, (old, new)
+assert not (cas / old.split('/')[0]).exists(), old
+rows = [json.loads(line) for line in requests.read_text().splitlines()]
+run, = (row['params'] for row in rows if row.get('method') == 'run' and row['params']['target'] == 'T.Slow')
+imp, = (i for i in run['inputs'] if Path(i['rel']).name == 'D.olean')
+assert imp.get('digest') == old and 'path' not in imp, imp
+# The fake computed this action's key, found no cached answer and checked the deleted digest.
+action, = (line for line in Path(f'{requests}.actions').read_text().splitlines()
+           if 'src/T/Slow.lean' in json.loads(line)['argv'])
+assert not (cas / 'ac' / hashlib.sha256(action.encode()).hexdigest()).exists(), action
+slow, = (r for r in map(json.loads, outcomes.read_text().splitlines())
+         if r['kind'] == 'lean' and r['target'] == 'T.Slow')
+assert (slow['result'], slow['code'], slow['exitCode'], slow['outputs']) == ('error', 'request', None, None), slow
+PY
+  after="$W/race-$edit-after"
+  snapshot_module_outputs "$shared/first" "$after/Slow" Slow
+  snapshot_module_outputs "$shared/first" "$after/M" M
+  test_cmd diff -r "$before/Slow" "$after/Slow"
+  test_cmd diff -r "$before/M" "$after/M"
+
+  # In a fresh build, compile E and Slow against the replacement before M's cutoff
+  # decision, so neither an older selection nor a kept dependency can decide M's result.
+  LAKE_USAGE_CUTOFF_KEEP=0 remote_build "fresh-deps-$edit" "$shared/first" T.Slow
   if [ "$edit" = unused ]; then
-    test_exp "$status" = 0
-    # Each request that takes D goes twice: by D's lost digests, then with D by path (`by_path_d`)
-    test_cmd_eq $'T.E\nT.E\nT.Slow\nT.Slow' run_targets race-unused
-    test_cmd_eq 'kept T.M' remote_results race-unused kept
-    usepack_part "$shared/first/$OUT/M.usepack" k > "$W/race-unused-after.key"
-    test_cmd cmp "$W/race-unused.key" "$W/race-unused-after.key"
+    remote_build fresh-unused "$shared/first" -v T.M
+    test_exp -s "$W/fresh-unused.requests"
+    no_match_pat '^T\.M$' <(run_targets fresh-unused)
+    test_cmd_eq 'kept T.M' remote_results fresh-unused kept
+    usepack_part "$shared/first/$OUT/M.usepack" k > "$W/fresh-unused.key"
+    test_cmd cmp "$W/race-unused.key" "$W/fresh-unused.key"
+    test_exp "$(dep_hash "$before/M/lib/lean/T/M.trace")" != "$(dep_hash "$shared/first/$OUT/M.trace")"
   else
-    test_exp "$status" = 1
-    # Each request that takes D goes twice: by D's lost digests, then with D by path (`by_path_d`)
-    test_cmd_eq $'T.E\nT.E\nT.Slow\nT.Slow\nT.M\nT.M' run_targets race-used
-    match_text 'T/M.lean' "$W/race-used.out"
-    assert_no_keep race-used
-    test_exp ! -e "$shared/first/$OUT/M.olean"
-    assert_no_records "$shared/first/$OUT/M"
+    remote_status 1 fresh-used "$shared/first" -v T.M
+    test_cmd_eq T.M run_targets fresh-used
+    match_text 'T/M.lean' "$W/fresh-used.out"
+    match_text 'sharedValue = 1' "$W/fresh-used.out"
+    assert_no_keep fresh-used
+    snapshot_module_outputs "$shared/first" "$W/fresh-used-after" M
+    test_cmd diff -r "$before/M" "$W/fresh-used-after"
   fi
 ); done
 
-# The request for M reads new bytes for D after Lake took its pre-compile closure.
-# The proof pins the bytes the compiler read; the resulting pack must omit the key.
+# Replace D after M's by-path retry is prepared. The proof and evaluation must
+# read the old pin. The changed module-system closure must still suppress the usage key.
 (
   shared="$W/race-key"
+  export FAKE_CAS="$shared-cas" LAKE_REMOTE_EXEC_LAZY=0
   make_shared "$shared"
   printf 'module\n/-! A shared module-system input. -/\npublic def sharedValue : Nat := 1\n' > "$shared/dep/D.lean"
   printf 'import D\n/-! A proof over the shared input. -/\ntheorem m : sharedValue = 1 := rfl\n' > "$shared/first/T/M.lean"
   remote_build race-key-seed "$shared/first" T.M
   by_path_d "$shared"
   usepack_has "$shared/first/$OUT/M.usepack" k
-  printf 'import D\n/-! This proof only works with the new input. -/\ntheorem m : sharedValue = 2 := rfl\n' > "$shared/first/T/M.lean"
+  printf 'import D\n/-! Compile a proof over the pinned input. -/\ntheorem m : sharedValue = 1 := rfl\n#eval s!"bound sharedValue={sharedValue}"\n' > "$shared/first/T/M.lean"
   barrier="$W/race-key.input"
-  # The request sent again with D by path (`by_path_d`) is the one held, its closure taken from D as it was
+  # The missing-digest request fails before this barrier. Only the by-path retry reaches it.
   FAKE_INPUT_BARRIER="$barrier" FAKE_INPUT_BARRIER_TARGET=T.M FAKE_INPUT_BARRIER_AFTER_BLOBS=1 \
     remote_build race-key "$shared/first" T.M &
   pid=$!
@@ -314,10 +363,33 @@ for edit in unused used; do (
   test_cmd_eq $'T.M\nT.M' run_targets race-key
   printf 'module\n/-! The replacement shared input. -/\npublic def sharedValue : Nat := 2\n' > "$shared/dep/D.lean"
   remote_build race-key-dep "$shared/second" D
+  test_cmd_eq D run_targets race-key-dep
+  "$PYTHON" - "$W/race-key.requests" "$shared/dep/.lake/build/lib/lean" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+
+requests, current = map(Path, sys.argv[1:])
+first, retry = (r['params'] for r in map(json.loads, requests.read_text().splitlines())
+                if r.get('method') == 'run' and r['params']['target'] == 'T.M')
+old = {i['rel']: i['digest'] for i in first['inputs']
+       if Path(i['rel']).name.startswith('D.') and 'digest' in i and 'path' not in i}
+bound = [i for i in retry['inputs'] if i['rel'] in old and 'path' in i]
+assert any(Path(i['rel']).name == 'D.olean' for i in bound), bound
+changed = []
+for i in bound:
+    data = Path(i['path']).read_bytes()
+    assert f'{hashlib.sha256(data).hexdigest()}/{len(data)}' == old[i['rel']], i
+    name = Path(i['rel']).name
+    if (current / name).read_bytes() != data:
+        changed.append(name)
+# With the module system, an implementation edit can leave the public .olean unchanged.
+assert changed, (current, bound)
+PY
   touch "$barrier.go"
   wait "$pid"
   trap - EXIT
   test_cmd_eq 'executed T.M' remote_results race-key executed
+  match_text 'bound sharedValue=1' "$W/race-key.out"
   pack="$shared/first/$OUT/M.usepack"
   usepack_alone "${pack%.usepack}"
   usepack_has "$pack" u
@@ -433,18 +505,19 @@ for policy in local fail; do (
   done
 ); done
 
-# Use the actual release Lake, not a synthetic trace with files removed.
+# Seed a build without usage records using the published Lake with the cutoff disabled.
 if [ -z "${C_SOURCE_REFERENCE_LAKE:-}" ]; then
   echo 'REFERENCE NOT RUN: the replay of a release build requires C_SOURCE_REFERENCE_LAKE (release Lake)'
 else (
   export FAKE_CAS="$W/release-cas"
   test_exp -x "$C_SOURCE_REFERENCE_LAKE"
   make_chain "$W/release"
-  LAKE="$C_SOURCE_REFERENCE_LAKE" remote_build release-seed "$W/release" T.B
+  LAKE_USAGE_CUTOFF=0 with_reference_lake "$C_SOURCE_REFERENCE_LAKE" "$W/release.loader" \
+    remote_build release-seed "$W/release" T.B
   assert_no_records "$W/release/$OUT/A"
   assert_no_records "$W/release/$OUT/B"
   cp "$W/release/$OUT/B.trace" "$W/release-B.trace"
-  remote_build release-replay "$W/release" -v T.B
+  LAKE_USAGE_CUTOFF=0 remote_build release-replay "$W/release" -v T.B
   hello_only release-replay
   match_text 'Replayed T.B' "$W/release-replay.out"
   test_cmd_eq $'local-cache T.A\nlocal-cache T.B' remote_results release-replay

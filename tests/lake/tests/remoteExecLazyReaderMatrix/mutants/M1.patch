@@ -1,12 +1,11 @@
 diff --git a/src/lake/Lake/CLI/Main.lean b/src/lake/Lake/CLI/Main.lean
 --- a/src/lake/Lake/CLI/Main.lean
 +++ b/src/lake/Lake/CLI/Main.lean
-@@ -1134,7 +1134,7 @@
+@@ -1134,6 +1134,6 @@
    let pack : LogIO Unit := do
      let needsFetch ← ws.root.anyTracedModule (·.hasMissingRecordedOutputs (fun _ => true))
      if needsFetch then
--      ws.runFetchMWithLockHeld (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg.asReader "fetch archive outputs"
-+      ws.runFetchMWithLockHeld (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg "fetch archive outputs"
+-      ws.runFetchM (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg.asReader "fetch archive outputs"
++      ws.runFetchM (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg "fetch archive outputs"
      ws.root.pack file
-   let packed? ← ws.withBuildLock (pack.toBaseIO opts.toLogConfig)
-   if packed?.isNone then exit 1
+   let packed? ← pack.toBaseIO opts.toLogConfig

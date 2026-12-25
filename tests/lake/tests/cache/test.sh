@@ -128,13 +128,20 @@ echo "def bar := ()" > Ignored.lean
 test_out "restored artifact from cache" -v build +Ignored --no-build
 test_run -v build Test.ImportIgnored
 test_run resolve-deps -R
+test_cmd cp .lake/build/lib/lean/Ignored.olean .lake/Ignored.bar.olean
 
 # Test that `LAKE_RESTORE_ARTIFACTS` overrides the
 # workspace's (unset) `restoreAllArtifacts` default.
 echo "def foo := ()" > Ignored.lean
 test_not_out "Ignored.olean" -v build +Ignored --no-build
+test_exp ! -e .lake/build/lib/lean/Ignored.olean
+test_exp ! -e .lake/build/lib/lean/Ignored.olean.hash
+ignored=$($LAKE query +Ignored:olean)
+test_exp -f "$ignored"
+match_text "$CACHE_DIR/artifacts/" <(printf '%s\n' "$ignored")
 echo "def bar := ()" > Ignored.lean
 LAKE_RESTORE_ARTIFACTS=true test_out "Ignored.olean" -v build +Ignored --no-build
+test_cmd cmp .lake/Ignored.bar.olean .lake/build/lib/lean/Ignored.olean
 
 # Test that outdated files are not stored in the cache with `--old`
 echo "def baz := ()" > Ignored.lean

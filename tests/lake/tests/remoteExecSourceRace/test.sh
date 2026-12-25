@@ -73,7 +73,7 @@ touch "$W/promo-input.go"
 if wait "$pid"; then rc=0; else rc=$?; fi
 cat "$W/promo.log"
 test_exp "$rc" = 1
-match_text 'promoting X: X.lean: source file was modified during the build' "$W/promo.log"
+match_text 'error: X.lean: source file was modified during the build (build again to compile the current version)' "$W/promo.log"
 test_cmd python3 "$HERE/../remoteExec/lines_check.py" "$W/promo.jsonl" --modules X,Y \
   --expect 'X:result=local-cache' --expect 'Y:result=error,code=request'
 snap "$W/promo-after.sums"

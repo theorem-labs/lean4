@@ -54,7 +54,7 @@ test_cmd_eq '' requests hash-internal materialize
 # integrity_lines LABEL TREE: the integrity error of build LABEL with its list of outputs, the tree's path replaced
 integrity_lines() {
   awk '/integrity error/ { p = 1; print; next } p && /^- / { print; next } { p = 0 }' "$W/$1.out" |
-    sed "s|$2|<tree>|g"
+    sed -E "s|$2|<tree>|g; s|/\\.lake-output\\.[0-9]+\\.[0-9]+\\.[0-9a-f]+\\.tmp/|/<staged>/|g"
 }
 
 # The run answer gives a wrong digest for one output while the store and its materialize keep the true bytes, and the
