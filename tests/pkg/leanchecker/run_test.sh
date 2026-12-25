@@ -68,6 +68,8 @@ refuse_export() {
     [[ $code == 2 && ! -s "$report" ]] || fail "expected no report for $1 (exit $code): $(cat "$report")"
 }
 refuse_export report-fixtures/bad-version.ndjson
+head -n 1 report-rejections.ndjson > "$export_file"
+refuse_export "$export_file"
 refuse_export report-fixtures/format-only.ndjson
 tail -n +2 report-rejections.ndjson > "$export_file"
 refuse_export "$export_file"
@@ -82,3 +84,16 @@ leanchecker --from-export --report-rejections report-fixtures/numeral.ndjson > "
     fail "the stock numeral limit rejected the numeral fixture"
 [[ $(cat "$report") == '{"failed":[]}' ]] || fail "incorrect numeral control: $(cat "$report")"
 LEAN_NAT_MAX_SIZE=16 refuse_export report-fixtures/numeral.ndjson
+
+for malformed in mutual-wrong-kind undefined-constructor empty-mutual mixed-ctor; do
+    ( unset LEAN_ABORT_ON_PANIC; refuse_export "report-fixtures/$malformed.ndjson" )
+    LEAN_ABORT_ON_PANIC=1 refuse_export "report-fixtures/$malformed.ndjson"
+done
+leanchecker --from-export --report-rejections report-fixtures/mutual-correct-kind.ndjson > "$report" ||
+    fail "valid mutual control was refused"
+[[ $(cat "$report") == '{"failed":[]}' ]] || fail "incorrect mutual control: $(cat "$report")"
+
+code=0
+leanchecker --from-export --report-rejections report-fixtures/dependent.ndjson > "$report" || code=$?
+[[ $code == 1 && $(cat "$report") == '{"failed":["first","second"]}' ]] ||
+    fail "a replay-blocked dependent is not a separate rejection: $(cat "$report")"

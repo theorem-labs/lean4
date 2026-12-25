@@ -41,6 +41,7 @@ structure State where
   postponedConstructors : NameSet := {}
   postponedRecursors : NameSet := {}
   rejected : NameSet := {}
+  blocked : NameSet := {}
 
 abbrev M := ReaderT Context <| StateRefT State IO
 
@@ -63,20 +64,25 @@ def reject (names : List Name) (message : IO.Error) : M Unit := do
   else
     throw message
 
-def isDeclarationRejection : Kernel.Exception → M Bool
-  | .deterministicTimeout | .excessiveMemory | .deepRecursion | .interrupted | .resourceLimit _ => pure false
-  | .unknownConstant _ n => do
-    -- Missing references in the export are not type errors. A refused dependency, however, was
-    -- deliberately not installed in the environment.
-    return (← read).newConstants.contains n || (← get).rejected.contains n
-  | _ => pure true
+def isDeclarationRejection : Kernel.Exception → Bool
+  | .deterministicTimeout | .excessiveMemory | .deepRecursion | .interrupted | .resourceLimit _ => false
+  | _ => true
 
 /-- Add a declaration, possibly throwing a `Kernel.Exception`. -/
 def addDecl (d : Declaration) : M Unit := do
   match (← get).env.addDeclCore 0 0 d (cancelTk? := none) with
   | .ok env => modify fun s => { s with env := env }
   | .error ex =>
-    if (← read).collectRejections && (← isDeclarationRejection ex) then
+    if !(← read).collectRejections then
+      throwKernelException ex
+    else if let .unknownConstant _ n := ex then
+      -- The declaration did not get checked when a prerequisite failed. Its users still
+      -- reach that prerequisite in the export, so do not report it as a new rejection.
+      if (← get).rejected.contains n || (← get).blocked.contains n then
+        modify fun s => { s with blocked := d.getNames.foldl (fun acc n => acc.insert n) s.blocked }
+      else
+        throwKernelException ex
+    else if isDeclarationRejection ex then
       modify fun s => { s with rejected := d.getNames.foldl (fun acc n => acc.insert n) s.rejected }
     else
       throwKernelException ex
@@ -122,21 +128,29 @@ partial def replayConstant (name : Name) : M Unit := do
         | .inductInfo info =>
           let lparams := info.levelParams
           let nparams := info.numParams
-          let all ← info.all.mapM fun n => do pure <| ((← read).newConstants[n]!)
-          for o in all do
+          unless info.all.contains name do
+            throw <| .userError s!"Inductive '{name}' is absent from its own mutual block"
+          let members ← info.all.mapM fun n => do
+            let some (.inductInfo member) := (← read).newConstants[n]? |
+              throw <| .userError s!"Inductive block member '{n}' is missing or is not an inductive type"
+            let ctors ← member.ctors.mapM fun ctor => do
+              let some (.ctorInfo val) := (← read).newConstants[ctor]? |
+                throw <| .userError s!"Constructor '{ctor}' is missing or is not a constructor"
+              unless val.induct == n do
+                throw <| .userError s!"Constructor '{ctor}' belongs to '{val.induct}', not '{n}'"
+              pure val
+            pure (member, ctors)
+          for (member, _) in members do
             modify fun s =>
-              { s with remaining := s.remaining.erase o.name, pending := s.pending.erase o.name }
-          let ctorInfo ← all.mapM fun ci => do
-            pure (ci, ← ci.inductiveVal!.ctors.mapM fun n => do
-              pure ((← read).newConstants[n]!))
+              { s with remaining := s.remaining.erase member.name, pending := s.pending.erase member.name }
           -- Make sure we are really finished with the constructors.
-          for (_, ctors) in ctorInfo do
+          for (_, ctors) in members do
             for ctor in ctors do
-              replayConstants ctor.getUsedConstantsAsSet
-          let types : List InductiveType := ctorInfo.map fun ⟨ci, ctors⟩ =>
-            { name := ci.name
-              type := ci.type
-              ctors := ctors.map fun ci => { name := ci.name, type := ci.type } }
+              replayConstants (ConstantInfo.ctorInfo ctor).getUsedConstantsAsSet
+          let types : List InductiveType := members.map fun ⟨member, ctors⟩ =>
+            { name := member.name
+              type := member.type
+              ctors := ctors.map fun ctor => { name := ctor.name, type := ctor.type } }
           addDecl (Declaration.inductDecl lparams nparams types false)
         -- We postpone checking constructors,
         -- and at the end make sure they are identical

@@ -62,24 +62,7 @@ def checkExport (args : List String) (silent : Bool) (reportRejections := false)
   let [exportFile] := args |
     throw <| IO.userError s!"Exactly one export file expected but got: {args}"
   IO.FS.withFile exportFile .read fun handle => do
-    if reportRejections then
-      let line ← handle.getLine
-      IO.ofExcept do
-        let json ← Json.parse line
-        let .obj fields := json | throw "Expected an export metadata record"
-        let [("meta", header)] := fields.toList | throw "Expected exactly one export metadata record"
-        let version ← (← header.getObjVal? "format").getObjValAs? String "version"
-        let lean ← header.getObjVal? "lean"
-        let _ : String ← lean.getObjValAs? String "githash"
-        let _ : String ← lean.getObjValAs? String "version"
-        let exporter ← header.getObjVal? "exporter"
-        let _ : String ← exporter.getObjValAs? String "name"
-        let _ : String ← exporter.getObjValAs? String "version"
-        let ["3", "1", patch] := version.splitOn "." | throw s!"Unsupported export format: {version}"
-        unless patch.toNat?.any (fun n => toString n == patch) do
-          throw s!"Unsupported export format: {version}"
-      handle.rewind
-    let exportEnv ← LeanExport.parseStream (.ofHandle handle)
+    let exportEnv ← LeanExport.parseStream (.ofHandle handle) (requireMetadata := reportRejections)
     let env ← Lean.mkEmptyEnvironment
     let mut kernelEnv := env.toKernelEnv
     let origConstMap := exportEnv.constMap

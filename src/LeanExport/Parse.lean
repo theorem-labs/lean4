@@ -515,17 +515,30 @@ where
       parseItem line
       go
 
-def parseMdata : M Unit := do
-  let _line ← (← get).stream.getLine
-
-def parseFile : M Unit := do
-  parseMdata
+def parseFile (requireMetadata : Bool) : M Unit := do
+  let line ← (← get).stream.getLine
+  if requireMetadata then
+    IO.ofExcept do
+      let .obj fields ← Json.parse line | throw "Expected an export metadata record"
+      let [("meta", header)] := fields.toList | throw "Expected one export metadata record"
+      let version ← (← header.getObjVal? "format").getObjValAs? String "version"
+      let lean ← header.getObjVal? "lean"
+      let _ : String ← lean.getObjValAs? String "githash"
+      let _ : String ← lean.getObjValAs? String "version"
+      let exporter ← header.getObjVal? "exporter"
+      let _ : String ← exporter.getObjValAs? String "name"
+      let _ : String ← exporter.getObjValAs? String "version"
+      let ["3", "1", patch] := version.splitOn "." | throw s!"Unsupported export format: {version}"
+      unless patch.toNat?.any (fun n => toString n == patch) do
+        throw s!"Unsupported export format: {version}"
   parseItems
-
+  if requireMetadata && (← get).constOrder.isEmpty then
+    fail "Export contains no declarations"
 end Parse
 
-public def parseStream (stream : IO.FS.Stream) (trackInductiveBlocks := false) : IO ExportedEnv := do
-  let (_, state) ← StateT.run Parse.parseFile { stream, trackInductiveBlocks }
+public def parseStream (stream : IO.FS.Stream) (trackInductiveBlocks := false)
+    (requireMetadata := false) : IO ExportedEnv := do
+  let (_, state) ← StateT.run (Parse.parseFile requireMetadata) { stream, trackInductiveBlocks }
   let { constMap, constOrder, inductiveBlocks, .. } := state
   return {
     constMap,
