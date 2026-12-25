@@ -58,21 +58,81 @@ def getCurrentModule : IO Name := do
     -- `← getRootPackage` from `Lake`, but I can't make that work with the monads involved.
     return manifest.name.capitalize
 
-def checkExport (args : List String) (silent : Bool) (reportRejections := false) : IO UInt32 := do
+private def parseWithDigest (path : System.FilePath) : IO (LeanExport.ExportedEnv × String) := do
+  let child ← IO.Process.spawn { cmd := "sha256sum", args := #["-"], stdin := .piped, stdout := .piped }
+  let (exportEnv, digest) ← do
+    let (sink, digest) ← child.takeStdin
+    try
+      let exportEnv ← IO.FS.withFile path .read fun handle =>
+        LeanExport.parseStream { IO.FS.Stream.ofHandle handle with getLine := do
+          let line ← handle.getLine
+          sink.putStr line
+          pure line } (requireMetadata := true)
+      sink.flush
+      pure (exportEnv, digest)
+    catch error =>
+      try digest.kill catch _ => pure ()
+      discard digest.wait
+      throw error
+  unless (← digest.wait) == 0 do
+    throw <| IO.userError "sha256sum failed"
+  let sum := ((← digest.stdout.getLine).take 64).toString
+  unless sum.length == 64 && sum.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
+    throw <| IO.userError "Invalid SHA-256 digest"
+  return (exportEnv, sum)
+
+private def reportTargets (args : List String) (failFast : Bool) : IO UInt32 := do
+  let [exportFile, requestFile] := args |
+    throw <| IO.userError "Expected an export file and a JSON array of target names"
+  let request ← IO.FS.readFile requestFile
+  let targets ← IO.ofExcept do
+    fromJson? (α := Array String) (← Json.parse request)
+  let mut requested : Std.HashMap Name String := {}
+  let targets ← targets.mapM fun printed => do
+    let some name := Syntax.decodeNameLit ("`" ++ printed) |
+      throw <| IO.userError s!"Invalid target name '{printed}'"
+    pure (name, printed)
+  for (name, printed) in targets do
+    if requested.contains name then
+      throw <| IO.userError s!"Duplicate target declaration '{printed}'"
+    requested := requested.insert name printed
+  let (exportEnv, digest) ← parseWithDigest exportFile
+  let env ← Lean.mkEmptyEnvironment
+  let report ← env.toKernelEnv.replayWithRejections exportEnv.constMap exportEnv.installationBlocks
+    exportEnv.installationOrder exportEnv.dependencies failFast
+  let label (n : Name) := requested[n]?.getD n.toString
+  let mut roots : Std.HashSet String := {}
+  let mut rejections := #[]
+  for (name, diagnostic) in report.rejected.toList do
+    let printed := label name
+    if roots.contains printed || (!requested.contains name && targets.any (·.2 == printed)) then
+      throw <| IO.userError s!"Ambiguous rejection label '{printed}'"
+    roots := roots.insert printed
+    rejections := rejections.push (printed, toJson diagnostic)
+  let verdicts ← targets.mapM fun (name, printed) => do
+    unless exportEnv.constMap.contains name do
+      throw <| IO.userError s!"Requested declaration '{printed}' is missing from the export"
+    let field (verdict : String) := [("name", toJson printed), ("verdict", toJson verdict)]
+    if report.rejected.contains name then
+      return Json.mkObj (field "rejected" ++ [("root", toJson printed)])
+    if let some root := report.blocked[name]? then
+      return Json.mkObj (field "skipped" ++ [("root", toJson (label root))])
+    unless (report.env.find? name).isSome do
+      throw <| IO.userError s!"Requested declaration '{printed}' was not checked"
+    return Json.mkObj (field "accepted")
+  IO.println (Json.mkObj [("export_sha256", toJson digest), ("targets", Json.arr verdicts),
+    ("rejections", Json.mkObj rejections.toList)]).compress
+  return if rejections.isEmpty then 0 else 1
+
+def checkExport (args : List String) (silent : Bool) : IO UInt32 := do
   let [exportFile] := args |
     throw <| IO.userError s!"Exactly one export file expected but got: {args}"
   IO.FS.withFile exportFile .read fun handle => do
-    let exportEnv ← LeanExport.parseStream (.ofHandle handle) (requireMetadata := reportRejections)
+    let exportEnv ← LeanExport.parseStream (.ofHandle handle)
     let env ← Lean.mkEmptyEnvironment
     let mut kernelEnv := env.toKernelEnv
     let origConstMap := exportEnv.constMap
     let quotTargets := [`Quot.mk, `Quot.lift, `Quot.ind]
-    if reportRejections then
-      let (_, rejected) ← kernelEnv.replayWithRejections origConstMap exportEnv.installationBlocks
-        exportEnv.installationOrder exportEnv.dependencies
-      let failed := rejected.toArray.map (·.toString (escape := false))
-      IO.println (Json.mkObj [("failed", toJson (failed.qsort (· < ·)))]).compress
-      return if failed.isEmpty then 0 else 1
     -- Adding `Quot` installs the whole family in the kernel.
     let kernelConstMap := quotTargets.foldl (init := origConstMap) (·.erase ·)
     try
@@ -147,9 +207,12 @@ You can also use `leanchecker --fresh Mathlib.Data.Nat.Prime.Basic`
 to replay all the constants (both imported and defined in that file) into a fresh environment.
 This can only be used on a single file.
 
-With `--from-export --report-rejections FILE`, stdout is one JSON object with a `failed` array
-of declaration names. Exit status is 0 if the array is empty, 1 for a nonempty array, and 2
-for an error that prevents checking the export (with no report).
+With `--from-export --report-rejections FILE TARGETS`, read the requested declaration names from
+the JSON array in `TARGETS`. Stdout is one JSON object with `export_sha256`, `targets`, and
+`rejections`. Each target row contains `name` and `verdict` (`accepted`, `rejected`, or `skipped`).
+A rejected or skipped target names the `root` whose diagnostic appears in `rejections`.
+Exit status is 0 if there are no rejections, 1 for a complete report with rejections, and 2 if
+checking could not finish (no report). Add `--fail-fast` to stop at the first rejection.
 `leanchecker --from-export --report-rejections-version` prints the protocol version.
 
 This is not an external verifier, simply a tool to detect "environment hacking".
@@ -162,13 +225,13 @@ unsafe def main (args : List String) : IO UInt32 := do
   let loadExport := "--from-export" ∈ flags
   let silent := "--silent" ∈ flags
   if loadExport && "--report-rejections-version" ∈ flags && args.isEmpty then
-    IO.println "1"
+    IO.println "2"
     return 0
   if "--report-rejections" ∈ flags then
     try
       unless loadExport do
         throw <| IO.userError "--report-rejections requires --from-export"
-      return ← checkExport args silent true
+      return ← reportTargets args ("--fail-fast" ∈ flags)
     catch e =>
       IO.eprintln e
       return 2

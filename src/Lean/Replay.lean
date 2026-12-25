@@ -33,6 +33,7 @@ namespace Replay
 structure Context where
   newConstants : Std.HashMap Name ConstantInfo
   collectRejections : Bool := false
+  failFast : Bool := false
   derivedBlocks : Std.HashMap Name (Array Name) := {}
   dependencies : Std.HashMap Name (Std.HashSet Name) := {}
 
@@ -42,8 +43,8 @@ structure State where
   pending : NameSet := {}
   postponedConstructors : NameSet := {}
   postponedRecursors : NameSet := {}
-  rejected : NameSet := {}
-  blocked : NameSet := {}
+  rejected : Std.HashMap Name String := {}
+  blocked : Std.HashMap Name Name := {}
 
 abbrev M := ReaderT Context <| StateRefT State IO
 
@@ -60,14 +61,11 @@ def isTodo (name : Name) : M Bool := do
 def throwKernelException (ex : Kernel.Exception) : M Unit := do
   throw <| .userError <| (← ex.toMessageData {} |>.toString)
 
-def hasRejectedDependency (deps : NameSet) : M Bool := do
-  let s ← get
-  for n in deps do
-    if s.rejected.contains n || s.blocked.contains n then return true
-  return false
+def rejectionRoot (s : State) (name : Name) : Option Name :=
+  if s.rejected.contains name then some name else s.blocked[name]?
 
-def block (names : Array Name) : M Unit :=
-  modify fun s => { s with blocked := names.foldl (·.insert ·) s.blocked }
+def block (names : Array Name) (root : Name) : M Unit :=
+  modify fun s => { s with blocked := names.foldl (fun blocked name => blocked.insert name root) s.blocked }
 
 /-- Verify a kernel insertion against the records for its complete derived block.
 The persistent-map delta visits only newly inserted constants in ordinary replay. -/
@@ -97,27 +95,32 @@ def addDecl (d : Declaration) (deps : NameSet := {}) (derivedRoot : Option Name 
   let ctx ← read
   let expected := derivedRoot.bind fun root => ctx.derivedBlocks[root]?
   let affected := expected.getD d.getNames.toArray
-  if ctx.collectRejections && (← hasRejectedDependency deps) then
-    return ← block affected
+  if ctx.collectRejections then
+    let s ← get
+    for dependency in deps do
+      if let some root := rejectionRoot s dependency then
+        return ← block affected root
   let before := (← get).env
   match before.addDeclCore 0 0 d (cancelTk? := none) with
   | .ok env =>
     if let some expected := expected then checkDerivedBlock before env expected
     modify fun s => { s with env := env }
   | .error ex =>
-    if !ctx.collectRejections then
+    if !ctx.collectRejections || ctx.failFast then
       throwKernelException ex
     else if let .unknownConstant _ n := ex then
-      if (← get).rejected.contains n || (← get).blocked.contains n then
-        block affected
+      if let some root := rejectionRoot (← get) n then
+        block affected root
       else
         throwKernelException ex
     else if expected.isSome then
       -- A derived block that cannot be reconstructed cannot validate its records.
       throwKernelException ex
     else if isDeclarationRejection ex then
-      modify fun s => { s with rejected := d.getNames.foldl (fun acc n => acc.insert n) s.rejected }
-      block affected
+      let diagnostic ← (ex.toMessageData {}).toString
+      modify fun s =>
+        let rejected := d.getNames.foldl (fun rejected name => rejected.insert name diagnostic) s.rejected
+        { s with rejected }
     else
       throwKernelException ex
 
@@ -159,13 +162,14 @@ partial def replayConstant (name : Name) : M Unit := do
           -- here as we always load all .olean information. We need this case *because* of the module
           -- system -- as we have more data loaded than it, we might encounter duplicate private
           -- theorems where elaboration under the module system would have only one of them in scope.
-          if let some (.thmInfo info') := (← get).env.find? ci.name then
-            if info.name == info'.name &&
-              info.type == info'.type &&
-              info.levelParams == info'.levelParams &&
-              info.all == info'.all
-            then
-              return
+          unless ctx.collectRejections do
+            if let some (.thmInfo info') := (← get).env.find? ci.name then
+              if info.name == info'.name &&
+                info.type == info'.type &&
+                info.levelParams == info'.levelParams &&
+                info.all == info'.all
+              then
+                return
           addDecl (Declaration.thmDecl info) deps
         | .axiomInfo info =>
           addDecl (Declaration.axiomDecl info) deps
@@ -258,7 +262,7 @@ open Replay
 
 def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
     (collectRejections : Bool) (blocks : List (Array Name) := []) (order : Array Name := #[])
-    (dependencies : Std.HashMap Name (Std.HashSet Name) := {}) : IO (Kernel.Environment × NameSet) := do
+    (dependencies : Std.HashMap Name (Std.HashSet Name) := {}) (failFast := false) : IO State := do
   let mut derivedBlocks : Std.HashMap Name (Array Name) := {}
   for names in blocks do
     let some root := names[0]? | throw <| .userError "Empty derived block"
@@ -270,14 +274,14 @@ def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Envi
     if derivedBlocks.contains n || (!ci.isUnsafe && !ci.isPartial) then
       remaining := remaining.insert n
   let (_, s) ← StateRefT'.run (s := { env, remaining }) do
-    ReaderT.run (r := { newConstants, collectRejections, derivedBlocks, dependencies }) do
+    ReaderT.run (r := { newConstants, collectRejections, failFast, derivedBlocks, dependencies }) do
       if collectRejections then
         for n in order do replayConstant n
       else
         for n in remaining do replayConstant n
       checkPostponedConstructors
       checkPostponedRecursors
-  return (s.env, s.rejected)
+  return s
 
 /--
 "Replay" some constants into a `Kernel.Environment`, sending them to the kernel for checking.
@@ -287,14 +291,22 @@ or if there are malformed recursors or constructors for inductive types.
 -/
 public def replay (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment) :
     IO Kernel.Environment :=
-  Prod.fst <$> replayCore newConstants env false
+  (·.env) <$> replayCore newConstants env false
 
-/-- Like `replay`, but accumulates rejected declarations without adding them to the environment.
-    Errors that prevent replay from completing still throw. -/
+/-- Kernel replay results for the requested export. Blocked declarations name an independently
+rejected prerequisite, even when the immediate prerequisite was itself blocked. -/
+public structure ReplayReport where
+  env : Kernel.Environment
+  rejected : Std.HashMap Name String
+  blocked : Std.HashMap Name Name
+
+/-- Replay with validated installation units and record the kernel's decisions. In fail-fast
+mode the first rejection throws. Errors that prevent replay from completing always throw. -/
 public def replayWithRejections (newConstants : Std.HashMap Name ConstantInfo)
     (env : Kernel.Environment) (blocks : List (Array Name)) (order : Array Name)
-    (dependencies : Std.HashMap Name (Std.HashSet Name)) : IO (Kernel.Environment × NameSet) :=
-  replayCore newConstants env true blocks order dependencies
+    (dependencies : Std.HashMap Name (Std.HashSet Name)) (failFast := false) : IO ReplayReport := do
+  let s ← replayCore newConstants env true blocks order dependencies failFast
+  return ⟨s.env, s.rejected, s.blocked⟩
 
 end Kernel.Environment
 
