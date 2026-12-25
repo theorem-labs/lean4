@@ -62,8 +62,9 @@ def getName (nidx : Nat) : M Lean.Name := do
 
 @[inline]
 def addName (nidx : Nat) (n : Lean.Name) : M Unit := do
-  if (← get).nameMap.contains nidx then
-    fail s!"Name index {nidx} bound twice"
+  let state ← get
+  if (state.requireMetadata && nidx != state.nameMap.size) || state.nameMap.contains nidx then
+    fail s!"Invalid name index {nidx}"
   modify fun s => { s with nameMap := s.nameMap.insert nidx n }
 
 @[inline]
@@ -73,8 +74,9 @@ def getLevel (uidx : Nat) : M Lean.Level := do
 
 @[inline]
 def addLevel (uidx : Nat) (l : Lean.Level) : M Unit := do
-  if (← get).levelMap.contains uidx then
-    fail s!"Level index {uidx} bound twice"
+  let state ← get
+  if (state.requireMetadata && uidx != state.levelMap.size) || state.levelMap.contains uidx then
+    fail s!"Invalid level index {uidx}"
   modify fun s => { s with levelMap := s.levelMap.insert uidx l }
 
 @[inline]
@@ -84,8 +86,9 @@ def getExpr (eidx : Nat) : M Lean.Expr := do
 
 @[inline]
 def addExpr (eidx : Nat) (e : Lean.Expr) : M Unit := do
-  if (← get).exprMap.contains eidx then
-    fail s!"Expr index {eidx} bound twice"
+  let state ← get
+  if (state.requireMetadata && eidx != state.exprMap.size) || state.exprMap.contains eidx then
+    fail s!"Invalid expression index {eidx}"
   modify fun s => { s with exprMap := s.exprMap.insert eidx e }
 
 @[inline]
@@ -459,16 +462,21 @@ def parseRecInfo (json : Json) : M Unit := do
   }
 
 def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
-  if types.isEmpty then fail "Empty inductive block"
-  let members := Std.HashSet.ofArray types
-  let sameMembers (names : List Name) :=
-    names.length == members.size && (Std.HashSet.ofArray names.toArray).size == members.size &&
-      names.all members.contains
+  let some root := types[0]? | fail "Empty inductive block"
+  let members := types.toList
   let constants := (← get).constMap
+  let some (ConstantInfo.inductInfo rootInfo) := constants[root]? | fail "Invalid inductive block root"
+  unless recs.size == types.size + rootInfo.numNested do
+    fail "Inductive block is missing or has extra recursors"
+  let mut expectedRecursors := Std.HashSet.ofArray (types.map (fun n => Name.str n "rec"))
+  -- The kernel names nested auxiliary recursors after the first mutual member.
+  for i in [0:rootInfo.numNested] do
+    expectedRecursors := expectedRecursors.insert (.str root s!"rec_{i + 1}")
   let mut owners : Std.HashMap Name Name := {}
   for name in types do
     let some (.inductInfo info) := constants[name]? | fail "Invalid inductive member"
-    unless sameMembers info.all do fail s!"Invalid mutual membership for '{name}'"
+    unless info.all == members && info.numNested == rootInfo.numNested do
+      fail s!"Invalid mutual membership for '{name}'"
     for ctor in info.ctors do
       if owners.contains ctor then fail s!"Repeated constructor '{ctor}' in inductive block"
       owners := owners.insert ctor name
@@ -478,7 +486,8 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
     unless owners[name]? == some info.induct do fail s!"Invalid constructor owner for '{name}'"
   for name in recs do
     let some (.recInfo info) := constants[name]? | fail "Invalid recursor"
-    unless sameMembers info.all do fail s!"Invalid recursor membership for '{name}'"
+    unless info.all == members && expectedRecursors.contains name do
+      fail s!"Invalid recursor membership for '{name}'"
 
 def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   let some (.arr types) := data["types"]? | fail s!"Inductive invalid, no `types`"
