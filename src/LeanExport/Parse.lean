@@ -9,6 +9,7 @@ prelude
 public import Std.Data.HashMap
 public import Lean.Declaration
 import Init.Data.Array.GetLit
+import Init.Data.String.Legacy
 import Init.Data.String.Search
 import Init.Data.String.TakeDrop
 import Init.System.IO
@@ -112,6 +113,67 @@ def pushExprChildren (e : Expr) (pending : List Expr) : List Expr :=
   | .mdata _ body | .proj _ _ body => body :: pending
   | _ => pending
 
+inductive KernelRequirement where
+  | constant (name : Name)
+  | constructors (name : Name)
+
+structure KernelPrerequisites where
+  quot : Std.HashMap Name (List KernelRequirement) := {}
+  reducers : Std.HashMap Name (List KernelRequirement) := {}
+  nat : List KernelRequirement := []
+  string : List KernelRequirement := []
+  projection : Bool := false
+  deriving Inhabited
+
+def kernelPrerequisiteRows : String :=
+r#"quot Quot Eq @ctors:Eq
+quot Quot.mk Quot
+quot Quot.lift Quot.mk
+quot Quot.ind Quot.lift
+literal nat Nat Nat.zero Nat.succ
+literal string String String.ofList Char Char.ofNat List List.nil List.cons Nat Nat.zero Nat.succ
+projection structure @structure @ctors:structure
+reducer Nat.beq Bool Bool.true Bool.false
+reducer Nat.ble Bool Bool.true Bool.false
+"#
+
+def prerequisiteName (text : String) : Name :=
+  (text.splitOn ".").foldl Name.str .anonymous
+
+def kernelPrerequisites : KernelPrerequisites := Id.run do
+  let mut table : KernelPrerequisites := {}
+  for line in kernelPrerequisiteRows.splitOn "\n" do
+    if line.isEmpty then continue
+    let category :: trigger :: entries := line.splitOn " " | panic! "Invalid kernel prerequisite row"
+    let requirements : List KernelRequirement := entries.map fun entry =>
+      if entry.startsWith "@ctors:" then .constructors (prerequisiteName (entry.drop 7).copy)
+      else .constant (prerequisiteName entry)
+    match category, trigger with
+    | "quot", name => table := { table with quot := table.quot.insert (prerequisiteName name) requirements }
+    | "reducer", name => table := { table with reducers := table.reducers.insert (prerequisiteName name) requirements }
+    | "literal", "nat" => table := { table with nat := requirements }
+    | "literal", "string" => table := { table with string := requirements }
+    | "projection", "structure" =>
+      if entries != ["@structure", "@ctors:structure"] then panic! "Invalid projection prerequisite row"
+      table := { table with projection := true }
+    | _, _ => panic! "Unknown kernel prerequisite row"
+  return table
+
+def checkPrerequisites (declaration : Name) (unavailable : Std.HashSet Name)
+    (requirements : List KernelRequirement) : M Unit := do
+  if requirements.isEmpty then return
+  let constants := (← get).constMap
+  let check (name : Name) := do
+    if unavailable.contains name || !constants.contains name then
+      fail s!"Invalid export dependency: '{declaration}' requires earlier kernel prerequisite '{name}'"
+  for requirement in requirements do
+    match requirement with
+    | .constant name => check name
+    | .constructors name =>
+      check name
+      if let some (.inductInfo info) := constants[name]? then
+        info.ctors.forM check
+
 partial def checkDependencies (declaration : Name) (unavailable : Std.HashSet Name)
     (pending : List Expr) : M Unit := do
   let e :: rest := pending | return
@@ -123,6 +185,14 @@ partial def checkDependencies (declaration : Name) (unavailable : Std.HashSet Na
   if let some name := dependency then
     if unavailable.contains name || !(← get).constMap.contains name then
       fail s!"Invalid export dependency: '{declaration}' references '{name}' before it is declared"
+  let requirements := match e with
+    | .const name _ => kernelPrerequisites.reducers[name]?.getD []
+    | .lit (.natVal _) => kernelPrerequisites.nat
+    | .lit (.strVal _) => kernelPrerequisites.string
+    | .proj name _ _ =>
+      if kernelPrerequisites.projection then [.constructors name] else []
+    | _ => []
+  checkPrerequisites declaration unavailable requirements
   -- The permitted declarations only grow between walks, including within a block.
   modify fun s => { s with checkedDependencies := s.checkedDependencies.insert e }
   checkDependencies declaration unavailable (pushExprChildren e rest)
@@ -132,6 +202,8 @@ def addConst (name : Lean.Name) (d : Lean.ConstantInfo) : M Unit := do
   if (← get).constMap.contains name then
     fail s!"Duplicate declaration: {name}"
   if (← get).requireMetadata then
+    if let .quotInfo _ := d then
+      checkPrerequisites name {} (kernelPrerequisites.quot[name]?.getD [])
     let roots := match d with
       | .defnInfo info => [info.type, info.value]
       | .thmInfo info => [info.type, info.value]
