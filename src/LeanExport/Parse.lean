@@ -32,6 +32,7 @@ public structure ExportedEnv where
   constOrder : Array Lean.Name
   /-- Each inductive type, constructor and recursor maps to the first type in its export record. -/
   inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
+  dependencies : Std.HashMap Lean.Name (Std.HashSet Lean.Name) := {}
   deriving Inhabited
 
 namespace Parse
@@ -50,7 +51,7 @@ structure State where
   trackInductiveBlocks : Bool := false
   requireMetadata : Bool := false
   inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
-  checkedDependencies : Std.HashSet Expr := {}
+  dependencies : Std.HashMap Name (Std.HashSet Name) := {}
 
 abbrev M := StateT State <| IO
 
@@ -159,32 +160,40 @@ def kernelPrerequisites : KernelPrerequisites := Id.run do
     | _, _ => panic! "Unknown kernel prerequisite row"
   return table
 
-def checkPrerequisites (declaration : Name) (unavailable : Std.HashSet Name)
-    (requirements : List KernelRequirement) : M Unit := do
-  if requirements.isEmpty then return
+def addPrerequisites (declaration : Name) (unavailable : Std.HashSet Name)
+    (requirements : List KernelRequirement) (deps : Std.HashSet Name) : M (Std.HashSet Name) := do
+  if requirements.isEmpty then return deps
   let constants := (← get).constMap
   let check (name : Name) := do
     if unavailable.contains name || !constants.contains name then
       fail s!"Invalid export dependency: '{declaration}' requires earlier kernel prerequisite '{name}'"
+  let mut deps := deps
   for requirement in requirements do
-    match requirement with
-    | .constant name => check name
-    | .constructors name =>
-      check name
+    let name := match requirement with
+      | .constant name | .constructors name => name
+    check name
+    deps := deps.insert name
+    if let .constructors _ := requirement then
       if let some (.inductInfo info) := constants[name]? then
-        info.ctors.forM check
+        for ctor in info.ctors do
+          check ctor
+          deps := deps.insert ctor
+  return deps
 
-partial def checkDependencies (declaration : Name) (unavailable : Std.HashSet Name)
-    (pending : List Expr) : M Unit := do
-  let e :: rest := pending | return
-  if (← get).checkedDependencies.contains e then
-    return ← checkDependencies declaration unavailable rest
+partial def expressionDependencies (declaration : Name) (unavailable : Std.HashSet Name)
+    (pending : List Expr) (visited : Std.HashSet Expr) (deps : Std.HashSet Name) :
+    M (Std.HashSet Name) := do
+  let e :: rest := pending | return deps
+  if visited.contains e then
+    return ← expressionDependencies declaration unavailable rest visited deps
+  let mut deps := deps
   let dependency := match e with
     | .const name _ | .proj name _ _ => some name
     | _ => none
   if let some name := dependency then
     if unavailable.contains name || !(← get).constMap.contains name then
       fail s!"Invalid export dependency: '{declaration}' references '{name}' before it is declared"
+    deps := deps.insert name
   let requirements := match e with
     | .const name _ => kernelPrerequisites.reducers[name]?.getD []
     | .lit (.natVal _) => kernelPrerequisites.nat
@@ -192,25 +201,34 @@ partial def checkDependencies (declaration : Name) (unavailable : Std.HashSet Na
     | .proj name _ _ =>
       if kernelPrerequisites.projection then [.constructors name] else []
     | _ => []
-  checkPrerequisites declaration unavailable requirements
-  -- The permitted declarations only grow between walks, including within a block.
-  modify fun s => { s with checkedDependencies := s.checkedDependencies.insert e }
-  checkDependencies declaration unavailable (pushExprChildren e rest)
+  deps ← addPrerequisites declaration unavailable requirements deps
+  expressionDependencies declaration unavailable (pushExprChildren e rest) (visited.insert e) deps
+
+def recordDependencies (d : ConstantInfo) (unavailable : Std.HashSet Name) : M Unit := do
+  let roots := match d with
+    | .defnInfo info => [info.type, info.value]
+    | .thmInfo info => [info.type, info.value]
+    | .opaqueInfo info => [info.type, info.value]
+    | _ => [d.type]
+  let mut deps ← expressionDependencies d.name unavailable roots {} {}
+  match d with
+  | .quotInfo _ =>
+    deps ← addPrerequisites d.name unavailable (kernelPrerequisites.quot[d.name]?.getD []) deps
+  | .recInfo info =>
+    -- Rule targets already passed owner validation; rule bodies see the complete block.
+    deps := info.rules.foldl (fun deps rule => deps.insert rule.ctor) deps
+    deps ← expressionDependencies d.name {} (info.rules.map (·.rhs)) {} deps
+  | _ => pure ()
+  modify fun s => { s with dependencies := s.dependencies.insert d.name deps }
 
 @[inline]
 def addConst (name : Lean.Name) (d : Lean.ConstantInfo) : M Unit := do
   if (← get).constMap.contains name then
     fail s!"Duplicate declaration: {name}"
   if (← get).requireMetadata then
-    if let .quotInfo _ := d then
-      checkPrerequisites name {} (kernelPrerequisites.quot[name]?.getD [])
-    let roots := match d with
-      | .defnInfo info => [info.type, info.value]
-      | .thmInfo info => [info.type, info.value]
-      | .opaqueInfo info => [info.type, info.value]
-      | .inductInfo _ | .ctorInfo _ | .recInfo _ => []
-      | _ => [d.type]
-    checkDependencies name {} roots
+    match d with
+    | .inductInfo _ | .ctorInfo _ | .recInfo _ => pure ()
+    | _ => recordDependencies d {}
   modify fun s => {
     s with
       constMap := s.constMap.insert name d
@@ -672,22 +690,17 @@ def validateInductiveBlock (types ctors recs : Array Name) : M Unit := do
   let mut unavailable := Std.HashSet.ofArray (types ++ ctors ++ recs)
   for name in types do
     let some info := constants[name]? | fail "Invalid inductive member"
-    checkDependencies name unavailable [info.type]
+    recordDependencies info unavailable
   for name in types do
     unavailable := unavailable.erase name
   for name in ctors do
     let some info := constants[name]? | fail "Invalid constructor"
-    checkDependencies name unavailable [info.type]
+    recordDependencies info unavailable
   for name in ctors do
     unavailable := unavailable.erase name
   for name in recs do
     let some info := constants[name]? | fail "Invalid recursor"
-    checkDependencies name unavailable [info.type]
-  -- All generated recursors may appear in a computation rule of this block.
-  for name in recs do
-    let some (.recInfo info) := constants[name]? | fail "Invalid recursor"
-    for rule in info.rules do
-      checkDependencies name {} [rule.rhs]
+    recordDependencies info unavailable
 
 def parseInductive (data : Std.TreeMap.Raw String Json) : M Unit := do
   let some (.arr types) := data["types"]? | fail s!"Inductive invalid, no `types`"
@@ -779,11 +792,12 @@ end Parse
 public def parseStream (stream : IO.FS.Stream) (trackInductiveBlocks := false)
     (requireMetadata := false) : IO ExportedEnv := do
   let (_, state) ← StateT.run (Parse.parseFile requireMetadata) { stream, trackInductiveBlocks, requireMetadata }
-  let { constMap, constOrder, inductiveBlocks, .. } := state
+  let { constMap, constOrder, inductiveBlocks, dependencies, .. } := state
   return {
     constMap,
     constOrder,
     inductiveBlocks,
+    dependencies
   }
 
 -- We cannot turn pure Strings into Streams?

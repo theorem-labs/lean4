@@ -35,6 +35,7 @@ structure Context where
   collectRejections : Bool := false
   derivedOwners : Std.HashMap Name Name := {}
   derivedBlocks : Std.HashMap Name (Array Name) := {}
+  dependencies : Std.HashMap Name (Std.HashSet Name) := {}
 
 structure State where
   env : Kernel.Environment
@@ -121,6 +122,21 @@ def addDecl (d : Declaration) (deps : NameSet := {}) (derivedRoot : Option Name 
     else
       throwKernelException ex
 
+def declarationDependencies (ci : ConstantInfo) : M NameSet := do
+  let ctx ← read
+  if !ctx.collectRejections then
+    return ci.getUsedConstantsAsSet
+  let members := ctx.derivedBlocks[ci.name]?.getD #[ci.name]
+  let internal := Std.HashSet.ofArray members
+  let mut result : NameSet := {}
+  for member in members do
+    let some deps := ctx.dependencies[member]? |
+      throw <| .userError s!"Missing validated dependencies for '{member}'"
+    for dependency in deps do
+      unless internal.contains dependency do
+        result := result.insert dependency
+  return result
+
 mutual
 /--
 Check if a `Name` still needs to be processed (i.e. is in `remaining`).
@@ -140,7 +156,7 @@ partial def replayConstant (name : Name) : M Unit := do
         modify fun s => { s with pending := s.pending.erase name }
         return
     let some ci := ctx.newConstants[name]? | unreachable!
-    let deps := ci.getUsedConstantsAsSet
+    let deps ← declarationDependencies ci
     replayConstants deps
     -- Check that this name is still pending: a mutual block may have taken care of it.
     if (← get).pending.contains name then
@@ -186,15 +202,16 @@ partial def replayConstant (name : Name) : M Unit := do
               { s with remaining := s.remaining.erase member.name, pending := s.pending.erase member.name }
           -- Make sure we are really finished with the constructors.
           let mut blockDeps := deps
-          for (member, _) in members do
-            let refs := member.type.getUsedConstantsAsSet
-            replayConstants refs
-            blockDeps := blockDeps ++ refs
-          for (_, ctors) in members do
-            for ctor in ctors do
-              let refs := ctor.type.getUsedConstantsAsSet
+          if !ctx.collectRejections then
+            for (member, _) in members do
+              let refs := member.type.getUsedConstantsAsSet
               replayConstants refs
               blockDeps := blockDeps ++ refs
+            for (_, ctors) in members do
+              for ctor in ctors do
+                let refs := ctor.type.getUsedConstantsAsSet
+                replayConstants refs
+                blockDeps := blockDeps ++ refs
           let types : List InductiveType := members.map fun ⟨member, ctors⟩ =>
             { name := member.name
               type := member.type
@@ -209,10 +226,11 @@ partial def replayConstant (name : Name) : M Unit := do
         | .recInfo info =>
           modify fun s => { s with postponedRecursors := s.postponedRecursors.insert info.name }
         | .quotInfo _ =>
-          -- `Quot.lift` and `Quot.ind` have types that reference `Eq`,
-          -- so we need to ensure `Eq` is replayed before adding the quotient declaration.
-          replayConstant `Eq
-          addDecl Declaration.quotDecl (deps.insert `Eq) (some name)
+          if ctx.collectRejections then
+            addDecl Declaration.quotDecl deps (some name)
+          else
+            replayConstant `Eq
+            addDecl Declaration.quotDecl (deps.insert `Eq) (some name)
         modify fun s => { s with pending := s.pending.erase name }
       catch ex =>
         throw <| .userError s!"while replaying declaration '{name}':\n{ex}"
@@ -250,7 +268,8 @@ end Replay
 open Replay
 
 def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
-    (collectRejections : Bool) (blocks : List (Array Name) := []) : IO (Kernel.Environment × NameSet) := do
+    (collectRejections : Bool) (blocks : List (Array Name) := []) (order : Array Name := #[])
+    (dependencies : Std.HashMap Name (Std.HashSet Name) := {}) : IO (Kernel.Environment × NameSet) := do
   let mut derivedOwners : Std.HashMap Name Name := {}
   let mut derivedBlocks : Std.HashMap Name (Array Name) := {}
   for names in blocks do
@@ -265,9 +284,11 @@ def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Envi
     if derivedOwners.contains n || (!ci.isUnsafe && !ci.isPartial) then
       remaining := remaining.insert n
   let (_, s) ← StateRefT'.run (s := { env, remaining }) do
-    ReaderT.run (r := { newConstants, collectRejections, derivedOwners, derivedBlocks }) do
-      for n in remaining do
-        replayConstant n
+    ReaderT.run (r := { newConstants, collectRejections, derivedOwners, derivedBlocks, dependencies }) do
+      if collectRejections then
+        for n in order do replayConstant n
+      else
+        for n in remaining do replayConstant n
       checkPostponedConstructors
       checkPostponedRecursors
   return (s.env, s.rejected)
@@ -285,8 +306,9 @@ public def replay (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.E
 /-- Like `replay`, but accumulates rejected declarations without adding them to the environment.
     Errors that prevent replay from completing still throw. -/
 public def replayWithRejections (newConstants : Std.HashMap Name ConstantInfo)
-    (env : Kernel.Environment) (blocks : List (Array Name)) : IO (Kernel.Environment × NameSet) :=
-  replayCore newConstants env true blocks
+    (env : Kernel.Environment) (blocks : List (Array Name)) (order : Array Name)
+    (dependencies : Std.HashMap Name (Std.HashSet Name)) : IO (Kernel.Environment × NameSet) :=
+  replayCore newConstants env true blocks order dependencies
 
 end Kernel.Environment
 

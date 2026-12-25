@@ -86,7 +86,7 @@ def checkExport (args : List String) (silent : Bool) (reportRejections := false)
           match origConstMap[name]? with | some (.quotInfo _) => true | _ => false) do
           throw <| IO.userError "Incomplete or invalid quotient block"
         blocks := quotNames :: blocks
-      let (_, rejected) ← kernelEnv.replayWithRejections origConstMap blocks
+      let (_, rejected) ← kernelEnv.replayWithRejections origConstMap blocks exportEnv.constOrder exportEnv.dependencies
       let failed := rejected.toArray.map (·.toString (escape := false))
       IO.println (Json.mkObj [("failed", toJson (failed.qsort (· < ·)))]).compress
       return if failed.isEmpty then 0 else 1
