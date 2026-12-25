@@ -62,34 +62,19 @@ def checkExport (args : List String) (silent : Bool) (reportRejections := false)
   let [exportFile] := args |
     throw <| IO.userError s!"Exactly one export file expected but got: {args}"
   IO.FS.withFile exportFile .read fun handle => do
-    let exportEnv ← LeanExport.parseStream (.ofHandle handle)
-      (trackInductiveBlocks := reportRejections) (requireMetadata := reportRejections)
+    let exportEnv ← LeanExport.parseStream (.ofHandle handle) (requireMetadata := reportRejections)
     let env ← Lean.mkEmptyEnvironment
     let mut kernelEnv := env.toKernelEnv
     let origConstMap := exportEnv.constMap
-    -- Lean's kernel interprets just the addition of `Quot as adding all of these so adding them
-    -- multiple times leads to errors.
     let quotTargets := [`Quot.mk, `Quot.lift, `Quot.ind]
-    let kernelConstMap := quotTargets.foldl (init := origConstMap) (·.erase ·)
     if reportRejections then
-      let mut inductives : Std.HashMap Name (Array Name) := {}
-      let mut quotCount := 0
-      for name in exportEnv.constOrder do
-        if let some root := exportEnv.inductiveBlocks[name]? then
-          inductives := inductives.insert root ((inductives[root]?.getD #[]).push name)
-        if let some (.quotInfo _) := origConstMap[name]? then
-          quotCount := quotCount + 1
-      let mut blocks := inductives.toList.map Prod.snd
-      if quotCount != 0 then
-        let quotNames := (`Quot :: quotTargets).toArray
-        unless quotCount == quotNames.size && quotNames.all (fun name =>
-          match origConstMap[name]? with | some (.quotInfo _) => true | _ => false) do
-          throw <| IO.userError "Incomplete or invalid quotient block"
-        blocks := quotNames :: blocks
-      let (_, rejected) ← kernelEnv.replayWithRejections origConstMap blocks exportEnv.constOrder exportEnv.dependencies
+      let (_, rejected) ← kernelEnv.replayWithRejections origConstMap exportEnv.installationBlocks
+        exportEnv.installationOrder exportEnv.dependencies
       let failed := rejected.toArray.map (·.toString (escape := false))
       IO.println (Json.mkObj [("failed", toJson (failed.qsort (· < ·)))]).compress
       return if failed.isEmpty then 0 else 1
+    -- Adding `Quot` installs the whole family in the kernel.
+    let kernelConstMap := quotTargets.foldl (init := origConstMap) (·.erase ·)
     try
       kernelEnv ← kernelEnv.replay kernelConstMap
       println "Lean default kernel accepts the solution" silent

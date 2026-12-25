@@ -32,6 +32,8 @@ public structure ExportedEnv where
   constOrder : Array Lean.Name
   /-- Each inductive type, constructor and recursor maps to the first type in its export record. -/
   inductiveBlocks : Std.HashMap Lean.Name Lean.Name := {}
+  installationBlocks : List (Array Lean.Name) := []
+  installationOrder : Array Lean.Name := #[]
   dependencies : Std.HashMap Lean.Name (Std.HashSet Lean.Name) := {}
   deriving Inhabited
 
@@ -210,15 +212,17 @@ def recordDependencies (d : ConstantInfo) (unavailable : Std.HashSet Name) : M U
     | .thmInfo info => [info.type, info.value]
     | .opaqueInfo info => [info.type, info.value]
     | _ => [d.type]
-  let mut deps ← expressionDependencies d.name unavailable roots {} {}
-  match d with
-  | .quotInfo _ =>
-    deps ← addPrerequisites d.name unavailable (kernelPrerequisites.quot[d.name]?.getD []) deps
-  | .recInfo info =>
-    -- Rule targets already passed owner validation; rule bodies see the complete block.
-    deps := info.rules.foldl (fun deps rule => deps.insert rule.ctor) deps
-    deps ← expressionDependencies d.name {} (info.rules.map (·.rhs)) {} deps
-  | _ => pure ()
+  let refs ← expressionDependencies d.name unavailable roots {} {}
+  let deps ← match d with
+    | .quotInfo _ =>
+      -- The kernel installs the quotient primitives from its fixed prerequisites.
+      addPrerequisites d.name unavailable (kernelPrerequisites.quot[d.name]?.getD []) {}
+    | .recInfo info => do
+      -- Rule targets already passed owner validation. The exported rules and
+      -- recursor types are compared with the kernel's output after installation.
+      let _ ← expressionDependencies d.name {} (info.rules.map (·.rhs)) {} {}
+      pure {}
+    | _ => pure refs
   modify fun s => { s with dependencies := s.dependencies.insert d.name deps }
 
 @[inline]
@@ -787,16 +791,80 @@ def parseFile (requireMetadata : Bool) : M Unit := do
   parseItems
   if requireMetadata && (← get).constOrder.isEmpty then
     fail "Export contains no declarations"
+
+def installationPlan (state : State) :
+    IO (List (Array Name) × Array Name × Std.HashMap Name (Std.HashSet Name)) := do
+  let mut members : Array (Array Name) := #[]
+  let mut roots : Std.HashMap Name Nat := {}
+  let mut owners : Std.HashMap Name Nat := {}
+  let mut quotient : Std.HashSet Name := {}
+  for name in state.constOrder do
+    let root := match state.constMap[name]? with
+      | some (.quotInfo _) => `Quot
+      | _ => state.inductiveBlocks[name]?.getD name
+    if let some (.quotInfo _) := state.constMap[name]? then
+      quotient := quotient.insert name
+    let index := roots[root]?.getD members.size
+    if index == members.size then
+      roots := roots.insert root index
+      members := members.push #[]
+    members := members.modify index (·.push name)
+    owners := owners.insert name index
+  unless quotient.isEmpty || quotient.size == 4 &&
+    ([`Quot, `Quot.mk, `Quot.lift, `Quot.ind].all quotient.contains) do
+    throw <| .userError "Incomplete or invalid quotient installation unit"
+
+  let mut blocks := []
+  let mut dependencies : Std.HashMap Name (Std.HashSet Name) := {}
+  let mut dependents : Array (Array Nat) := Array.replicate members.size #[]
+  let mut remaining := Array.replicate members.size 0
+  let mut ready : Array Nat := #[]
+  for index in [:members.size] do
+    let names := members[index]!
+    let root := names[0]!
+    if names.size > 1 then blocks := names :: blocks
+    let mut unitDeps : Std.HashSet Nat := {}
+    for name in names do
+      let some refs := state.dependencies[name]? |
+        throw <| .userError s!"Missing validated dependencies for '{name}'"
+      for reference in refs do
+        let some dependency := owners[reference]? |
+          throw <| .userError s!"Missing installation unit for '{reference}'"
+        unless dependency == index do unitDeps := unitDeps.insert dependency
+    let mut dependencyNames : Std.HashSet Name := {}
+    for dependency in unitDeps do
+      dependents := dependents.modify dependency (·.push index)
+      dependencyNames := dependencyNames.insert members[dependency]![0]!
+    remaining := remaining.set! index unitDeps.size
+    dependencies := dependencies.insert root dependencyNames
+    if unitDeps.isEmpty then ready := ready.push index
+  let mut order := #[]
+  while order.size < ready.size do
+    let index := ready[order.size]!
+    order := order.push members[index]![0]!
+    for dependent in dependents[index]! do
+      let count := remaining[dependent]! - 1
+      remaining := remaining.set! dependent count
+      if count == 0 then ready := ready.push dependent
+  unless order.size == members.size do
+    throw <| .userError "Invalid export dependency: cycle between installation units"
+  return (blocks, order, dependencies)
+
 end Parse
 
 public def parseStream (stream : IO.FS.Stream) (trackInductiveBlocks := false)
     (requireMetadata := false) : IO ExportedEnv := do
-  let (_, state) ← StateT.run (Parse.parseFile requireMetadata) { stream, trackInductiveBlocks, requireMetadata }
-  let { constMap, constOrder, inductiveBlocks, dependencies, .. } := state
+  let (_, state) ← StateT.run (Parse.parseFile requireMetadata)
+    { stream, trackInductiveBlocks := trackInductiveBlocks || requireMetadata, requireMetadata }
+  let { constMap, constOrder, inductiveBlocks, .. } := state
+  let (installationBlocks, installationOrder, dependencies) ←
+    if requireMetadata then Parse.installationPlan state else pure ([], #[], {})
   return {
     constMap,
     constOrder,
     inductiveBlocks,
+    installationBlocks,
+    installationOrder,
     dependencies
   }
 

@@ -33,7 +33,6 @@ namespace Replay
 structure Context where
   newConstants : Std.HashMap Name ConstantInfo
   collectRejections : Bool := false
-  derivedOwners : Std.HashMap Name Name := {}
   derivedBlocks : Std.HashMap Name (Array Name) := {}
   dependencies : Std.HashMap Name (Std.HashSet Name) := {}
 
@@ -126,15 +125,10 @@ def declarationDependencies (ci : ConstantInfo) : M NameSet := do
   let ctx ← read
   if !ctx.collectRejections then
     return ci.getUsedConstantsAsSet
-  let members := ctx.derivedBlocks[ci.name]?.getD #[ci.name]
-  let internal := Std.HashSet.ofArray members
+  let some deps := ctx.dependencies[ci.name]? |
+    throw <| .userError s!"Missing validated installation dependencies for '{ci.name}'"
   let mut result : NameSet := {}
-  for member in members do
-    let some deps := ctx.dependencies[member]? |
-      throw <| .userError s!"Missing validated dependencies for '{member}'"
-    for dependency in deps do
-      unless internal.contains dependency do
-        result := result.insert dependency
+  for dependency in deps do result := result.insert dependency
   return result
 
 mutual
@@ -150,14 +144,9 @@ and add it to the environment.
 partial def replayConstant (name : Name) : M Unit := do
   if ← isTodo name then
     let ctx ← read
-    if let some root := ctx.derivedOwners[name]? then
-      if root != name then
-        replayConstant root
-        modify fun s => { s with pending := s.pending.erase name }
-        return
     let some ci := ctx.newConstants[name]? | unreachable!
     let deps ← declarationDependencies ci
-    replayConstants deps
+    unless ctx.collectRejections do replayConstants deps
     -- Check that this name is still pending: a mutual block may have taken care of it.
     if (← get).pending.contains name then
       try
@@ -270,21 +259,18 @@ open Replay
 def replayCore (newConstants : Std.HashMap Name ConstantInfo) (env : Kernel.Environment)
     (collectRejections : Bool) (blocks : List (Array Name) := []) (order : Array Name := #[])
     (dependencies : Std.HashMap Name (Std.HashSet Name) := {}) : IO (Kernel.Environment × NameSet) := do
-  let mut derivedOwners : Std.HashMap Name Name := {}
   let mut derivedBlocks : Std.HashMap Name (Array Name) := {}
   for names in blocks do
     let some root := names[0]? | throw <| .userError "Empty derived block"
     derivedBlocks := derivedBlocks.insert root names
-    for n in names do
-      derivedOwners := derivedOwners.insert n root
   let mut remaining : NameSet := ∅
   for (n, ci) in newConstants.toList do
     -- We skip unsafe constants, and also partial constants.
     -- Later we may want to handle partial constants.
-    if derivedOwners.contains n || (!ci.isUnsafe && !ci.isPartial) then
+    if derivedBlocks.contains n || (!ci.isUnsafe && !ci.isPartial) then
       remaining := remaining.insert n
   let (_, s) ← StateRefT'.run (s := { env, remaining }) do
-    ReaderT.run (r := { newConstants, collectRejections, derivedOwners, derivedBlocks, dependencies }) do
+    ReaderT.run (r := { newConstants, collectRejections, derivedBlocks, dependencies }) do
       if collectRejections then
         for n in order do replayConstant n
       else
