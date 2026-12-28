@@ -14,14 +14,16 @@ def check (ok : Bool) (what : String) : IO Unit :=
     moduleDigest := default
     closure := default
     importedClosures := #[]
-    own := {}
     providesDigest := default
-    provides := (#[], #[])
-    indirect := #[]
-    providedIds := .mk fun _ => #[]
-    indirectIds := .mk fun _ => #[]
-    kernelLows := .mk fun _ => #[]
-    specKeys := #[]
+    deferred := .kept (.pure (.ok {
+      own := {}
+      provides := (#[], #[])
+      indirect := #[]
+      providedIds := .mk fun _ => #[]
+      indirectIds := .mk fun _ => #[]
+      kernelLows := .mk fun _ => #[]
+      specKeys := #[]
+    }))
   }
   let oleanStamp : FileStamp := { (default : FileStamp) with ino := 2 }
   let f ← ImportFact.make "kept.olean" false "kept.usekey" default (some (some default, imp, true))

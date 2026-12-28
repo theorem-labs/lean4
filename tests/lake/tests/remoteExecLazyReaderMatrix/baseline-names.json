@@ -1,0 +1,19 @@
+{
+ "names": {
+  "128780db6c6b44d7.ilean": "T.A.ilean",
+  "1993f90dd18b2706.c": "T.B.c",
+  "2f9afc5738c693a9.ilean": "T.B.ilean",
+  "4013e265d0a63745.olean": "T.A.olean",
+  "422652e96cd6c9dd.ilean": "T.A.ilean",
+  "42be80d7219a9267.ilean": "T.C.ilean",
+  "550e0fa435a44b1a.olean": "T.C.olean",
+  "695acc901428d979.olean": "T.B.olean",
+  "a897b63b7040e7fb.c": "T.A.c",
+  "b1d3360200919bf9.ilean": "T.A.ilean",
+  "bbb791c6fb75f027.c": "T.A.c",
+  "d622b56b7ac4065b.olean": "T.A.olean",
+  "fe5ec683382e7d42.c": "T.C.c",
+  "ffdb47f50067de7a.c": "T.A.c"
+ },
+ "note": "The module output whose bytes each content hash in the artifact names of baseline.jsonl's records holds, at the toolchain that took them (L22_TC v4.36-machcsl-r23): each is the descriptor of that output in the traces of the same cell's trees in runs lbp-l22-laketests-full-20261221t011744z-e64391 (#28) and lbp-l22-laketests-full-20261221t011743z-7771c6 (#41), which agree"
+}

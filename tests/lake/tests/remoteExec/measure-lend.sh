@@ -3,8 +3,10 @@
 #
 # Builds N independent modules in service mode against the fake daemon, answering requests
 # concurrently with SLEEP_MS of latency per action, with WORKERS Lake workers (LEAN_NUM_THREADS).
-# A client that lends its build worker while it waits keeps about N requests in flight and takes
-# about one latency; one that does not keeps WORKERS in flight and takes N / WORKERS latencies.
+# A module's job waits for the service's answer holding no worker (its code after the wait runs as a
+# task once the answer comes), so the build keeps about N requests in flight and takes about one
+# latency; jobs that held their worker while they waited would keep WORKERS in flight and take
+# N / WORKERS latencies.
 # Not part of the suite. Run it as the suite runs tests, from tests/lake:
 #   LAKE=$PWD/.lake/build/bin/lake ./run_test.sh tests/remoteExec   # once, to check the build
 #   "$LAKE" env bash tests/remoteExec/measure-lend.sh 32 500 2

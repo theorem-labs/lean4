@@ -447,3 +447,76 @@ usepack_set() {
   usepack_write "$pack" "${files[@]}"
   rm -rf -- "$t"
 }
+
+# lake_plugin: sets the array LAKE_PLUGIN_ARGS to the `lean` arguments that load the shared library of the Lake under
+# test and initialize every Lake module. The library is found beside the Lake binary (in `lib/lean`, where a toolchain
+# has it, or `lib`, where a package's build puts its shared libraries) as the one whose file's stem, less `lib` and
+# `_shared`, is `Lake` or ends in `_Lake` (`libLake_shared` in a toolchain; `liblake_Lake` in tests/lake's own build,
+# whose package is `lake`), and which exports the initializer of `Lake.All`, that stem with `_All`:
+# `initialize_Lake_All` or `initialize_lake_Lake_All`. `Lake.All` imports every Lake module, so its initializer runs
+# every module's, `builtin_initialize` declarations included; `Lake`'s own covers only part of Lake (not `Lake.Load` or
+# `Lake.CLI`). The library is loaded with `--plugin=FILE=INITIALIZER`. A toolchain's library also holds `LeanExport`,
+# but a package's build puts each `lean_lib` in a library of its own and links none into another, so first each other
+# library of the same package (stem `<package>_*`, in the same directory) that defines an initializer of the package
+# (`initialize_<package>_*`) that the Lake library leaves undefined (`liblake_LeanExport`) is loaded with
+# `--load-dynlib`, which makes its symbols global and runs nothing: the Lake library's initializers run its modules'.
+# Prints each library's path and SHA-256 beside the binary's, and fails if there is no Lake library or if no library
+# of the package defines one of those initializers, naming it. A file run with `lean --run` loads them to call Lake
+# code outside the modules it imports with `import all`, which the interpreter runs only natively. The symbols come
+# from `nm -D`, which reads none from a Windows DLL, so on Windows the test that calls it ends here as skipped.
+lake_plugin() {
+  local bin root f stem init lib= needs syms
+  if [ "$OS" = Windows_NT ]; then
+    echo "SKIPPED: lake_plugin reads the Lake library's dynamic symbols with nm -D, which reads none from a Windows DLL"
+    exit 0
+  fi
+  bin=$(command -v "$LAKE")
+  root=$(dirname "$bin")/..
+  LAKE_PLUGIN_ARGS=()
+  for f in "$root"/lib/lean/*."$SHARED_LIB_EXT" "$root"/lib/*."$SHARED_LIB_EXT"; do
+    [ -f "$f" ] || continue
+    stem=$(basename "$f" ".$SHARED_LIB_EXT"); stem=${stem#lib}; stem=${stem%_shared}
+    case $stem in Lake | *_Lake) ;; *) continue ;; esac
+    init=initialize_${stem}_All
+    if grep -qx "$init" <<< "$(dyn_syms defined "$f")"; then lib=$f; break; fi
+    echo "Lake library candidate $f exports no $init"
+  done
+  if [ -z "$lib" ]; then
+    echo "FAILURE: no Lake library in $root/lib/lean or $root/lib exports the initializer of Lake.All; there:"
+    ls -l "$root"/lib/lean/*."$SHARED_LIB_EXT" "$root"/lib/*."$SHARED_LIB_EXT" 2> /dev/null || true
+    return 1
+  fi
+  echo "Lake binary: $bin sha256 $(sha256_of "$bin")"
+  if [ "$stem" != Lake ]; then
+    needs=$(dyn_syms undefined "$lib" | awk -v p="initialize_${stem%_Lake}_" 'index($0, p) == 1')
+    for f in "$(dirname "$lib")/lib${stem%_Lake}"_*."$SHARED_LIB_EXT"; do
+      [ -n "$needs" ] && [ -f "$f" ] && [ "$f" != "$lib" ] || continue
+      syms=$(dyn_syms defined "$f")
+      if grep -qxF "$needs" <<< "$syms"; then
+        echo "Lake library dependency: $f sha256 $(sha256_of "$f")"
+        LAKE_PLUGIN_ARGS+=("--load-dynlib=$f")
+        needs=$(grep -vxF -f <(printf '%s\n' "$syms") <<< "$needs" || true)
+      fi
+    done
+    if [ -n "$needs" ]; then
+      echo "FAILURE: no library of the package beside $lib defines the initializers it needs:" $needs
+      return 1
+    fi
+  fi
+  echo "Lake library: $lib sha256 $(sha256_of "$lib"), initializer $init"
+  LAKE_PLUGIN_ARGS+=("--plugin=$lib=$init")
+}
+
+# dyn_syms defined|undefined FILE: the names of the dynamic symbols that the shared library FILE defines or needs
+dyn_syms() {
+  if [ "$UNAME" = Darwin ]; then
+    if [ "$1" = defined ]; then nm -gU "$2"; else nm -gu "$2"; fi | sed 's/^.* _//; s/^_//'
+  else
+    nm -D "--$1-only" "$2" | awk '{print $NF}'
+  fi
+}
+
+# sha256_of FILE: the SHA-256 of FILE in hexadecimal
+sha256_of() {
+  { sha256sum "$1" 2> /dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1
+}

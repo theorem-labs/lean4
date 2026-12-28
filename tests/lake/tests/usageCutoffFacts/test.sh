@@ -264,10 +264,11 @@ match_text "usage cutoff: decision C.T9 fact arts C.P9" t9.log
 # A fast plain binding freezes the view that a later usage-index pre-filter reads. J's check reads A only with `kept`
 # (its own `.usage` no longer matches its key, so the check stops before any plain binding) and publishes A's record.
 # J's closure read before its compile then binds A without `kept` from that record: the first plain binding of A in the
-# build is a fast one, and it freezes A's view. Once J's job is done, the test rewrites A's `.olean` and gives A's key
-# another digest of `a`. N's cached candidate passes the pre-filter only on the frozen view, so it reaches the full
-# check, which rejects the rewritten A. A fast binding that skips the freeze leaves the pre-filter A's new key, which
-# rejects the candidate before the full check.
+# build is a fast one, and it freezes A's view, which holds the path and digest of A's key. Once J's job is done, the
+# test rewrites A's `.olean` and gives A's key other bytes with the same head and body (another `usage` digest, which
+# no importer reads). The frozen view then finds no body at its digest, so the pre-filter rejects N's cached candidate
+# before the full check. A fast binding that skips the freeze leaves the pre-filter A's new key, whose body passes the
+# candidate, so it reaches the full check, which rejects it for the rewritten `.olean`.
 t12_ready="$PWD/t12-ready"
 t12_release="$PWD/t12-release"
 make_t12() {
@@ -319,7 +320,7 @@ make_t12 t12-view marker
   (cd t12-view && "$LAKE" env lean C/A.lean -o ../A.rewrite.olean)
   mv -f A.rewrite.olean t12-view/.lake/build/lib/lean/C/A.olean
   usepack_part t12-view/.lake/build/lib/lean/C/A.usepack k | \
-    sed -E 's/("own":\[\[\["a"\],")[0-9a-f]+/\1deadbeefdeadbeefdeadbeefdeadbeef/' > A.usekey.tmp
+    sed -E 's/("usage":")[0-9a-f]+/\1deadbeefdeadbeefdeadbeefdeadbeef/' > A.usekey.tmp
   test_cmd usepack_set t12-view/.lake/build/lib/lean/C/A.usepack k A.usekey.tmp
   usepack_part t12-view/.lake/build/lib/lean/C/A.usepack k > A.usekey.tmp
   test_cmd grep -q deadbeef A.usekey.tmp
@@ -334,7 +335,7 @@ make_t12 t12-view marker
   match_text "usage cutoff: fact import taken C.A" t12-j.log
   match_text "Built C.J" t12-j.log
   joblog C.N t12.log > t12-n.log
-  match_text 'usage index: no match (1 candidates, 1 parsed, 1 fully checked' t12-n.log
+  match_text 'usage index: no match (1 candidates, 1 parsed, 0 fully checked' t12-n.log
 )
 
 # Toolchain modules whose `.olean` cannot be read fail the duplicate-constant check at the first one, with one warning,
@@ -524,7 +525,7 @@ test_out "ok" env lean --run ../usagelayout.lean records/*.usage
 
 # An importer read with its names shared (`Lake.intern`) is what a decoder that does not share names reads, on the
 # importer of every `.usekey` this test's builds wrote (each taken out of its module's pack), on generated importers,
-# and on each of those without one or two of its fields.
+# and on each of those without one or two of its fields, or with one of its fields of the wrong type.
 mkdir -p keys
 i=0
 for p in $(find . -name '*.usepack' -not -path './keys/*' | sort); do

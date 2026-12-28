@@ -1,0 +1,10 @@
+{
+  "id": 5,
+  "error": {
+    "code": "UNAVAILABLE",
+    "message": "the build service lacks 1 input blob(s) given only by digest",
+    "missing": [
+      "1fac46550f5e490196ee5e410f1331855c82eadbbe46d5b98750ff522f844e0f/64"
+    ]
+  }
+}

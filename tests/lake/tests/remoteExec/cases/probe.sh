@@ -86,6 +86,7 @@ row_S2() (
   pcheck --failure run:Rx.B probes=1 down runs=Rx.B:1
   lines --modules Rx.A,Rx.B,Rx.Sl --expect 'Rx.A:result=executed' \
     --expect 'Rx.B|Rx.Sl:result=local,action=null,outputs=null,exitCode=0'
+  test_cmd grep -xF "lake: retries: 0" "$D/out"
 )
 
 # S3: a request sent before the timer found the service again, which answers UNAVAILABLE after that: the service
@@ -112,6 +113,7 @@ row_S3() (
   pcheck --failure run:Rx.U resent=Rx.Sl
   lines --modules Rx.Sl,Rx.W,Rx.U --expect 'Rx.Sl|Rx.W:result=executed' --expect 'Rx.U:result=local'
   match_text "lake: remote: ok;" "$D/out"
+  test_cmd grep -xF "lake: retries: 1" "$D/out"
 )
 
 # S4: a probe that finds the service down leaves the modules local, and the next probe follows the schedule:
@@ -303,10 +305,10 @@ row_S10n() (
   match_text "lake: remote: unreachable; 0 cached (0 from manifest), 0 executed, 0 local;" "$D/out"
 )
 
-# S11: under `fail` and `wait` no timer runs. Under `fail` Rx.A fails at once, and a target that sleeps 5 s keeps
-# the build going: only the decision says `hello`. Under `wait` the probes are `awaitService`'s: one at a time, 1 s
-# and then 2 s apart, and after the one that finds the service only the bridge that carries the requests says
-# `hello`
+# S11: under `fail` and `wait` no timer runs. Under `fail` Rx.A fails once one new `hello` (`recheckService`) also
+# finds the service down, and a target that sleeps 5 s keeps the build going: only the decision and that one new
+# `hello` are said. Under `wait` the probes are `awaitService`'s: one at a time, 1 s and then 2 s apart, and after the
+# one that finds the service only the bridge that carries the requests says `hello`
 row_S11() (
   local lake_pid rc=0
   enter_row S11-fail
@@ -315,7 +317,7 @@ row_S11() (
     > lakefile.lean
   FAKE_UNREACHABLE=1 LAKE_REMOTE_EXEC_FALLBACK=fail lbuild Rx.A slow || rc=$?
   test_exp "$rc" = 75
-  test_cmd_eq 1 count_method hello
+  test_cmd_eq 2 count_method hello
   enter_row S11-wait
   touch "$D/down"
   echo '$' lake build Rx.A

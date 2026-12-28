@@ -9,6 +9,7 @@ prelude
 public import Lake.Config.Workspace
 import Lake.Build.Run
 import Lake.Build.Actions
+import Lake.Build.Package
 import Lake.Build.Targets
 import Lake.Build.Module
 import Lake.Util.Proc
@@ -29,6 +30,10 @@ public def exe
   let exeFile ← ws.runBuild exe.fetch buildConfig
   env exeFile.toString args
 
+/--
+Packs the package's build directory, as it is, into `file`. It fetches no output that the build service holds (README,
+"Outputs the service holds"); `lake pack` fetches them first.
+-/
 public def Package.pack
   (pkg : Package) (file : FilePath := pkg.buildArchiveFile)
 : LogIO Unit := do
@@ -39,18 +44,25 @@ public def Package.unpack
   (pkg : Package) (file : FilePath := pkg.buildArchiveFile)
 : LogIO Unit := do
   logInfo s!"unpacking {file}"
-  untar file pkg.buildDir
+  pkg.unpackBuildArchive file
 
-public def Package.uploadRelease
+/-- Upload the package's existing build archive without repacking it. -/
+public def Package.uploadReleaseArchive
   (pkg : Package) (tag : String)
 : LogIO Unit := do
-  pkg.pack
   logInfo s!"uploading {tag}:{pkg.buildArchive}"
   let mut args :=
     #["release", "upload", tag, pkg.buildArchiveFile.toString, "--clobber"]
   if let some repo := pkg.releaseRepo? then
     args := args.append #["-R", repo]
   proc {cmd := "gh", args}
+
+/-- Packs the build directory as `Package.pack` does, so it fetches no held output, and uploads the archive. -/
+public def Package.uploadRelease
+  (pkg : Package) (tag : String)
+: LogIO Unit := do
+  pkg.pack
+  pkg.uploadReleaseArchive tag
 
 public def Package.resolveDriver
   (pkg : Package) (kind : String) (driver : String)

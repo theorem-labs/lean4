@@ -7,6 +7,7 @@ module
 
 prelude
 public import Lake.Build.Job.Monad
+public import Lake.Build.Job.Cont
 public import Lake.Config.Monad
 import Lake.Build.RemoteCache
 import Lake.Config.PushQueue
@@ -59,14 +60,14 @@ holder and what the holder does.
   (`remoteClaimPollMs`), and reads through it once it is there. It takes the claim over (a rewrite
   only if the claim still has the generation it read) and compiles when the claim says `failed`,
   when it says `building` or `queued` and its holder is a process of this host that no longer
-  runs (a killed build or push) and this build has seen the claim unchanged for 5 seconds
-  (`remoteClaimGoneGraceSecs`: a build that ended normally leaves its last claims to its push,
-  which takes them in that time), or when the claim is stale: the remote cache last replaced it
-  at least `LAKE_CLAIM_TAKEOVER_SECS` before (by the `Last-Modified` and `Date` of the claim's
-  `GET`, so the machines' clocks do not matter; the same `GET` returns the claim's state), or
-  this build has seen it keep one generation for that long by its own monotonic clock
-  (`observeClaim`). No time that the holder wrote is trusted, and an answer without times, or
-  with times in the future, only leaves the second bound. A module waits with no thread at all
+  runs (a killed build or push) and this build has seen that holder gone, with the claim
+  unchanged, for 5 seconds (`remoteClaimGoneGraceSecs`: a build that ended normally leaves its
+  last claims to its push, which takes them in that time), or when the claim is stale: the remote
+  cache last replaced it at least `LAKE_CLAIM_TAKEOVER_SECS` before (by the `Last-Modified` and
+  `Date` of the claim's `GET`, so the machines' clocks do not matter; the same `GET` returns the
+  claim's state), or this build has seen it keep one generation for that long by its own monotonic
+  clock (`observeClaim`). No time that the holder wrote is trusted, and an answer without times,
+  or with times in the future, only leaves the second bound. A module waits with no thread at all
   (`runWithClaimWaits`); another target waits on its job's thread, which gives its slot in the
   pool to another job meanwhile (`waitForClaim`).
 * A module's build with a writable artifact cache takes the input lock (`acquireInputLock?`)
@@ -510,33 +511,34 @@ def observeDeferral (url owner : String) : BaseIO Nat := do
 /-! ## Taking Claims -/
 
 /--
-When this process first saw each claim with the generation it last saw, by its own monotonic clock
-(milliseconds), by URL: the claims it waits for (see `observeClaim`). It can hold an entry per input
-of the build, so it is persistent, as `claimWaits` is.
+When this process first saw each claim with the generation it last saw, and when the current run of
+its sightings of that generation with a holder that is gone (see `holderGone`) began, by its own
+monotonic clock (milliseconds), by URL: the claims it waits for (see `observeClaim`). It can hold an
+entry per input of the build, so it is persistent, as `claimWaits` is.
 -/
-builtin_initialize claimSightings : Std.Mutex (Std.TreeMap String (String × Nat)) ←
+builtin_initialize claimSightings : Std.Mutex (Std.TreeMap String (String × Nat × Option Nat)) ←
   Std.Mutex.new {}
 
 /--
-Records that this process sees the claim at `url` with `generation`, and returns for how many
-seconds, by this process's own monotonic clock, the claim has had that generation since this
-process first saw it so. A live holder rewrites its claim (a new generation) well within the
-takeover time, so a claim that keeps a generation for the takeover time is stale, whatever the
-times that the remote cache or the holder report.
+Records that this process sees the claim at `url` with `generation`, and with a holder that is gone
+or not (`holderDead`), and returns for how many seconds, by this process's own monotonic clock, the
+claim has had that generation since this process first saw it so, and for how many seconds of
+those its holder has been gone (0 when it runs: a sighting with the holder running starts that
+count again). A live holder rewrites its claim (a new generation) well within the takeover time, so
+a claim that keeps a generation for the takeover time is stale, whatever the times that the remote
+cache or the holder report.
 -/
-def observeClaim (url generation : String) : BaseIO Nat := do
+def observeClaim (url generation : String) (holderDead : Bool) : BaseIO (Nat × Nat) := do
   let now ← IO.monoMsNow
   claimSightings.atomically do
     let s ← get
-    match s[url]? with
-    | some (seen, since) =>
-      if seen == generation then
-        return (now - since) / 1000
-      set (s.insert url (generation, now))
-      return 0
-    | none =>
-      set (s.insert url (generation, now))
-      return 0
+    let (since, goneSince?) := match s[url]? with
+      | some (seen, since, goneSince?) =>
+        if seen == generation then (since, goneSince?) else (now, none)
+      | none => (now, none)
+    let goneSince? := if holderDead then some (goneSince?.getD now) else none
+    set (s.insert url (generation, since, goneSince?))
+    return ((now - since) / 1000, goneSince?.elim 0 fun t => (now - t) / 1000)
 
 /--
 What a build waits for when another build holds the claim of an input: a promise that resolves
@@ -702,15 +704,16 @@ public def claimInput (pkg : Package) (inputHash : Hash) (sawDone := false) : Jo
     -- for the takeover time. No time that the holder wrote is trusted, and a missing or future
     -- time of the remote cache only leaves the second bound.
     let serverAge? := r.age?
-    let unchangedSecs ← observeClaim url generation
-    let stale := (serverAge?.any (· ≥ (takeoverSecs : Int))) || unchangedSecs ≥ takeoverSecs
     let holderDead ← if state == .building || state == .queued then holderGone claim.holder
       else pure false
-    -- A holder of this host whose process is gone frees the claim, once this build has seen the
-    -- claim unchanged for `remoteClaimGoneGraceSecs` by its own clock: a build that ended
-    -- normally leaves its last claims `building` until its push, which outlives it, takes them
-    -- (a new generation, so the sighting starts again)
-    let gone := holderDead && unchangedSecs ≥ remoteClaimGoneGraceSecs
+    let (unchangedSecs, goneSecs) ← observeClaim url generation holderDead
+    let stale := (serverAge?.any (· ≥ (takeoverSecs : Int))) || unchangedSecs ≥ takeoverSecs
+    -- A holder of this host whose process is gone frees the claim, once this build has seen it
+    -- gone, with this generation, for `remoteClaimGoneGraceSecs` by its own clock: a build that
+    -- ended normally leaves its last claims `building` until its push, which outlives it, takes
+    -- them (a new generation, so the sighting starts again). The time this build watched the claim
+    -- while its holder still ran counts for nothing: that holder may have ended just now.
+    let gone := holderDead && goneSecs ≥ remoteClaimGoneGraceSecs
     -- A live claim that says `building` names a build of these targets, which takes its share
     -- of the inputs. Any other state was written by a push (`queued`, `done`: its own process
     -- ID, and a push compiles nothing) or by a build that failed, and a stale claim or one whose
@@ -743,22 +746,23 @@ public inductive ClaimLoop (α : Type)
 /--
 Runs `step` as a job, and again after each wait for a claim that it returns (with that wait's
 `ClaimWait.sawDone`), holding no thread while it waits: each wait is a promise, and the job
-continues it (see `Job.bindM`). Each run of `step` starts with the current trace.
+continues it (see `Job.bindM`). `step` is code of `JobK`, whose own waits hold no thread either.
+Each run of `step` starts with the current trace.
 -/
 public partial def runWithClaimWaits
-  [OptDataKind α] (step : (sawDone : Bool) → JobM (ClaimLoop α)) (sawDone := false)
+  [OptDataKind α] (step : (sawDone : Bool) → JobK α (ClaimLoop α)) (sawDone := false)
 : JobM (Job α) := do
   let trace ← getTrace
-  match ← step sawDone with
-  | .done a =>
-    -- `Job.bindM` keeps this run's state and takes the trace from the job it returns
-    return .ofTask (.pure (.ok a {trace := ← getTrace}))
-  | .wait wait =>
-    let waited : Job Unit := .ofTask (wait.promise.result?.map (sync := true) fun _ => .ok () {})
-    -- The run after the wait keeps the job's priority, which its compile asks for a slot with
-    waited.bindM (prio := (← getThe JobState).slotPrio) fun _ => do
-      setTrace trace
-      runWithClaimWaits step wait.sawDone
+  let done : ClaimLoop α → JobM (JobTask α) := fun
+    | .done a => JobK.finish a
+    | .wait wait => do
+      let waited : Job Unit := .ofTask (wait.promise.result?.map (sync := true) fun _ => .ok () {})
+      -- The run after the wait keeps the job's priority, which its compile asks for a slot with
+      let job ← waited.bindM (prio := (← getThe JobState).slotPrio) fun _ => do
+        setTrace trace
+        runWithClaimWaits step wait.sawDone
+      return job.task
+  return .ofTask (← (step sawDone).run false done fun e => throw e)
 
 /-- The outcome of `waitForClaim`. -/
 public inductive ClaimWaitResult (α : Type)

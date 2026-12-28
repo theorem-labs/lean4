@@ -34,3 +34,4 @@ assert methods == ['hello'], methods
 print('archive-only restore: hello=1, build-action requests=0')
 PY
 done
+test_cmd python3 "$HERE/promotion.py"

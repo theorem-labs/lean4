@@ -1,0 +1,11 @@
+diff --git a/src/lake/Lake/CLI/Build.lean b/src/lake/Lake/CLI/Build.lean
+--- a/src/lake/Lake/CLI/Build.lean
++++ b/src/lake/Lake/CLI/Build.lean
+@@ -71,7 +71,6 @@
+   have : OptDataKind (BuildData self.info.key) := job.kind
+   let reader ← job.mapM fun data => do
+     let arts ← artsJob.await
+-    mod.restoreRecordedOutput arts ext
+     mod.fetchOutputs #[ext] (arts? := some arts)
+     return data
+   -- The source job's registration does not report failures of this continuation.

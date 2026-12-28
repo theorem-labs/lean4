@@ -8,12 +8,14 @@ module
 prelude
 public import Lake.Load.Config
 public import Lake.Build.Context
+public import Lake.Build.Job.Monad
 public import Lake.Util.Exit
 import Lake.Build.Run
 import Lake.Build.Module
 import Lake.Load.Package
 import Lake.Load.Lean.Elab
 import Lake.Load.Workspace
+import Lake.Util.FilePath
 import Lake.Util.IO
 import Lake.Util.Proc
 
@@ -85,6 +87,57 @@ where
       panic! s!"Failed to print `setup-file` error: {e}\nOriginal error:\n{msg}"
 
 /--
+Visit modules with saved traces, including non-default targets, until `visit` returns true. With `skipUnreadable`, a
+directory or entry that cannot be read is skipped instead of failing the walk.
+-/
+partial def Package.anyTracedModuleM [Monad m] [MonadLiftT IO m] [MonadLiftT BaseIO m]
+    (pkg : Package) (visit : Module → m Bool) (skipUnreadable := false) : m Bool := do
+  let root := pkg.leanLibDir
+  let .ok {type := .dir, ..} ← root.symlinkMetadata.toBaseIO | return false
+  let resolved? ← if System.Platform.isWindows then
+    some <$> liftM (m := IO) (IO.FS.realPath root)
+  else
+    pure none
+  go root resolved?
+where
+  go (dir : FilePath) (resolvedParent? : Option FilePath) : m Bool := do
+    let entries ← match ← dir.readDir.toBaseIO with
+      | .ok entries => pure entries
+      | .error e => if skipUnreadable then pure #[] else liftM (m := IO) (throw e : IO (Array IO.FS.DirEntry))
+    for entry in entries do
+      let path := entry.path
+      -- On Windows `symlinkMetadata` follows links. Check the resolved child against its parent.
+      match ← path.symlinkMetadata.toBaseIO with
+      | .ok {type := .dir, ..} =>
+        let mut resolved? := none
+        if let some parent := resolvedParent? then
+          let .ok resolved ← (IO.FS.realPath path).toBaseIO | continue
+          unless resolved == parent / entry.fileName do continue
+          resolved? := some resolved
+        if (← go path resolved?) then return true
+      | .ok {type := .file, ..} =>
+        unless path.extension == some "trace" do continue
+        let rel := relPathFrom pkg.leanLibDir path
+        let name := (rel.withExtension "").components.foldl Name.str .anonymous
+        if let some mod := pkg.findTargetModule? name then
+          if mod.traceFile == path && (← visit mod) then return true
+      | .ok _ | .error (.noFileOrDirectory ..) => pure ()
+      | .error e => unless skipUnreadable do liftM (m := IO) (throw e : IO Unit)
+    return false
+
+/-- Check saved module traces without starting a build. -/
+public def Package.anyTracedModule (pkg : Package) (visit : Module → LogIO Bool) : LogIO Bool :=
+  pkg.anyTracedModuleM visit
+
+/-- The modules with saved traces. -/
+public def Package.tracedModules (pkg : Package) : JobM (Array Module) := do
+  let mods ← IO.mkRef (#[] : Array Module)
+  discard <| pkg.anyTracedModuleM fun mod => do
+    mods.modify (·.push mod)
+    return false
+  return (← mods.get)
+
+/--
 Start the Lean LSP for the `Workspace` loaded from `config`
 with the given additional `args`.
 -/
@@ -93,6 +146,23 @@ public def serve (config : LoadConfig) (args : Array String) : IO UInt32 := do
     let (ws?, log) ← (loadWorkspace config).captureLog
     log.replay (logger := MonadLog.stderr)
     if let some ws := ws? then
+      if ws.lakeEnv.remoteExec?.isSome then
+        let cfg : BuildConfig := {verbosity := .quiet, out := .stderr}
+        -- As in `lake env`, a trace or directory that this walk cannot read starts no fetch
+        let collect : LogIO (Array Module) := do
+          let held ← IO.mkRef (#[] : Array Module)
+          for pkg in ws.packages do
+            discard <| pkg.anyTracedModuleM (skipUnreadable := true) fun mod => do
+              unless (← mod.ileanFile.pathExists) do
+                if (← (mod.hasMissingRecordedOutputs (· == "ilean")).run?' {}).getD false then
+                  held.modify (·.push mod)
+              return false
+          held.get
+        let some held ← collect.toBaseIO cfg.toLogConfig
+          | throw <| IO.userError "build failed"
+        unless held.isEmpty do
+          ws.runFetchM (cfg := cfg.asReader) (caption := "fetch server indexes") do
+            fetchModuleOutputs (held.map fun mod => (mod, #["ilean"], none))
       pure (ws.augmentedEnvVars, ws.root.moreGlobalServerArgs)
     else
       IO.eprintln "warning: package configuration has errors, falling back to plain `lean --server`"

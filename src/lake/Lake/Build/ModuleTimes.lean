@@ -428,12 +428,15 @@ public def remainingPaths (ms : Array Nat) (importers : Array (Array Nat)) : Arr
   let init := {rem := Array.replicate ms.size 0, mark := ByteArray.mk (Array.replicate ms.size 0)}
   (Id.run (act.run init)).2.rem
 
+/-- The highest priority of a module's compile job: `Task.Priority.max` (8) belongs to Lake's other jobs. -/
+public def maxCompilePrio : Task.Priority := 7
+
 /--
-The priority of a module's compile job: `⌊log₂⌋` of its remaining path in seconds, clamped to
-`0..7`. `Task.Priority.max` (8) belongs to Lake's other jobs.
+The priority of a module's compile job: `⌊log₂⌋` of its remaining path in seconds, up to
+`maxCompilePrio`.
 -/
 public def compilePrio (remainingMs : Nat) : Task.Priority :=
-  min 7 (Nat.log2 (remainingMs / 1000))
+  min maxCompilePrio (Nat.log2 (remainingMs / 1000))
 
 /-! ## One build's view -/
 

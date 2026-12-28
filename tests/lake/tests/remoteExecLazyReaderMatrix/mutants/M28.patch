@@ -1,0 +1,12 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -5937,6 +5937,8 @@
+     return
+   let mut held : Array HeldOutputs := #[]
+   for (mod, exts, arts?) in modules do
++    if (← getHeldReader) && (← mod.recordedOutputs? exts arts?).isNone then
++      discard <| (← mod.elabArts.fetch).await
+     let some (record, descrs, exts) ← mod.recordedOutputs? exts arts? | continue
+     let files ← mod.missingRecordedOutputs record exts (some descrs) arts?
+     unless files.isEmpty do held := held.push {mod, arts?, record, descrs, exts, files}

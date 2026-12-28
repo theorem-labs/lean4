@@ -48,24 +48,27 @@ row_L2() (
     --same-as "$LW/L1.jsonl:action,outputs"
 )
 
-# L3: L1's tree built again replays every module's trace, and its line gives the trace's service record
+# L3: L1's tree built again takes every module by its outputs stamp (the service's compile stamped it), and its line
+# gives the trace's service record
 row_L3() (
   build_L1
   cd "$LW/L1"; l1_env; log_to L3
   test_run build Rx
-  lines L3 --modules "$MODS" --expect '*:result=local-cache,action=digest,outputs=digests,code=null' \
+  lines L3 --modules "$MODS" --expect '*:result=stamp,action=digest,outputs=digests,code=null' \
     --same-as "$LW/L1.jsonl:action,outputs"
 )
 
 # L4: a fresh tree on L1's Lake cache restores every module from its cache entry, whose service record the
-# line gives; built again, it replays the trace that the restore wrote, which has the record too
+# line gives; built again, it takes each module by its outputs stamp (the restored files are the cache's entries) with
+# the record of the trace that the restore wrote
 row_L4() (
   build_L1
   enter L4; l1_env
   for log in L4 L4-again; do
     log_to "$log"
     test_run build Rx
-    lines "$log" --modules "$MODS" --expect '*:result=local-cache,action=digest,outputs=digests,code=null' \
+    if [ "$log" = L4 ]; then result=local-cache; else result=stamp; fi
+    lines "$log" --modules "$MODS" --expect "*:result=$result,action=digest,outputs=digests,code=null" \
       --same-as "$LW/L1.jsonl:action,outputs"
   done
 )
@@ -100,7 +103,8 @@ row_L5() (
 )
 
 # L5d: the fallback compiles every module (`local`); the same tree built again with the service answering
-# replays each one, and a fresh tree on the same Lake cache restores each one: neither has a record
+# takes each one by its outputs stamp (its files are the cache's entries), and a fresh tree on the same Lake cache
+# restores each one: neither has a record
 row_L5d() (
   enter L5d
   export LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
@@ -109,7 +113,7 @@ row_L5d() (
   lines L5d-local --modules "$MODS" --expect '*:result=local,action=null,outputs=null,exitCode=0,code=null'
   log_to L5d
   test_run build Rx
-  lines L5d --modules "$MODS" --expect '*:result=local-cache,action=null,outputs=null,code=null'
+  lines L5d --modules "$MODS" --expect '*:result=stamp,action=null,outputs=null,code=null'
   enter L5d-fresh; export LAKE_CACHE_DIR="$LW/L5d.cache"; log_to L5d-fresh
   test_run build Rx
   lines L5d-fresh --modules "$MODS" --expect '*:result=local-cache,action=null,outputs=null,code=null'
@@ -256,7 +260,7 @@ row_L5h() (
 )
 
 # L5c: under the fallback, with the usage cutoff, a change of Rx.A that Rx.B does not use: Rx.A compiles,
-# and Rx.B's compile is skipped (`Replayed`), with no record
+# and Rx.B's compile is skipped (`Replayed`): its row is `kept`, with no record
 row_L5c() (
   enter L5c
   export LAKE_REMOTE_EXEC=grpc://fake:1 FAKE_UNREACHABLE=1 LAKE_USAGE_CUTOFF=1
@@ -266,7 +270,7 @@ row_L5c() (
   log_to L5c
   test_out "Replayed Rx.B" -v build Rx
   lines L5c --modules "$MODS" --expect 'Rx.A:result=local,action=null,outputs=null,exitCode=0' \
-    --expect 'Rx.B:result=local-cache,action=null,outputs=null,code=null'
+    --expect 'Rx.B:result=kept,action=null,outputs=null,exitCode=null,code=null'
 )
 
 # L6: the service does not answer: the fallback compiles every module, with no record and exit code 0
@@ -327,8 +331,8 @@ row_L9() (
   lines L9 --modules "$MODS" --expect '*:result=bucket,action=null,outputs=null,code=null'
 )
 
-# L9b: a trace and a Lake cache entry with one more top-level key replay and restore as without it, with
-# their service record
+# L9b: a trace and a Lake cache entry with one more top-level key are taken and restored as without it, with
+# their service record: the tree by its outputs stamp, a fresh tree from the entry
 row_L9b() (
   enter L9b
   export LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
@@ -349,7 +353,7 @@ for root, ext in ((sys.argv[1], ".trace"), (sys.argv[2], ".json")):
     assert n >= 5, f"{root}: {n} files of {ext}, not 5"' .lake/build/lib/lean "$LAKE_CACHE_DIR/outputs"
   log_to L9b
   test_run build Rx
-  lines L9b --modules "$MODS" --expect '*:result=local-cache,action=digest,outputs=digests,code=null' \
+  lines L9b --modules "$MODS" --expect '*:result=stamp,action=digest,outputs=digests,code=null' \
     --same-as "$LW/L9b-seed.jsonl:action,outputs"
   enter L9b-fresh; export LAKE_CACHE_DIR="$LW/L9b.cache"; log_to L9b-fresh
   test_run build Rx

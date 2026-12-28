@@ -78,6 +78,56 @@ exec "$(type -P curl)" "\$@"
 EOF
 chmod +x "$WORK_DIR/refuse-claim-curl.sh"
 
+# A `curl` that holds a build's claim requests until the case lets them go, by files in the
+# directory `$HOLD_DIR`, and runs the real `curl` for every request. As `HOLD_ROLE=holder` (a build,
+# and so its push), a write of a claim as `queued` waits for `release`, and makes `taken` once it is
+# answered. As `HOLD_ROLE=waiter`, each claim request waits for `go`; the third read of a claim
+# makes `paused` and waits for `resume`, and each later read makes `next` and waits for `taken`;
+# each write after the third read makes `next` once it is answered. A wait ends after `$HANG_SECS`.
+cat > "$WORK_DIR/hold-claim-curl.sh" << 'EOF'
+#!/usr/bin/env bash
+curl="$(type -P curl)"
+hold() {
+  local _
+  for _ in $(seq 1 $((HANG_SECS * 10))); do
+    [ -e "$HOLD_DIR/$1" ] && return
+    sleep 0.1
+  done
+}
+case "${@: -1}" in */a0/claim/*) ;; *) exec "$curl" "$@" ;; esac
+write=false
+case " $* " in *" -X PUT "*) write=true ;; esac
+if [ "$HOLD_ROLE" = holder ]; then
+  case "$*" in
+    *'"state":"queued"'*)
+      hold release
+      "$curl" "$@"
+      rc=$?
+      touch "$HOLD_DIR/taken"
+      exit $rc ;;
+  esac
+  exec "$curl" "$@"
+fi
+hold go
+if [ "$write" = true ]; then
+  "$curl" "$@"
+  rc=$?
+  if [ -e "$HOLD_DIR/read.3" ]; then touch "$HOLD_DIR/next"; fi
+  exit $rc
+fi
+n=1
+while ! mkdir "$HOLD_DIR/read.$n" 2> /dev/null; do n=$((n + 1)); done
+if [ "$n" = 3 ]; then
+  touch "$HOLD_DIR/paused"
+  hold resume
+elif [ "$n" -gt 3 ]; then
+  touch "$HOLD_DIR/next"
+  hold taken
+fi
+exec "$curl" "$@"
+EOF
+chmod +x "$WORK_DIR/hold-claim-curl.sh"
+
 # One machine's build, in a session of its own (so that a case can kill all of it):
 # `build.sh <tree> <cache> <log> <target>...`. The other settings come from the environment.
 # It records its process ID in `<log>.pid`, and stops the build after `$HANG_SECS` seconds, so that
@@ -367,9 +417,9 @@ case_claim_takeover() {
 case_claim_dead_holder() {
   # A build that is killed on this machine leaves its claims `building`, with nothing that
   # refreshes them. The next build on the same machine sees that the holder (this host, a process
-  # that no longer runs) is gone, and takes the claim over once it has seen it unchanged for 5 s
-  # (`remoteClaimGoneGraceSecs`), long before the claim could be stale by the default takeover
-  # time (600 s), by the remote cache's clock or by its own.
+  # that no longer runs) is gone, and takes the claim over once it has seen it gone, with the claim
+  # unchanged, for 5 s (`remoteClaimGoneGraceSecs`), long before the claim could be stale by the
+  # default takeover time (600 s), by the remote cache's clock or by its own.
   claim_fresh
   LAKE_TEST_CLAIM_GATE="$CLOSED_GATE" start_build "$TREE_A" "$CACHE_A" "$LOG_A" Claim.Slow
   PID_A=$!
@@ -598,8 +648,8 @@ case_claim_taker_retry() {
 case_claim_queued_killed() {
   # A build killed with its push, after the claim of a compiled input says `queued`, leaves no
   # mapping and nothing that will upload one. The next build takes that claim over once it has
-  # seen it unchanged for 5 s (its holder's process is gone), instead of waiting out the takeover
-  # time (600 s): by the remote cache's clock and by its own, the claim was not stale yet.
+  # seen its holder's process gone, with the claim unchanged, for 5 s, instead of waiting out the
+  # takeover time (600 s): by the remote cache's clock and by its own, the claim was not stale yet.
   claim_fresh
   CLAIM_SERVICE=slowobj start_build "$TREE_A" "$CACHE_A" "$LOG_A" Claim claimexe
   PID_A=$!
@@ -615,6 +665,53 @@ case_claim_queued_killed() {
   test_cmd claim_check took-over "$LOG_B" --hash "$QUEUED" --state queued --gone \
     --before $TAKEOVER_SECS
   wait_push "$CACHE_B"
+}
+
+case_claim_gone_grace() {
+  # A build takes over the claim of a gone holder once it has seen the holder gone for 5 s
+  # (`remoteClaimGoneGraceSecs`), however long it watched the claim while the holder still ran: a
+  # build that ends normally leaves its last claim `building` until its push takes it. A holds the
+  # claim of `Claim.Slow` (its compile waits for the case's gate) while B reads it twice, 5 s apart
+  # (`remoteClaimPollMs`; with `LAKE_CLAIM_DEFER_SECS=0`, B leaves the input to no build, so it
+  # reads the claim at each look), and B's third read waits until A has ended. A's push writes
+  # `queued` only once B has acted on that read, in which B finds the claim unchanged for 10 s or
+  # more, twice the grace, and its holder gone: B waits, its next read waits for the push's write,
+  # and B then restores `Claim.Slow` from A's mapping. The wrapper's files (`hold-claim-curl.sh`),
+  # not times, order these steps, so load cannot change the outcome. The one time bound: A must end
+  # within 60 s of its claim (about 11 s here), before it would rewrite the claim
+  # (`remoteClaimRefreshSecs`), which would start B's count again; the case checks that A never
+  # rewrote it.
+  local hold="$WORK_DIR/hold" slow
+  claim_fresh
+  test_cmd rm -rf "$hold"
+  test_cmd mkdir "$hold"
+  : > "$SERVER_LOG"
+  HOLD_DIR="$hold" HOLD_ROLE=holder CURL="$WORK_DIR/hold-claim-curl.sh" \
+    LAKE_TEST_CLAIM_GATE="$hold/gate" start_build "$TREE_A" "$CACHE_A" "$LOG_A" Claim.Slow
+  PID_A=$!
+  # B starts at once, and sends its first claim request once A holds the claim
+  HOLD_DIR="$hold" HOLD_ROLE=waiter CURL="$WORK_DIR/hold-claim-curl.sh" LAKE_CLAIM_DEFER_SECS=0 \
+    start_build "$TREE_B" "$CACHE_B" "$LOG_B" Claim.Slow
+  PID_B=$!
+  test_cmd claim_check wait-entries "$CLAIMS" 1 --timeout $HANG_SECS
+  slow="$(ls "$CLAIMS")"
+  test_cmd touch "$hold/go"
+  test_cmd claim_check wait-file "$hold/paused" --timeout $HANG_SECS
+  test_cmd touch "$hold/gate"
+  wait_build $PID_A "$LOG_A"
+  # The claim still has the generation of A's create, which B has read twice
+  test_cmd_eq 0 count "^PUT /bearer/a0/claim/.*/$slow -> 200 auth=bearer gen=[1-9]" "$SERVER_LOG"
+  test_cmd touch "$hold/resume"
+  # B has acted on its first read since A ended: it took the claim over, or it looks again
+  test_cmd claim_check wait-file "$hold/next" --timeout $HANG_SECS
+  test_cmd touch "$hold/release"
+  wait_build $PID_B "$LOG_B"
+  match_text 'waiting for the claim' "$LOG_B"
+  no_match_text 'taking over the claim' "$LOG_B"
+  test_cmd claim_check once --expect 1 "$LOG_A" "$LOG_B"
+  match_text 'Fetched Claim.Slow' "$LOG_B"
+  wait_push "$CACHE_A"
+  claims_done 1
 }
 
 case_claim_exe_push() {
@@ -1152,7 +1249,7 @@ case_claim_read_sent_timeout() {
 run_cases case_claim_two_builds case_claim_one_push case_claim_order case_claim_failed \
   case_claim_takeover case_claim_dead_holder case_claim_stale case_claim_detached_push \
   case_claim_pool_slot case_claim_fail_fast case_claim_same_pid case_claim_queued \
-  case_claim_queued_late_line case_claim_queued_killed \
+  case_claim_queued_late_line case_claim_queued_killed case_claim_gone_grace \
   case_claim_taker_retry \
   case_claim_exe_push case_claim_push_retry case_claim_push_spawn_fails \
   case_claim_push_start_wfail case_claim_foreground_push case_claim_follow_reap \

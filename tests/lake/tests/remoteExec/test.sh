@@ -20,8 +20,8 @@ test_cmd "$PYTHON" "$TEST_DIR/probe_check.py" --self-test
 
 # Each case's copy of the test package is made writable, as `enter` below makes its copies: `cp` keeps the mode of
 # the checked-in files, which CI makes read-only, and cases edit their copy (e.g. `failed` rewrites Rx/B.lean).
-for d in local remote remote2 failed timeout unreach later later-local later2 wrongtc killed termed termed-write stuck \
-    late late-ref fb-local fb-mixed fb-unavail fb-mat fb-mat-nf fb-seed fb-restore fb-wait fb-wait-mid \
+for d in local remote remote2 failed timeout unreach later later-local later2 later3 wrongtc killed termed termed-write stuck \
+    late late-ref fb-local fb-mixed fb-unavail fb-mat fb-mat-fail fb-mat-nf fb-seed fb-restore fb-wait fb-wait-mid \
     cf-seed cf-restore cf-svc cf-svc2; do
   mkdir -p "$WORK/$d"; cp -r lakefile.toml Rx.lean Rx "$WORK/$d/"; chmod -R u+w "$WORK/$d"
 done
@@ -166,6 +166,20 @@ toolchain() {
   f=$(command -v "$LAKE")
   ln "$f" "$1/bin/lake" 2> /dev/null || cp "$f" "$1/bin/lake"
 }
+# The `.olean` files of the test's Lake (beside it), which `own_toolchain` puts in a toolchain
+OWN_LAKE_LIB=$(dirname "$(command -v "$LAKE")")/../lib/lean
+# own_toolchain DIR: `toolchain DIR`, with the `.olean` files of the test's Lake in DIR/lib/lean in place of the
+# sysroot's, as a release has those of its `bin/lake`: a `lakefile.lean`, which imports Lake, needs them. The sysroot's
+# other files stay, Lake's shared library among them
+own_toolchain() {
+  local sysroot f
+  sysroot=$(lean --print-prefix)
+  toolchain "$1"
+  rm "$1/lib"; mkdir -p "$1/lib/lean"
+  for f in "$sysroot"/lib/*; do [ "${f##*/}" = lean ] || ln -s "$f" "$1/lib/"; done
+  for f in "$OWN_LAKE_LIB"/*; do ln -s "$f" "$1/lib/lean/"; done
+  for f in "$sysroot"/lib/lean/*; do [ -e "$1/lib/lean/${f##*/}" ] || ln -s "$f" "$1/lib/lean/"; done
+}
 
 group_base() {
 (cd "$WORK/local" && test_run build Rx)
@@ -173,6 +187,9 @@ group_base() {
 # Every module is an action on the service, and its outputs are those of a local compile.
 (cd "$WORK/remote" && LAKE_REMOTE_EXEC=grpc://fake:1 \
   test_out "lake: remote: ok; 0 cached (0 from manifest), 5 executed, 0 local;" build Rx)
+# The whole summary line, and the clean retry count on a line of its own
+test_cmd grep -xF "lake: remote: ok; 0 cached (0 from manifest), 5 executed, 0 local; other actions: 0 cached, 0 executed, 0 local" "$WORK/remote/produced.out"
+test_cmd grep -xF "lake: retries: 0" "$WORK/remote/produced.out"
 match_text "c says hi" "$WORK/remote/produced.out"
 test_cmd_eq 5 count_method run
 test_cmd same_outputs "$WORK/remote"
@@ -209,11 +226,14 @@ test_exp "$rc" = 0
   test_out "lake: remote: ok; 0 cached (0 from manifest), 0 executed, 0 local;" build Rx)
 test_cmd_eq 10 count_method run
 
-# A module whose output was deleted is fetched again, and its messages show once.
+# A current trace restores a missing output without another run and replays its messages once.
 rm -f "$WORK/remote/.lake/build/lib/lean/Rx/C.olean"
+materializations=$(count_method materialize)
 (cd "$WORK/remote" && LAKE_REMOTE_EXEC=grpc://fake:1 \
-  test_out "lake: remote: ok; 1 cached (0 from manifest), 0 executed, 0 local;" build Rx \
+  test_out "lake: remote: ok; 0 cached (0 from manifest), 0 executed, 0 local;" build Rx \
   && cp produced.out rerun.out)
+test_cmd_eq 10 count_method run
+test_cmd_eq "$((materializations + 1))" count_method materialize
 test_cmd_eq 1 grep -c "c says hi" "$WORK/remote/rerun.out"
 test_cmd same_outputs "$WORK/remote"
 
@@ -243,13 +263,18 @@ done
 
 # The bridge that carries a build's actions says its own `hello`, after the decision and the wait for
 # the workspace build lock; when the service no longer answers by then, no request is sent and nothing
-# is recorded. With `LAKE_REMOTE_EXEC_FALLBACK=fail` every module fails, the end-of-build line says
-# `unreachable`, and Lake exits with code 75, as every failure is the service's.
+# is recorded. With `LAKE_REMOTE_EXEC_FALLBACK=fail` every module fails once a new `hello` (on a bridge of
+# its own) finds the service gone too, the end-of-build line says `unreachable`, and Lake exits with code
+# 75, as every failure is the service's. The `hello`s: the decision's, the build bridge's, and the new one
+# that Rx.A and Rx.M share, or one each when one of them starts only after the other's has answered.
 runs=$(count_method run)
 (cd "$WORK/later" && FAKE_UNREACHABLE_LATER="$WORK/later.state" LAKE_REMOTE_EXEC_FALLBACK=fail LAKE_REMOTE_EXEC=grpc://fake:1 \
   test_status_out 75 "build service at grpc://fake:1 did not answer: fake: unreachable" build Rx)
 match_text "lake: remote: unreachable; 0 cached (0 from manifest), 0 executed, 0 local;" "$WORK/later/produced.out"
-test_cmd_eq 2 grep -c hello "$WORK/later.state"
+# The new `hello`s found the service gone, so nothing was sent again: probes count no retry
+test_cmd grep -xF "lake: retries: 0" "$WORK/later/produced.out"
+hellos=$(grep -c hello "$WORK/later.state")
+test_exp "$hellos" -ge 3 -a "$hellos" -le 4
 test_cmd_eq "$runs" count_method run
 test_exp ! -e "$WORK/later/.lake/build/lib/lean/Rx/A.olean"
 # With the default fallback (`local`), the same build compiles every module on this machine.
@@ -261,45 +286,31 @@ test_cmd same_outputs "$WORK/later-local"
 # A later hello with a confirmed toolchain mismatch refuses requests under `fail` and exits 75.
 # The dedicated mismatch test also covers the local and wait policies on this second connection.
 runs=$(count_method run)
+hellos=$(count_method hello)
 (cd "$WORK/later2" && FAKE_UNVERIFIED_LATER="$WORK/later2.state" LAKE_REMOTE_EXEC_FALLBACK=fail LAKE_REMOTE_EXEC=grpc://fake:1 \
   test_status_out 75 "runs Lean 0000000000000000000000000000000000000000, but this Lake uses Lean" build Rx)
 match_text "lake: remote: off: build service at grpc://fake:1 runs Lean 0000000000000000000000000000000000000000" "$WORK/later2/produced.out"
 test_cmd_eq "$runs" count_method run
 test_exp ! -e "$WORK/later2/.lake/build/lib/lean/Rx/A.olean"
+test_cmd_eq 2 echo "$(($(count_method hello) - hellos))"
+
+# A later hello without verified toolchain identity is a permanent refusal: no recheck hello is sent.
+hellos=$(count_method hello)
+(cd "$WORK/later3" && FAKE_HELLO_SEQUENCE=refused-later FAKE_HELLO_STATE="$WORK/later3.state" \
+  LAKE_REMOTE_EXEC_FALLBACK=fail LAKE_REMOTE_EXEC=grpc://fake:1 \
+  test_status_out 1 "did not verify its toolchain" build Rx)
+test_cmd_eq "$runs" count_method run
+test_cmd_eq 2 echo "$(($(count_method hello) - hellos))"
+test_exp ! -e "$WORK/later3/.lake/build/lib/lean/Rx/A.olean"
 
 # An UNAVAILABLE answer to a request means the service did not answer: the line says `unreachable`.
-# With `fail`, the module fails, and Lake exits with code 75.
+# With `fail`, the module fails once its request, sent again after a new `hello` found the service, is
+# not answered either, and Lake exits with code 75 (the `session` group's F3 counts the requests).
 rm -rf "$WORK/timeout/.lake"
 (cd "$WORK/timeout" && FAKE_UNAVAILABLE_TARGET=Rx.B LAKE_REMOTE_EXEC_FALLBACK=fail LAKE_REMOTE_EXEC=grpc://fake:1 \
   test_status_out 75 "the build service's run of Rx.B failed" build Rx)
 match_text "lake: remote: unreachable; 2 cached (0 from manifest), 0 executed, 0 local;" "$WORK/timeout/produced.out"
-
-# After an UNAVAILABLE answer, a module whose job starts later sends no request and, with `fail`, fails at
-# once, and its error names the service. Rq.N waits for a local target, `slow`, that ends once the test
-# sees Lake's report of Rx.B's failure, which Lake prints only after it has noted the answer. `slow` runs
-# on a thread of its own, so that its wait holds no build worker. Rx.A and Rx.B are the only runs: Rx.M,
-# which Rq.N imports, starts after `slow` too.
-mkdir -p "$WORK/unavail-later/Rq"; cp -r Rx.lean Rx "$WORK/unavail-later/"
-printf 'import Lake\nopen Lake DSL\npackage rz\ntarget slow : Unit := Job.async (prio := .dedicated) do\n  let go : System.FilePath := ⟨(← IO.getEnv "UNAVAIL_GO").getD ""⟩\n  for _ in [0:1200] do\n    if ← go.pathExists then break\n    IO.sleep 100\nlean_lib Rx\nlean_lib Rq where\n  extraDepTargets := #[`slow]\n' > "$WORK/unavail-later/lakefile.lean"
-printf 'import Rx.M\n\n/-! A module whose build starts after a slow local target. -/\n\ndef n := m + 1\n' > "$WORK/unavail-later/Rq/N.lean"
-runs=$(count_method run)
-(
-  cd "$WORK/unavail-later"
-  echo '$' lake build Rx.B Rq.N
-  UNAVAIL_GO="$WORK/unavail-later.go" FAKE_UNAVAILABLE_TARGET=Rx.B LAKE_REMOTE_EXEC_FALLBACK=fail \
-    LAKE_REMOTE_EXEC=grpc://fake:1 "$LAKE" build Rx.B Rq.N > produced.out 2>&1 & lake_pid=$!
-  for _ in $(seq 1 1200); do
-    { grep -qF "the build service's run of Rx.B failed" produced.out || dead "$lake_pid"; } && break
-    sleep 0.1
-  done
-  touch "$WORK/unavail-later.go"
-  rc=0; wait "$lake_pid" || rc=$?
-  cat produced.out
-  test_exp "$rc" = 75
-  match_text "the build service's run of Rx.B failed" produced.out
-  match_text "error: build service at grpc://fake:1 did not answer: Rx.B: the service did not answer" produced.out
-)
-test_cmd_eq "$((runs + 2))" count_method run
+test_cmd grep -xF "lake: retries: 1" "$WORK/timeout/produced.out"
 
 # With `fail`, a service that does not answer fails the build with exit code 75, and the line says so.
 (cd "$WORK/unreach" && FAKE_UNREACHABLE=1 LAKE_REMOTE_EXEC_FALLBACK=fail LAKE_REMOTE_EXEC=grpc://fake:1 \
@@ -358,6 +369,22 @@ test_cmd same_outputs "$WORK/fb-mat"
 check_lines "$WORK/fb-mat.jsonl" --modules Rx,Rx.A,Rx.B,Rx.C,Rx.M \
   --expect 'Rx|Rx.C:kind=lean,result=local,action=null,outputs=null,exitCode=0,wallMs>0' \
   --expect 'Rx.A|Rx.B|Rx.M:result!=local'
+
+# Under `fail`, an unanswered materialize starts the action again. Only the second, failing result counts:
+# the other three modules and Rx.C count as cached once each, and nothing compiles locally.
+skip=$(log_lines)
+(cd "$WORK/fb-mat-fail" && FAKE_MATERIALIZE_FAIL=UNAVAILABLE:/Rx/C.olean LAKE_REMOTE_EXEC_FALLBACK=fail \
+  LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_REMOTE_EXEC_LOG="$WORK/fb-mat-fail.jsonl" \
+  test_status_out 75 "materializing Rx.C from the build service failed" build Rx)
+match_text "lake: remote: unreachable; 4 cached (0 from manifest), 0 executed, 0 local;" "$WORK/fb-mat-fail/produced.out"
+# Rx.C's action started again once: one retry
+test_cmd grep -xF "lake: retries: 1" "$WORK/fb-mat-fail/produced.out"
+test_cmd_eq "Rx.A Rx.B Rx.C Rx.C Rx.M" "$PYTHON" -c 'import json,sys
+es = map(json.loads, filter(str.strip, open(sys.argv[1]).read().splitlines()[int(sys.argv[2]):]))
+print(" ".join(sorted(e["params"]["target"] for e in es if e.get("method") == "run")))' "$FAKE_LOG" "$skip"
+check_lines "$WORK/fb-mat-fail.jsonl" --modules Rx,Rx.A,Rx.B,Rx.C,Rx.M \
+  --expect 'Rx.C:result=error,code=UNAVAILABLE' --expect 'Rx:result=import-failed' \
+  --expect 'Rx.A|Rx.B|Rx.M:result=cached'
 
 # Any other materialize failure is not a fallback: the build fails, and the module's one line is `error`
 # with code `materialize`.
@@ -458,6 +485,8 @@ cat "$WORK/fb-wait-mid.out"
 test_exp "$rc" = 0
 match_text "waiting for the build service at grpc://fake:1 since" "$WORK/fb-wait-mid.out"
 match_text "lake: remote: ok; 5 cached (0 from manifest), 0 executed, 0 local;" "$WORK/fb-wait-mid.out"
+# Rx.B is sent again (and any other request that met the outage): at least one retry
+match_pat "^lake: retries: [1-9][0-9]*$" "$WORK/fb-wait-mid.out"
 test_cmd "$PYTHON" "$TEST_DIR/fallback_check.py" retry "$FAKE_LOG" "$skip" Rx.B
 test_cmd same_outputs "$WORK/fb-wait-mid"
 
@@ -695,7 +724,7 @@ run_rows() {
   done
 }
 
-ALL_GROUPS="base lines timeout probe native digests"
+ALL_GROUPS="base lines timeout probe native digests session"
 selected=${REMOTE_EXEC_CASES:-$ALL_GROUPS}
 failed=0
 for g in ${selected//,/ }; do

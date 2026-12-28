@@ -64,6 +64,13 @@ type = "s3"
 artifactEndpoint = "%URL%/slow/a0"
 revisionEndpoint = "%URL%/slow/r0"
 
+# As `ok`, but the first download of each object named in the store's `slow-objects` gets no answer
+[[cache.service]]
+name = "slowlisted"
+type = "s3"
+artifactEndpoint = "%URL%/slowlisted/a0"
+revisionEndpoint = "%URL%/slowlisted/r0"
+
 [[cache.service]]
 name = "reset"
 type = "s3"
