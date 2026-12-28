@@ -4,7 +4,9 @@
 # cannot be assumed available in CI containers.
 #
 # Mounts and namespaces are ignored, so this provides no isolation whatsoever; `--clearenv` and
-# `--setenv` are honoured, because the command's environment is what the tests exercise. `lake
+# `--setenv` are honoured, because the command's environment is what the tests exercise. The home that
+# `--dir` makes in the sandbox's new `/tmp` is a new directory for each command here too: in the
+# machine's own `/tmp/home`, Lake would find what an earlier run saved there, and build nothing. `lake
 # comparator` reaches this only through `COMPARATOR_BWRAP`, which is the documented escape hatch, so
 # it adds no new way to fake a verdict.
 
@@ -16,7 +18,7 @@ ENV_BIN=/usr/bin/env
 
 # Flags that consume one argument.
 flags_with_value=(
-  --chdir --tmpfs --dev --proc --dir --symlink --file
+  --chdir --tmpfs --dev --proc --symlink --file
   --uid --gid --hostname --args --bind-data --ro-bind-data
 )
 # Flags that consume two.
@@ -48,7 +50,7 @@ fake bwrap shim/fake/stub - ignores the sandboxing, runs your command unsandboxe
 
 Usage: bwrap [flags] <command> [args...]
 
-Flags are accepted; only --clearenv and --setenv have any effect.
+Flags are accepted; only --clearenv, --setenv, --unsetenv, --chdir and a HOME that --dir makes have any effect.
 EOF
     exit 0
     ;;
@@ -61,6 +63,7 @@ esac
 cleared=0
 env_args=()
 chdir=
+made=
 
 # Parse bwrap's own flags until we hit `--` or a non-flag token.
 while [[ $# -gt 0 ]]; do
@@ -70,6 +73,7 @@ while [[ $# -gt 0 ]]; do
     --setenv) env_args+=("$2=$3"); shift 3 ;;
     --unsetenv) env_args+=(--unset="$2"); shift 2 ;;
     --chdir) chdir="$2"; shift 2 ;;
+    --dir) made="$2"; shift 2 ;;
     -*)
       # Drop one more argument per value the flag takes, then the flag itself
       is_two_value_flag "$1" && shift 2
@@ -88,8 +92,20 @@ fi
 [[ -n "$chdir" ]] && cd "$chdir"
 
 echo "WARNING: THIS IS NOT REAL BWRAP! UNSAFELY RUNNING exec $*" >&2
-if [[ "$cleared" == 1 ]]; then
-  exec "$ENV_BIN" -i "${env_args[@]}" "$@"
-else
-  exec "$ENV_BIN" "${env_args[@]}" "$@"
-fi
+run=("$ENV_BIN")
+[[ "$cleared" == 1 ]] && run+=(-i)
+
+home=
+for i in "${!env_args[@]}"; do
+  if [[ -n "$made" && "${env_args[i]}" == "HOME=$made" ]]; then
+    # With the command's `PATH`, since this shim has none
+    [[ -n "$home" ]] || home=$("${run[@]}" "${env_args[@]}" mktemp -d /tmp/fake-bwrap-home.XXXXXX)
+    env_args[i]="HOME=$home"
+  fi
+done
+[[ -n "$home" ]] || exec "${run[@]}" "${env_args[@]}" "$@"
+
+rc=0
+"${run[@]}" "${env_args[@]}" "$@" || rc=$?
+"${run[@]}" "${env_args[@]}" rm -rf "$home" || true
+exit "$rc"

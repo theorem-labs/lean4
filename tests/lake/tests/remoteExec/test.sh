@@ -86,11 +86,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/toolchain.sh"
 group_base() {
   lake_test_native \
     TestServiceRestoresAcrossCheckouts \
-    TestLakeStartsAndStopsOneReproxyPerBuild \
+    TestLakeLeavesOneReproxyForTheNextBuild \
     TestLakeReplaysCachedCompilerFailure \
     TestLakeLogsCompilerStderrFailure \
     TestLakeLogsStandardServiceFailures \
-    TestLakeReportsWorkerKillsWithoutChangingPools \
+    TestLakeSendsMemoryKillsToLargerWorkers \
     TestLakeActionTimeouts \
     TestLakeReportsSessionFailureAndBlocksImporters \
     TestLakeRetriesUnavailableActionAfterRecheckingWorker \

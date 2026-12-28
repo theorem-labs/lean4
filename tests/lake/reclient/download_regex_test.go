@@ -15,7 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// stockProxy is a running reproxy, started with the flags and variables of `Lake.RemoteExec.Reclient.start`.
+// stockProxy is a running reproxy, started with the flags and variables of `Lake.RemoteExec.Reclient.startProxy`.
 type stockProxy struct {
 	t             *testing.T
 	tools, socket string
@@ -38,7 +38,7 @@ func startStockProxy(t *testing.T, address string) *stockProxy {
 		cmd := exec.CommandContext(t.Context(), filepath.Join(tools, "bootstrap"), args...)
 		cmd.Env = append(os.Environ(), "RBE_server_address="+p.socket, "RBE_service="+address, "RBE_instance=lean",
 			"RBE_service_no_security=true", "RBE_enable_deps_cache=false", "RBE_remote_disabled=false",
-			"RBE_proxy_log_dir="+root, "RBE_log_dir="+root, "GOMA_TMP_DIR="+root)
+			"RBE_log_dir="+root, "GOMA_TMP_DIR="+root)
 		return cmd.CombinedOutput()
 	}
 	if out, err := bootstrap("--server_address="+p.socket, "--re_proxy="+filepath.Join(tools, "reproxy"),

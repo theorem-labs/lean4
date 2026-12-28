@@ -23,6 +23,7 @@ import Lake.Load.Package
 import Lake.Load.Workspace
 import Lake.Load.Toml
 import Lake.Util.IO
+import Lake.Util.FilePath
 import Lake.Util.Git
 import Lake.Util.Proc
 import Lake.Util.MainM
@@ -1273,6 +1274,8 @@ protected def build : CliM PUnit := do
     | none, some _ => error "`--package` requires `-o`"
     | none, none => return none
   let buildConfig := mkBuildConfig opts (out := .stdout) (showSuccess := true) outputsPackage?
+  -- The service is asked before the build's monitor starts (`mkMonitorContext`)
+  setMonitorOutput (showsInfo := decide (buildConfig.outLv ≤ .info)) (drawsProgress := false)
   let failure? ← if buildConfig.noBuild then pure none else startRemoteSession ws
   if let some (msg, _) := failure? then logError msg
   ws.runBuild (buildSpecs specs) {buildConfig with forgetContext := opts.oneShot}
@@ -1337,6 +1340,13 @@ def packArchive (ws : Workspace) (opts : LakeOptions) (file : FilePath) : CliSta
   let cfg := {mkBuildConfig opts with verbosity := .quiet}
   let records := some (commitRecordsDirs ws.lakeDir ws.lakeCache.dir)
   let pack : LogIO Unit := do
+    -- What a trace that does not count left on the service is not in the archive, nor what a stopped build had not yet
+    -- put in place, and no fetch below can tell
+    discard <| ws.root.anyTracedModule (untraced := true) fun mod => do
+      let some output ← mod.unaccountedOutput? records | return false
+      error s!"{relPathFrom ws.root.dir output}: missing, and {mod.name} has no trace of a finished build of this \
+        Lake, so the archive would lack the file; run `lake build` first (`lake build +{mod.name}` for a module that \
+        `lake build` does not build)"
     let needsFetch ← ws.root.anyTracedModule (·.hasMissingRecordedOutputs (fun _ => true) records)
     if needsFetch then
       ws.runFetchMWithLockHeld (do fetchAllOutputsOf (← ws.root.tracedModules)) cfg.asReader "fetch archive outputs"
@@ -2043,7 +2053,7 @@ def stopRemoteOn (signal : Std.Async.Signal) : IO Std.Async.Signal.Waiter := do
     RemoteExec.interrupt (128 + n.toNat).toUInt8
   return waiter
 
-/-- Run a Lake command and stop its reproxy even when the command fails. -/
+/-- Run a Lake command and end its reclient session even when the command fails. -/
 public def cli (args : List String) (oneShot := false) : BaseIO ExitCode := do
   let run := inline <| (lake).run args oneShot
   if oneShot && (← IO.getEnv "LAKE_REMOTE_EXEC").any (!·.trimAscii.isEmpty) then

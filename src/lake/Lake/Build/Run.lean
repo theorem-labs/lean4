@@ -305,6 +305,7 @@ def mkMonitorContext
   let showOptional := isVerbose
   let showTime := isVerbose || !useAnsi
   let updateFrequency := 100
+  setMonitorOutput (showsInfo := decide (outLv ≤ .info)) (drawsProgress := showProgress && useAnsi)
   return {
     jobs, out, failLv, outLv, minAction, showOptional
     useAnsi, showProgress, showTime, updateFrequency, cancelTk?
@@ -1006,6 +1007,8 @@ def Workspace.runPasses
   (ws : Workspace) (plants : Lake.Usage.Plants) (cfg : BuildConfig) (start : BuildContext → BaseIO (Job β))
   (monitor : MonitorContext → Job β → BaseIO (BuildResult α))
 : IO α := do
+  -- A wait here is before the first monitor (`mkMonitorContext`)
+  setMonitorOutput (showsInfo := decide (cfg.outLv ≤ .info)) (drawsProgress := false)
   let settle := settleCutUnpacks ws.packages (mayBuild := !(cfg.noBuild || cfg.heldReader))
   if (← settle.toBaseIO cfg.toLogConfig).isNone then
     if cfg.noBuild then exitProcess noBuildCode.toUInt8

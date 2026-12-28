@@ -100,6 +100,26 @@ match_text "Built T.A" produced.out
 test_cmd cmp orig.olean $OLEAN
 test_cmd test "$(stamp get | cksum)" != "$(cksum < before.stamp)"
 
+# A record without the first line `checked` is one of an older Lake, which could stamp an output that another
+# program had changed: Lake reads the output. With that line the same record is taken, which shows that it
+# names the file as it is
+damaged_stamp() { lean --run "$HELPER" put .lake/build/outputs.stamps T.A; }
+test_run build T
+test_cmd chmod u+w $OLEAN
+printf '\001' | dd of=$OLEAN bs=1 seek=39 conv=notrunc status=none
+test_cmd chmod u-w $OLEAN
+test_cmd_fails cmp -s orig.olean $OLEAN
+stamp get | awk -v name="$(basename "$(entry)")" -v now="$(lean --run "$HELPER" stat $OLEAN)" '
+  $1 == name { print name, now; n++; next } { print } END { exit n != 1 }' > damaged.stamp
+test_cmd cat damaged.stamp
+damaged_stamp < damaged.stamp
+test_run build T
+test_cmd_fails cmp -s orig.olean $OLEAN
+awk '$0 != "checked"' damaged.stamp | damaged_stamp
+LAKE_USAGE_KEEP=off test_out "T/A.olean' does not hold the bytes its trace records" build T
+match_text "Built T.A" produced.out
+test_cmd cmp orig.olean $OLEAN
+
 # A build-directory output that is another file now (a copy with the same bytes, size and
 # modification time, as `cp -p` makes, and a second link) is checked against the cache again
 impostor() {
@@ -177,8 +197,8 @@ test_exp "$(ltar_state)" = "$(cat full.ltar)"
 # A record is reused only for the identities it records. Without one that matches, a build file is
 # reused only if it is the cache entry its trace names itself (the same device and inode), which is
 # what a record vouches for; any other file takes the full path, which checks it against the cache.
-# record_inode -- the inode that T.A's record holds for its `.olean` (its first line)
-record_inode() { stamp get | head -n 1 | cut -d ' ' -f 3; }
+# record_inode -- the inode that T.A's record holds for its `.olean`
+record_inode() { stamp get | awk '$1 ~ /\.olean$/ { print $3; exit }'; }
 
 # A copy of the tree and its cache (new inodes, the same modification times and the same links, as
 # `cp -a` makes) matches no record. Its build files are the copied cache's entries: they are reused,

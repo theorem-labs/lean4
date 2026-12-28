@@ -26,6 +26,36 @@ public def removeFileIfExists (path : FilePath) : IO Unit := do
     | .noFileOrDirectory .. => pure ()
     | e => throw e
 
+/-- The process's standard error. Within a job, {lit}`IO.getStderr` is the job's log ({lit}`withLoggedIO`). -/
+builtin_initialize processStderr : IO.FS.Stream ← IO.getStderr
+
+/-- What the running build's monitor does with its output, for the lines that go past it ({lit}`eprintlnProcess`). -/
+structure MonitorOutput where
+  /-- Whether it shows entries of level {lit}`info`: not with {lit}`-q` or {lit}`--log-level=warning`. -/
+  showsInfo : Bool := true
+  /-- Whether it draws a progress line, after which the cursor stays on that line. -/
+  drawsProgress : Bool := false
+  deriving Inhabited
+
+/-- Of the build whose monitor started last ({lit}`mkMonitorContext`). Before the first one, every line shows. -/
+builtin_initialize monitorOutput : IO.Ref MonitorOutput ← IO.mkRef {}
+
+public def setMonitorOutput (showsInfo drawsProgress : Bool) : BaseIO Unit :=
+  monitorOutput.set {showsInfo, drawsProgress}
+
+/--
+Prints {lean}`line` to the process's standard error, also within a job, whose log would show it only when the job ends
+and fail a build with {lit}`--iofail` for it. On a terminal it takes the place of the monitor's progress line, which the
+monitor draws again. An error of the write is ignored. For information, use {lit}`eprintInfoProcess`.
+-/
+public def eprintlnProcess (line : String) : BaseIO Unit := do
+  let reset := if (← monitorOutput.get).drawsProgress && (← processStderr.isTty) then "\x1B[2K\r" else ""
+  discard <| (processStderr.putStrLn (reset ++ line) *> processStderr.flush).toBaseIO
+
+/-- {lit}`eprintlnProcess` for information: a build that shows no entries of level {lit}`info` does not print it. -/
+public def eprintInfoProcess (line : String) : BaseIO Unit := do
+  if (← monitorOutput.get).showsInfo then eprintlnProcess line
+
 /-- Counts the temporary names returned in this process, so that each is new. -/
 initialize tmpPathCount : IO.Ref Nat ← IO.mkRef 0
 

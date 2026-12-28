@@ -121,6 +121,9 @@ run_case() {
   if [ "$mode" = cache ]; then
     env=(LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true "LAKE_CACHE_DIR=$PWD/cut/$n.cache")
   fi
+  # For the case's own edit and checks, which may read the store or run Lake (in a subshell). An `export` without a name
+  # would print every variable.
+  with_env() { [ ${#env[@]} = 0 ] || export "${env[@]}"; }
   if ! (cd "$cut" && "${c}_s0" && modulize &&
       env "${env[@]}" LAKE_USAGE_DECISIONS="$PWD/../$n.0.dec.jsonl" "$LAKE" build -v > ../$n.0.log 2>&1); then
     cat "cut/$n.0.log"
@@ -135,7 +138,7 @@ run_case() {
       return 1
     fi
   fi
-  (cd "$cut" && "${c}_s1" && modulize)
+  (cd "$cut" && with_env && "${c}_s1" && modulize)
   rc=0
   (cd "$cut" && env "${env[@]}" LAKE_USAGE_DECISIONS="$PWD/../$n.1.dec.jsonl" "$LAKE" build -v > ../$n.1.log 2>&1) ||
     rc=$?
@@ -175,13 +178,13 @@ run_case() {
   # In module form a case may check what the module system makes of it instead (`NAME_module_c_check`).
   local check="${c}_c_check"
   if [ "${MODULE_FIXTURES:-}" = 1 ] && declare -F "${c}_module_c_check" > /dev/null; then check="${c}_module_c_check"; fi
-  if declare -F "$check" > /dev/null && ! (cd "$cut" && "$check"); then
+  if declare -F "$check" > /dev/null && ! (cd "$cut" && with_env && "$check"); then
     ok=0
     echo "FAILURE: $n: $check failed in $cut"
   fi
   # The one check a case's named expected failure (`CASE_xfail`) fails: every other check still fails the case.
   local xok=1
-  if declare -F "${c}_xfail_check" > /dev/null && ! (cd "$cut" && "${c}_xfail_check"); then
+  if declare -F "${c}_xfail_check" > /dev/null && ! (cd "$cut" && with_env && "${c}_xfail_check"); then
     xok=0
     echo "FAILURE: $n: ${c}_xfail_check failed in $cut"
   fi

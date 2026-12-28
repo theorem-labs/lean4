@@ -50,14 +50,16 @@ public def spawnProc (args : IO.Process.SpawnArgs) (inheritBuildLock := true) :
     try IO.Process.spawn args
     finally for h in locks do h.setInheritable true
 
-/--
-Starts a detached command as `bash -c <script> sh <log> <command>…`. The shell closes inherited
-descriptors so a detached child does not hold locks that Lake or its wrapper passed down.
--/
-public def detachedScript (name : String) : String :=
-  "log=$1; shift; " ++
+/-- The part of a `bash` script that closes the descriptors the shell inherited, but for the standard three, so that a
+child which outlives Lake does not hold locks that Lake or its wrapper passed down. -/
+public def closeInherited : String :=
   "for fd in /proc/$$/fd/* /dev/fd/*; do n=${fd##*/}; case $n in " ++
-  "\"\"|*[!0-9]*|0|1|2) ;; *) eval \"exec $n>&-\" ;; esac; done; " ++
+  "\"\"|*[!0-9]*|0|1|2) ;; *) eval \"exec $n>&-\" ;; esac; done; "
+
+/-- Starts a detached command as `bash -c <script> sh <log> <command>…`, without inherited descriptors
+(`closeInherited`). -/
+public def detachedScript (name : String) : String :=
+  "log=$1; shift; " ++ closeInherited ++
   "exec >>\"$log\" 2>&1 </dev/null; " ++
   "\"$@\" & " ++
   s!"echo \"{name}: started, pid $!, by pid $PPID, at $(date -u +%Y-%m-%dT%H:%M:%SZ)\""

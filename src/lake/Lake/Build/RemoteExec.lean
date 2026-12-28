@@ -135,6 +135,7 @@ def mkRemoteClient (cfg : RemoteExecConfig) (sysroot : FilePath)
   reclient := {
     endpoint := cfg.endpoint, instanceName := cfg.instanceName, binDir := cfg.reclientDir
     caCert? := cfg.caCert?, credentialsHelper? := cfg.credentialsHelper?, logDir? := cfg.reclientLogDir?
+    proxyDir? := cfg.proxyDir?
   }
   lean := sysroot / "bin" / "lean"
   platform := remotePlatformFlag toolchain
@@ -142,6 +143,8 @@ def mkRemoteClient (cfg : RemoteExecConfig) (sysroot : FilePath)
   invocationId := remoteInvocationId
   clientLabel := cfg.clientLabel
   skipCache := cfg.skipCache
+  maxMemory := cfg.maxMemory
+  workerWaitSecs := cfg.workerWaitSecs
 }
 
 /-! ## Session -/
@@ -260,10 +263,10 @@ def ensureDecision (client : RemoteExec.ClientConfig) (endpoint leanGithash : St
     remoteVerdictRef.modify fun (n, _) => (n + 1, some d)
     return d
 
-/-- Prints the fallback `wait`'s line on standard error (a job's log shows only when the job ends). -/
+/-- Prints the fallback `wait`'s line on the process's standard error: a job's log shows only when the job ends, and an
+entry of it would fail the build with `--iofail` after the service is back. -/
 def printWaiting (endpoint since : String) : BaseIO Unit :=
-  (IO.eprintln s!"waiting for the build service at {endpoint} since {since}").catchExceptions
-    fun _ => pure ()
+  eprintInfoProcess s!"waiting for the build service at {endpoint} since {since}"
 
 /-- Retry the toolchain probe under the `wait` policy, with one probe in flight per build. -/
 def awaitService (client : RemoteExec.ClientConfig) (endpoint leanGithash : String)
@@ -592,8 +595,8 @@ toolchain mismatch under `wait` or `fail`: 75 (`EX_TEMPFAIL`), distinct from a b
 public def remoteUnavailableCode : ExitCode := 75
 
 /--
-Starts the build's reproxy and verifies the compiler on its worker before any module action. It warns, once, of an image
-that is not named by its digest (`RemoteExecConfig.imageDigest?`): nothing the service makes in it gets a key.
+Opens the build's reclient session and verifies the compiler on its worker before any module action. It warns, once, of
+an image that is not named by its digest (`RemoteExecConfig.imageDigest?`): nothing the service makes in it gets a key.
 -/
 public def startRemoteSession (ws : Workspace) : IO (Option (String × ExitCode)) := do
   let some cfg := ws.lakeEnv.remoteExec?
@@ -861,15 +864,17 @@ def noteClientError (s : RemoteSession) (epoch : Nat)
       if (← remoteEpochRef.get) == epoch then
         set (some (SessionDecision.unreachable s!"build service at {s.cfg.endpoint} did not answer: {e.message}"))
 
-/-- A `JobK` caller can suspend its job rather than hold a build worker while reclient runs. -/
-def waitForReclient [MonadWaitTask m] (action : BaseIO α) : m α :=
-  waitTask (BaseIO.asTask (prio := .dedicated) action) action
+/-- A `JobK` caller can suspend its job rather than hold a build worker while reclient runs. At most
+`LAKE_REMOTE_EXEC_MAX_REQUESTS` such calls run at once. A fetch goes before the actions that wait: it ends soon, and
+jobs that can start after it have waited for an action already. -/
+def waitForReclient [MonadWaitTask m] (s : RemoteSession) (action : BaseIO α) (fetch := false) : m α :=
+  withRequestTurn s.cfg.maxRequests (if fetch then .max else .default) action
 
 public def runAction [MonadWaitTask m] (s : RemoteSession) (epoch : Nat) (params : Json)
-    (lost : Array RemoteExec.Digest := #[]) (noteOutage := true) :
+    (lost : Array RemoteExec.Digest := #[]) (noteOutage := true) (memory? : Option String := none) :
     m (Except RemoteExec.Error RemoteExec.RunResult) :=
-  waitForReclient do
-    let r ← RemoteExec.execute s.client params
+  waitForReclient s do
+    let r ← RemoteExec.execute s.client params memory?
     if noteOutage then noteClientError s epoch lost r
     return r
 
@@ -879,7 +884,7 @@ public def materializeFiles [MonadWaitTask m] (s : RemoteSession) (epoch : Nat)
     (files : Array (RemoteExec.Digest × FilePath × Bool)) (lost : Array RemoteExec.Digest := #[])
     (fetched : Array RemoteExec.FetchedOutput := #[]) :
     m (Except RemoteExec.Error RemoteExec.MaterializeResult) :=
-  waitForReclient do
+  waitForReclient s (fetch := true) do
     let r ← RemoteExec.materialize s.client files fetched
     noteClientError s epoch lost r
     return r
@@ -959,7 +964,7 @@ public def leaveRunError (s : RemoteSession) (outcome : IO.Ref RemoteOutcome) (a
   let msg := s!"the build service's run of {target} failed: {e.message}"
   if e.code == .unavailable then
     remoteUnavailable s outcome attempt pos epoch msg
-  if e.code == .timeout then
+  if e.ran then
     count false
   outcome.set (.ofError e)
   error msg
@@ -1234,17 +1239,20 @@ def lastPinFile (cache : Cache) (endpoint : String) (platform : Json) (launcher 
   let key := s!"{endpoint}\n{platform.compress}\n{launcher.sha256.hex}"
   cache.dir / "runtime-pins" / s!"{(sha256Bytes key.toUTF8).hex}.json"
 
-/-- Records `runtime` as the last pin (`lastPinFile`), with the time it was probed, whole or not at all: to a temporary
-file beside it, then renamed onto it. -/
-def writeLastPin (cache : Cache) (endpoint : String) (platform : Json) (launcher : RemoteLauncher)
-    (runtime : Sha256) : IO Unit := do
-  let file := lastPinFile cache endpoint platform launcher
+/-- Writes `note` to `file` in the Lake cache, whole or not at all: to a temporary file beside it, then renamed onto
+it. -/
+def writeCacheNote (file : FilePath) (note : Json) : IO Unit := do
   IO.FS.createDirAll (file.parent.getD ".")
   let tmp := file.addExtension s!"tmp.{← IO.monoNanosNow}"
-  let probedAtMs := (Std.Time.Internal.UnitVal.val (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch).toNat
-  writeFileFlushed tmp (Json.compress (Json.mkObj [("runtime", Json.str runtime.hex),
-    ("probedAtMs", toJson probedAtMs)]))
+  writeFileFlushed tmp note.compress
   IO.FS.rename tmp file
+
+/-- Records `runtime` as the last pin (`lastPinFile`), with the time it was probed. -/
+def writeLastPin (cache : Cache) (endpoint : String) (platform : Json) (launcher : RemoteLauncher)
+    (runtime : Sha256) : IO Unit := do
+  let probedAtMs := (Std.Time.Internal.UnitVal.val (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch).toNat
+  writeCacheNote (lastPinFile cache endpoint platform launcher)
+    (Json.mkObj [("runtime", Json.str runtime.hex), ("probedAtMs", toJson probedAtMs)])
 
 /-- A recorded pin (`lastPinnedRuntime`): the runtime and when it was probed (milliseconds since the epoch). -/
 public structure RecordedPin where
@@ -1279,9 +1287,12 @@ public def noteRecordedPin (pin : RecordedPin) : JobM Unit := do
   let nowMs := match ← Std.Time.Timestamp.now.toBaseIO with
     | .ok t => (Std.Time.Internal.UnitVal.val t.toMillisecondsSinceUnixEpoch).toNat
     | .error _ => pin.probedAtMs
-  logInfo s!"the build service could not be reached: its outputs are reused under the runtime it was last pinned to, \
-    probed {(nowMs - pin.probedAtMs) / 1000} s ago ({pin.runtime.hex}); they may come from a pool of workers since \
+  let note := s!"the build service could not be reached: its outputs are reused under the runtime it was last pinned \
+    to, probed {(nowMs - pin.probedAtMs) / 1000} s ago ({pin.runtime.hex}); they may come from a pool of workers since \
     replaced"
+  eprintInfoProcess s!"lake: {note}"
+  -- A build that hides information still shows it in the log of this job if the job fails
+  unless (← getBuildConfig).outLv ≤ .info do logVerbose note
 
 /-- The static launcher this process read last (`remoteLauncher`): its path, size and modification time, and what was
 read, so that the file is read and hashed again only when one of them changed. -/
@@ -1771,16 +1782,80 @@ builtin_initialize actionSentRef : IO.Ref Bool ← IO.mkRef false
 @[inherit_doc actionSentRef]
 public def actionSent? : BaseIO Bool := actionSentRef.get
 
-/-- Sends the prepared request. A worker with another compiler than the request requires ran nothing of it
-(`RemoteExec.RunResult.otherCompiler`), and the service can have stored that answer: the request goes out again past the
-action cache, `compilerAttempts` times in all, and then fails. -/
+/-- What the memory of the class that an action needed (`neededMemory?`) takes for the same action as `params`: the
+request without its class and without what it asks of the action cache. Each input counts by its name in the input root
+and the SHA-256 of its bytes, by path or by digest, so another checkout's request for the same inputs is the same. -/
+def neededMemoryKey (params : Json) : IO String := do
+  let inputs := (params.getObjValAs? (Array Json) "inputs").toOption.getD #[]
+  let inputs : Array (String × String) ← inputs.mapM fun input => do
+    let rel := (input.getObjValAs? String "rel").toOption.getD ""
+    let digest (field : String) : Option RemoteExec.Digest := (input.getObjValAs? RemoteExec.Digest field).toOption
+    if let some d := digest "digest" <|> digest "expectedDigest" then return (rel, d.hash)
+    let path := (input.getObjValAs? String "path").toOption.getD ""
+    return (rel, (← sha256File path).hex)
+  let mut action := params.setObjVal! "inputs" (toJson (inputs.qsort fun a b => a.1 < b.1))
+  for field in ["skipCacheLookup", "doNotCache", "fetchOutputs"] do
+    action := action.setObjVal! field .null
+  let platform := (params.getObjVal? "platform").toOption.getD (Json.mkObj [])
+  action := action.setObjVal! "platform" (platform.setObjVal! "memory" .null)
+  return (sha256Bytes action.compress.toUTF8).hex
+
+/-- The file in the Lake cache `cache` that names the class of worker memory which the action `target` needed on the
+session's service with its toolchain (`noteMemory`), and the key of that action (`neededMemoryKey`). A target has one
+file, of its last such action. -/
+def neededMemoryFile (cache : Cache) (s : RemoteSession) (target : String) : FilePath :=
+  let key := s!"{s.cfg.endpoint}\n{s.toolchain}\n{target}"
+  cache.dir / "worker-memory" / s!"{(sha256Bytes key.toUTF8).hex}.json"
+
+/-- The class of worker memory that the same action needed when a build with this Lake cache last ran it, if a smaller
+one was too small. It only says where the action starts (`RemoteExec.execute`): no key, trace or entry of the target
+holds it. A file that is missing, damaged or of another action says nothing. -/
+def neededMemory? (s : RemoteSession) (target : String) (params : Json) : JobM (Option String) := do
+  let .ok text ← (IO.FS.readFile (neededMemoryFile (← getLakeCache) s target)).toBaseIO | return none
+  let .ok note := Json.parse text | return none
+  let .ok action := note.getObjValAs? String "action" | return none
+  let .ok key ← (neededMemoryKey params).toBaseIO | return none
+  unless action == key do return none
+  return (note.getObjValAs? String "memory").toOption
+
+/-- Writes down what `r`, the answer to the request `params` of the action `target`, says of the worker memory that it
+needs (`neededMemory?`), and tells the user of a run again on a larger worker, or of a failure whose cause Lake could
+not read. -/
+def noteMemory (s : RemoteSession) (target : String) (params : Json)
+    (r : Except RemoteExec.Error RemoteExec.RunResult) : JobM Unit := do
+  let (kills, memory) := match r with
+    | .ok r => (r.kills, r.memory)
+    | .error e => (e.kills, e.memory)
+  unless kills.isEmpty do
+    -- With no file the next run starts at a class that is too small, and ends at the same one
+    let file := neededMemoryFile (← getLakeCache) s target
+    let write : IO Unit := do
+      writeCacheNote file (Json.mkObj [("action", Json.str (← neededMemoryKey params)), ("memory", Json.str memory)])
+    discard <| write.toBaseIO
+  let .ok r := r | return
+  -- Not in the job's log: the action succeeded or says itself why not, and `--iofail` would fail the build for the line
+  unless kills.isEmpty do
+    eprintInfoProcess s!"info: {target}: the build service's worker ran out of memory (worker class \
+      {RemoteExec.describeKills kills}), so the action ran again on a worker of class {memory}"
+  if let .unknown why := r.memoryKill then
+    logInfo s!"{target}: the build service's run failed with exit code {r.exitCode}, and Lake could not read whether \
+      for lack of memory: {why}"
+
+/-- Sends the prepared request, starting at the class of worker memory that the action needed before (`neededMemory?`).
+A worker with another compiler than the request requires ran nothing of it (`RemoteExec.RunResult.otherCompiler`), and
+the service can have stored that answer: the request goes out again past the action cache, `compilerAttempts` times in
+all, and then fails. -/
 def runPreparedAction [MonadJobK m] (s : RemoteSession) (params : Json) (lost : Array RemoteExec.Digest)
     (noteOutage := true) :
     m (Nat × Except RemoteExec.Error RemoteExec.RunResult) := ofJobK do
   actionSentRef.set true
+  let target := (params.getObjValAs? String "target").toOption.getD ""
   let send (form : Json → Json) : JobK _ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
+    let memory? ← neededMemory? s target params
     let epoch ← remoteEpoch
-    return (epoch, ← runAction s epoch (form params) lost noteOutage)
+    let r ← runAction s epoch (form params) lost noteOutage memory?
+    noteMemory s target params r
+    return (epoch, r)
   let refused (r : Except RemoteExec.Error RemoteExec.RunResult) : Bool := r.toOption.any (·.otherCompiler)
   let mut sent ← send id
   unless refused sent.2 do return sent
@@ -2528,7 +2603,8 @@ public def materializeTogether (s : RemoteSession) (groups : Array (Array (Remot
     for i in [:count] do
       let request := pending.extract (i * pending.size / count) ((i + 1) * pending.size / count)
       let files := request.map fun (_, digest, file, exe) => (digest, file, exe)
-      tasks := tasks.push (request, ← BaseIO.asTask (RemoteExec.materialize s.client files))
+      tasks := tasks.push (request, ← BaseIO.asTask <|
+        waitForReclient (m := BaseIO) s (fetch := true) (RemoteExec.materialize s.client files))
     let mut again : Array (Nat × RemoteExec.Digest × FilePath × Bool) := #[]
     for (request, task) in tasks do
       let answer ← IO.wait task

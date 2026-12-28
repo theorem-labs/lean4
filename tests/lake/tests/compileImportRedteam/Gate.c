@@ -46,6 +46,22 @@ static void gate(const char *op, const char *path, int after) {
   inside = 0;
 }
 
+/* After the held operation, wait IDENTITY_PAUSE_MS: Lake then looks at the file when its last change is no longer recent,
+   and a check that only distrusts a recent change says nothing of the write that the test made. */
+static void pause_after(const char *op, const char *path) {
+  static _Atomic int paused;
+  const char *want = getenv("IDENTITY_GATE_OP"), *suffix = getenv("IDENTITY_GATE_SUFFIX");
+  const char *ms = getenv("IDENTITY_PAUSE_MS");
+  if (inside || !want || !suffix || !ms || strcmp(op, want) || !atomic_load(&hits)) return;
+  size_t n = strlen(path), s = strlen(suffix);
+  if (n < s || strcmp(path + n - s, suffix) || atomic_exchange(&paused, 1)) return;
+  int saved = errno;
+  struct timespec nap = {atoi(ms) / 1000, atoi(ms) % 1000 * 1000000L};
+  nanosleep(&nap, NULL);
+  fprintf(stderr, "PAUSE %s ms after %s of %s\n", ms, op, path);
+  errno = saved;
+}
+
 /* Optional filesystem model: the B artifact reports one-minute timestamp resolution. */
 static int coarse_path(const char *path) {
   const char *suffix = getenv("IDENTITY_COARSE_SUFFIX");
@@ -74,7 +90,7 @@ int rename(const char *from, const char *to) {
   int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
   gate("rename-from", from, 0); gate("rename", to, 0);
   int r = real(from, to);
-  gate("rename-from", from, 1); gate("rename", to, 1); return r;
+  gate("rename-from", from, 1); gate("rename", to, 1); pause_after("rename", to); return r;
 }
 int link(const char *from, const char *to) {
   int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, "link");
@@ -85,7 +101,7 @@ int link(const char *from, const char *to) {
   }
   gate("link-from", from, 0); gate("link", to, 0);
   int r = real(from, to);
-  gate("link-from", from, 1); gate("link", to, 1); return r;
+  gate("link-from", from, 1); gate("link", to, 1); pause_after("link", to); return r;
 }
 int stat(const char *path, struct stat *buf) {
   int (*real)(const char *, struct stat *) = dlsym(RTLD_NEXT, "stat");

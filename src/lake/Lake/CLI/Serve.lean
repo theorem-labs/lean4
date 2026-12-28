@@ -89,10 +89,12 @@ where
 
 /--
 Visit modules with saved traces, including non-default targets, until `visit` returns true. With `skipUnreadable`, a
-directory or entry that cannot be read is skipped instead of failing the walk.
+directory or entry that cannot be read is skipped instead of failing the walk. With `untraced`, each module with no
+trace that has its `.olean` or its `.ilean` is visited too: a build that was stopped while it put a module's files in
+place leaves it so, since it removes the trace first and writes it last.
 -/
 partial def Package.anyTracedModuleM [Monad m] [MonadLiftT IO m] [MonadLiftT BaseIO m]
-    (pkg : Package) (visit : Module → m Bool) (skipUnreadable := false) : m Bool := do
+    (pkg : Package) (visit : Module → m Bool) (skipUnreadable := false) (untraced := false) : m Bool := do
   let root := pkg.leanLibDir
   let .ok {type := .dir, ..} ← root.symlinkMetadata.toBaseIO | return false
   let resolved? ← if System.Platform.isWindows then
@@ -117,18 +119,25 @@ where
           resolved? := some resolved
         if (← go path resolved?) then return true
       | .ok {type := .file, ..} =>
-        unless path.extension == some "trace" do continue
+        let ext := path.extension.getD ""
+        unless ext == "trace" || (untraced && (ext == "olean" || ext == "ilean")) do continue
         let rel := relPathFrom pkg.leanLibDir path
         let name := (rel.withExtension "").components.foldl Name.str .anonymous
         if let some mod := pkg.findTargetModule? name then
-          if mod.traceFile == path && (← visit mod) then return true
+          -- An untraced module is visited once: at its `.olean`, or at its `.ilean` where it has no `.olean`
+          let visits ← match ext with
+            | "trace" => pure (mod.traceFile == path)
+            | "olean" => pure (mod.oleanFile == path && !(← mod.traceFile.pathExists))
+            | _ => pure (mod.ileanFile == path && !(← mod.traceFile.pathExists) && !(← mod.oleanFile.pathExists))
+          if visits && (← visit mod) then return true
       | .ok _ | .error (.noFileOrDirectory ..) => pure ()
       | .error e => unless skipUnreadable do liftM (m := IO) (throw e : IO Unit)
     return false
 
-/-- Check saved module traces without starting a build. -/
-public def Package.anyTracedModule (pkg : Package) (visit : Module → LogIO Bool) : LogIO Bool :=
-  pkg.anyTracedModuleM visit
+/-- Check saved module traces without starting a build; with `untraced`, also the modules that have outputs and no trace
+(`Package.anyTracedModuleM`). -/
+public def Package.anyTracedModule (pkg : Package) (visit : Module → LogIO Bool) (untraced := false) : LogIO Bool :=
+  pkg.anyTracedModuleM visit (untraced := untraced)
 
 /-- The modules with saved traces. -/
 public def Package.tracedModules (pkg : Package) : JobM (Array Module) := do

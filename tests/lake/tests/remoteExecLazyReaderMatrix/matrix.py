@@ -85,21 +85,38 @@ def stamp_records(data):
     return out
 
 
+def member_data(tar, m):
+    """The type and the bytes of the member M of TAR. A hard link counts as the file that it names, with that file's
+    bytes: outputs with the same bytes can be links to one Lake cache entry, and a file of the build directory can be a
+    fetched copy or a link to its entry (`same_mode`), so whether two members share one file is no difference. Of a
+    symbolic link the bytes are its target's name."""
+    if m.isfile() or m.islnk():
+        return '0', tar.extractfile(m).read()
+    return m.type.decode(errors='replace'), m.linkname.encode()
+
+
+def add_member(tar, name, data):
+    """Adds the member NAME to TAR, for a control: a file with the bytes DATA, or a link, DATA its type and target."""
+    info = tarfile.TarInfo(name)
+    if isinstance(data, tuple):
+        info.type, info.linkname = data
+        tar.addfile(info)
+    else:
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+
 def archive_members(path):
-    """Each member of a tar archive: its name, type and the SHA-256 of its normalized bytes (tar times differ), for a
-    hard link those of the member that it names: outputs with the same bytes can be links to one Lake cache entry. Stamp
-    files are left out: their records hold the inode and times of the files of the tree that packed them."""
+    """Each member of a tar archive: its name, and its type and the SHA-256 of its normalized bytes (tar times differ),
+    as `member_data` gives them. Stamp files are left out: their records hold the inode and times of the files of the
+    tree that packed them."""
     members = []
     with tarfile.open(path) as tar:
         for m in tar.getmembers():
             if m.name.endswith('.stamps'):
                 continue
-            data = b''
-            if m.isfile() or m.islnk():
-                data = norm_bytes(tar.extractfile(m).read())
-            elif m.issym():
-                data = m.linkname.encode()
-            members.append(f'{m.name} {m.type.decode(errors="replace")} {sha(data)}')
+            kind, data = member_data(tar, m)
+            members.append(f'{m.name} {kind} {sha(norm_bytes(data))}')
     return sorted(members)
 
 
@@ -239,27 +256,30 @@ def same_trace(path, on_side, off_side):
 
 
 def pack_members(path, side):
-    """The members of the package archive PATH by name, each with its type and its bytes' SHA-256, a module's trace as
-    `trace_facts` and its times as `timing_shape` read them; and the `.hash` files apart. Stamp files are left out, as
-    in `archive_members`."""
+    """The members of the package archive PATH by name, each with its type and its bytes' SHA-256 (`member_data`), a
+    module's trace as `trace_facts` and its times as `timing_shape` read them; and the `.hash` files apart. Stamp files
+    are left out, as in `archive_members`."""
     members, hashes = {}, {}
     with tarfile.open(path) as tar:
         for m in tar.getmembers():
             name = m.name.removeprefix('./')
             if name.endswith('.stamps'):
                 continue
-            data = tar.extractfile(m).read() if m.isfile() else m.linkname.encode()
+            kind, data = member_data(tar, m)
             if name.endswith('.hash'):
-                hashes[name] = data
+                hashes[name] = (kind, data)
                 continue
             trace = re.fullmatch(r'lib/lean/(.+)\.trace', name)
-            if trace and m.isfile():
+            if trace and kind == '0':
                 fact = trace_facts(data, side, trace.group(1).replace('/', '.'))
-            elif name.endswith('.qtimes') and m.isfile():
+            elif name.endswith('.qtimes') and kind == '0':
                 fact = timing_shape(data)
+            elif name.endswith('.reads.json') and kind == '0':
+                # as text, not as a hash, so that a difference is printed
+                fact = norm_bytes(data).decode(errors='replace')
             else:
                 fact = sha(norm_bytes(data))
-            members[name] = (m.type.decode(errors='replace'), fact)
+            members[name] = (kind, fact)
     return members, hashes
 
 
@@ -278,6 +298,9 @@ def same_archive(path, on_side, off_side, on_start):
         print(f'(b) {path}: member {n} differs')
         if n.endswith('.trace') and n in on and n in off:
             print_trace_diff(n, on[n][1], off[n][1])
+        if n.endswith('.reads.json'):
+            for side, found in (('on', on), ('off', off)):
+                print(f'(b)   {side}: {found.get(n, ("", "no such member"))[1][:1500]}')
     print(f'{path}: {len(on)} members, {len(on_hashes)} hash files with the setting on, {len(off_hashes)} off')
     return not bad
 
@@ -505,9 +528,7 @@ def writes_selftest():
         path.parent.mkdir(parents=True, exist_ok=True)
         with tarfile.open(path, 'w:gz') as tar:
             for name, data in members.items():
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
+                add_member(tar, name, data)
 
     def verdict(start, end, *opts):
         """The exit code of (b) where both sides begin with `start` and `end(side, on, when)` changes each."""
@@ -556,6 +577,14 @@ def writes_selftest():
         return lambda side, on, when: pack(side, {'lib/lean/T/A.trace': trace(side, when),
                                                   **(on_members if on else off_members)})
 
+    def linked(ext, data, kind=tarfile.LNKTYPE, target=None):
+        """Two archives of T.B's and T.C's `.EXT`: with the setting on T.B's has the bytes DATA of its own, off it is a
+        link to T.C's, whose bytes are TARGET, or DATA too."""
+        a, b = f'lib/lean/T/C.{ext}', f'lib/lean/T/B.{ext}'
+        kept = {a: data if target is None else target}
+        return archives({**kept, b: data}, {**kept, b: (kind, a)})
+
+    times = b'{"phase": "compile", "cpuNs": 1, "heartbeats": 1}\n'
     olean, hashed = {'lib/lean/T/A.olean': b'olean'}, {'lib/lean/T/A.olean.hash': b'hash'}
     for name, start, end, opts, want in [
         ('a lock file', nothing, on_only('cache/locks/service-outputs/1'), (), 0),
@@ -576,6 +605,15 @@ def writes_selftest():
         ('an archive with a hash more', nothing, archives({**olean, **hashed}, olean), (), 1),
         ('an archive with other bytes', nothing, archives({'lib/lean/T/A.olean': b'other'}, olean), (), 1),
         ('an archive without a member', nothing, archives({}, olean), (), 1),
+        *[(f'a packed .{ext} against a hard link to the same bytes', nothing, linked(ext, data), (), 0)
+          for ext, data in (('olean', b'x'), ('olean.hash', b'x'), ('reads.json', b'x'), ('qtimes', times),
+                            ('trace', b'{"depHash": "x"}'))],
+        *[(f'a packed .{ext} against a hard link to other bytes', nothing, linked(ext, data, target=other), (), 1)
+          for ext, data, other in (('olean', b'x', b'y'), ('olean.hash', b'x', b'y'), ('reads.json', b'x', b'y'),
+                                   ('trace', b'{"depHash": "x"}', b'{"depHash": "y"}'))],
+        *[(f'a packed .{ext} against a symbolic link to the same bytes', nothing,
+           linked(ext, data, kind=tarfile.SYMTYPE), (), 1)
+          for ext, data in (('olean', b'x'), ('olean.hash', b'x'), ('reads.json', b'x'))],
     ]:
         got = verdict(start, end, *opts)
         assert got == want, f'(b) control: {name}: exit {got}, not {want}'
@@ -838,24 +876,16 @@ def cmd_replacement_producer(log, before, after, input_key):
     assert not new.get('usageKeep') and not new['outputs'].get('he'), new
 
 
-WAIT_NOTICE = re.compile(r'waiting for the build service at \S+ since \S+')
-
-
 def build_facts(out, requests, status):
     text = norm_text(Path(out).read_text(errors='replace'))
     lines = []
     messages, summary = [], []
-    raws = text.splitlines()
-    for i, raw in enumerate(raws):
+    for raw in text.splitlines():
         line = re.sub(r' \(\d+(?:\.\d+)?m?s\)$', '', raw)
         line = re.sub(r'\b\d+(?:\.\d+)?m?s\b', '<t>', line)
         m = VERDICT.match(line)
         if m:
             lines.append(f'{m.group(1)} {m.group(2)}')
-        # The fallback `wait`'s notice, which a job prints when it waits for the service, is no module's message: a
-        # build that waits prints it where a build that asks nothing then does not
-        if line == 'info: stdout/stderr:' and i + 1 < len(raws) and WAIT_NOTICE.fullmatch(raws[i + 1]):
-            continue
         if re.match(r'^(info|warning|error): ', line):
             messages.append(line)
         if re.match(r'^lake: (remote|usage):', line):
@@ -1067,24 +1097,34 @@ def fixture_source_facts(tree):
     return lean_source_facts(paths, tuple(sha(path.read_bytes()) for path in paths))
 
 
-def source_stamp_records(data, tree):
-    assert len(data) >= 24 and data[:8] == b'LKSTAMP1', 'bad source stamp header'
+def stamp_file(data):
+    """The records of a stamp file (`Lake.Build.StampStore`), each its key's hash, its key and its value."""
+    assert len(data) >= 24 and data[:8] == b'LKSTAMP1', 'bad stamp header'
     count, size = struct.unpack_from('<QQ', data, 8)
     cursor = 24 + 16 * count
-    expected = {'T.A', 'T.B', 'T.C'}
-    assert count == len(expected) and cursor <= size == len(data), 'source stamp inventory or length differs'
-    records, last_hash = {}, 0
-    facts = fixture_source_facts(tree)
+    assert cursor <= size == len(data), 'stamp file length differs'
+    records, last_hash = [], 0
     for index in range(count):
         key_hash, offset = struct.unpack_from('<QQ', data, 24 + 16 * index)
-        assert last_hash <= key_hash and offset == cursor and offset + 16 <= size, 'bad source stamp index'
+        assert last_hash <= key_hash and offset == cursor and offset + 16 <= size, 'bad stamp index'
         key_size, value_size = struct.unpack_from('<QQ', data, offset)
         start = offset + 16
         cursor = start + key_size + value_size
-        assert key_size > 0 and value_size > 0 and cursor <= size, 'bad source stamp record boundaries'
-        module = data[start:start + key_size].decode('utf-8')
+        assert key_size > 0 and value_size > 0 and cursor <= size, 'bad stamp record boundaries'
+        records.append((key_hash, data[start:start + key_size].decode('utf-8'),
+                        data[start + key_size:cursor].decode('utf-8')))
+        last_hash = key_hash
+    assert cursor == size, 'bytes after the last stamp record'
+    return records
+
+
+def source_stamp_records(data, tree):
+    expected = {'T.A', 'T.B', 'T.C'}
+    records = {}
+    facts = fixture_source_facts(tree)
+    for key_hash, module, value in stamp_file(data):
         assert module in expected and module not in records, module
-        first, header = data[start + key_size:cursor].decode('utf-8').split('\n', 1)
+        first, header = value.split('\n', 1)
         match = re.fullmatch(r'([0-9a-f]{16}) (\d+) (\d+) (\d+) (-?\d+) (\d+) (-?\d+) (\d+)', first)
         assert match and int(match[6]) < 10**9 and int(match[8]) < 10**9, (module, first)
         assert header.endswith('\n'), (module, header)
@@ -1097,8 +1137,32 @@ def source_stamp_records(data, tree):
         assert facts[path]['hash'] == match[1] and facts[path]['header'] == header, (module, first, header)
         records[module] = {'keyHash': key_hash, 'sourceHash': match[1], 'sourceSHA256': sha(source),
                            'device': int(match[2]), 'size': int(match[4]), 'header': header}
-        last_hash = key_hash
-    assert cursor == size and records.keys() == expected, 'missing source stamp records'
+    assert records.keys() == expected, 'missing source stamp records'
+    return records
+
+
+def output_stamp_records(data, outputs, descrs):
+    """The modules that an archive's `outputs.stamps` records, each with its lines' file names and sizes. Every line is
+    one of the archive's own outputs: its name is the one that the module's trace gives (DESCRS), its size the member's
+    (OUTPUTS). Its device, inode and times are those of one file in one tree: the next build compares them with a stat,
+    and no two trees share them, so they are read for their form alone."""
+    records = {}
+    for _, module, value in stamp_file(data):
+        assert module in outputs and module not in records and value.endswith('\n'), module
+        lines = {}
+        checked, *rest = value[:-1].split('\n')
+        assert checked == 'checked', (module, 'the first line of a stamp that this Lake wrote', checked)
+        for line in rest:
+            match = re.fullmatch(r'(\S+) \d+ \d+ (\d+) -?\d+ (\d+) (?:-?\d+|racy) (\d+)', line)
+            assert match and int(match[3]) < 10**9 and int(match[4]) < 10**9, (module, line)
+            name, size = match[1], int(match[2])
+            output = name.removesuffix('.hash')
+            ext = output.partition('.')[2]
+            assert output in descrs[module] and ext in outputs[module] and name not in lines, (module, line)
+            assert size == (16 if name.endswith('.hash') else len(outputs[module][ext])), (module, line)
+            lines[name] = size
+        assert descrs[module] <= lines.keys(), (module, 'an output without a line', sorted(lines))
+        records[module] = lines
     return records
 
 
@@ -1121,14 +1185,16 @@ def archive_trace(trace, side, group, module):
 
 
 def f15u_archive(side, relative, group):
-    """Verify stable package outputs, then compare only permissible archive metadata variation."""
-    members = {}
+    """Verify stable package outputs, then compare only permissible archive metadata variation. As elsewhere, a fetched
+    copy and a link to a cache entry are the same file (`member_data`, `same_mode`). The records of `outputs.stamps`,
+    if the archive has it, are apart."""
+    members, outputs, descrs = {}, {}, {}
     with tarfile.open(side / 'tree' / relative) as archive:
         for member in archive:
             name = member.name.removeprefix('./')
             assert not name.startswith('/') and '..' not in name.split('/') and name not in members, member.name
-            data = archive.extractfile(member).read() if member.isfile() else b''
-            members[name] = (member.type, member.mode, member.linkname, data)
+            kind, data = member_data(archive, member)
+            members[name] = (kind, member.mode & 0o111, '' if kind == '0' else member.linkname, data)
 
     snapshots, hashes = {}, {}
     for module in ('A', 'B', 'C'):
@@ -1136,14 +1202,19 @@ def f15u_archive(side, relative, group):
         lib, ir = f'lib/lean/T/{module}', f'ir/T/{module}'
         trace_name = f'{lib}.trace'
         kind, mode, link, body = members.pop(trace_name)
-        assert kind == tarfile.REGTYPE, trace_name
+        assert kind == '0', trace_name
         trace = json.loads(body)
         assert body == (side / 'tree/.lake/build' / trace_name).read_bytes(), trace_name
+        outputs[mod] = {name.removeprefix(f'{stem}.'): content for stem in (lib, ir)
+                        for name, (_, _, _, content) in members.items() if name.startswith(f'{stem}.')}
+        # A stamp leaves the module's own archive out
+        descrs[mod] = {d for v in trace['outputs'].values() for d in (v if isinstance(v, list) else [v])
+                       if re.fullmatch(r'[0-9a-f]{16}\.\S+', str(d)) and not d.endswith('.ltar')}
         remote = trace['remote']['outputs']
         for name, ext, field in ((f'{ir}.c', 'c', 'c'), (f'{lib}.ilean', 'ilean', 'i'), (f'{lib}.olean', 'olean', 'o')):
             record = remote[ext]
             typ, rights, _, content = members[name]
-            assert typ == tarfile.REGTYPE and f'{sha(content)}/{len(content)}' == record['digest'], name
+            assert typ == '0' and f'{sha(content)}/{len(content)}' == record['digest'], name
             assert bool(rights & 0o111) == record['executable'], name
             hash_name = f'{name}.hash'
             if hash_name in members:
@@ -1152,27 +1223,32 @@ def f15u_archive(side, relative, group):
                 if field == 'o':
                     descr, = descr
                 expected = descr.removesuffix(f'.{ext}').encode('ascii')
-                assert (hash_type == tarfile.REGTYPE and re.fullmatch(rb'[0-9a-f]{16}', expected)
+                assert (hash_type == '0' and re.fullmatch(rb'[0-9a-f]{16}', expected)
                         and hash_body == expected), hash_name
                 hashes[hash_name] = (hash_mode, sha(hash_body))
         timing = f'{lib}.qtimes'
         assert (timing in members) == (module != 'B'), timing
         if timing in members:
             time_type, time_mode, time_link, payload = members.pop(timing)
-            assert time_type == tarfile.REGTYPE and f'{sha(payload)}/{len(payload)}' == remote['qtimes']['digest'], timing
+            assert time_type == '0' and f'{sha(payload)}/{len(payload)}' == remote['qtimes']['digest'], timing
             snapshots[timing] = (time_type, time_mode, time_link, timing_shape(payload))
         snapshots[trace_name] = (kind, mode, link, archive_trace(trace, side, group, mod))
     kind, mode, link, stamp = members.pop('source.stamps')
-    assert kind == tarfile.REGTYPE, 'source.stamps must be a regular archive member'
+    assert kind == '0', 'source.stamps must be a regular archive member'
     snapshots['source.stamps'] = (kind, mode, link, source_stamp_records(stamp, side / 'tree'))
+    stamps = {}
+    if 'outputs.stamps' in members:
+        kind, _, _, stamp = members.pop('outputs.stamps')
+        assert kind == '0', 'outputs.stamps must be a regular archive member'
+        stamps = output_stamp_records(stamp, outputs, descrs)
     for name, (kind, mode, link, data) in members.items():
         snapshots[name] = (kind, mode, link, sha(data))
-    return snapshots, hashes
+    return snapshots, hashes, stamps
 
 
 def compare_f15u_archive(case, relative, group):
-    on, on_hashes = f15u_archive(case / 'on', relative, group)
-    off, off_hashes = f15u_archive(case / 'off', relative, group)
+    on, on_hashes, on_stamps = f15u_archive(case / 'on', relative, group)
+    off, off_hashes, off_stamps = f15u_archive(case / 'off', relative, group)
     mismatches = sorted(name for name in on.keys() | off.keys() if on.get(name) != off.get(name))
     mismatches.extend(name for name in sorted(on_hashes.keys() & off_hashes.keys())
                       if on_hashes[name] != off_hashes[name])
@@ -1182,13 +1258,20 @@ def compare_f15u_archive(case, relative, group):
         'lib/lean/T/C.olean.hash',
     }
     mismatches.extend(sorted((on_hashes.keys() - off_hashes.keys()) | (off_hashes.keys() - on_hashes.keys() - eager_hashes)))
+    # Only a build that finds a module's outputs in the build directory records them, so with the setting on a module has
+    # no record where the pack command itself fetched them. A build reads and hashes each output without a record
+    unstamped = sorted(off_stamps.keys() - on_stamps.keys())
+    for module in sorted(on_stamps.keys() | off_stamps.keys()):
+        if module not in unstamped and on_stamps.get(module) != off_stamps.get(module):
+            mismatches.append(f'outputs.stamps ({module}: on {on_stamps.get(module)}, off {off_stamps.get(module)})')
     if mismatches:
         print(f'(b) differing verified archive members: {", ".join(mismatches)}')
         for name in mismatches:
             if name.endswith('.trace') and name in on and name in off:
                 print_trace_diff(name, on[name][3], off[name][3])
         return False
-    print(f'(b) verified {len(on)} stable archive members and {len(on_hashes)} on / {len(off_hashes)} off hash sidecars')
+    print(f'(b) verified {len(on)} stable archive members and {len(on_hashes)} on / {len(off_hashes)} off hash sidecars; '
+          f'no output stamps with the setting on: {", ".join(unstamped) or "none"}')
     return True
 
 
@@ -1221,6 +1304,17 @@ def f15_selftest():
             index += struct.pack('<QQ', key_hash, 24 + 16 * 3 + len(values))
             values += struct.pack('<QQ', len(key), len(value)) + key + value
         return b'LKSTAMP1' + struct.pack('<QQ', 3, 24 + len(index) + len(values)) + index + values
+
+    def output_stamps(measured, modules='ABC', change=lambda line: line, ends=('', '.hash')):
+        index, values = bytearray(), bytearray()
+        for key_hash, module in enumerate(modules, 1):
+            key = f'T.{module}'.encode()
+            value = ''.join(['checked\n'] + [
+                change(f'0123456789abcdef.{ext}{end} 1 {measured} {size} {measured} 0 {measured} 0') + '\n'
+                for ext, body in output.items() for end in ends for size in [16 if end else len(body)]]).encode()
+            index += struct.pack('<QQ', key_hash, 24 + 16 * len(modules) + len(values))
+            values += struct.pack('<QQ', len(key), len(value)) + key + value
+        return b'LKSTAMP1' + struct.pack('<QQ', len(modules), 24 + len(index) + len(values)) + index + values
 
     b_artifact = '0123456789abcdef.olean'
     identity = 'e' * 64
@@ -1276,9 +1370,7 @@ def f15_selftest():
             archive_path.parent.mkdir(parents=True, exist_ok=True)
             with tarfile.open(archive_path, 'w:gz') as archive:
                 for name, body in sorted(files.items()):
-                    member = tarfile.TarInfo(name)
-                    member.size = len(body)
-                    archive.addfile(member, io.BytesIO(body))
+                    add_member(archive, name, body)
 
         on = case / 'on'
         trace = witnesses['on']
@@ -1348,6 +1440,14 @@ def f15_selftest():
             pack('on', archives['on'] | {trace_name: changed_trace})
             rejects(archives_match, 'changed log, logical path, or input hash')
             put(path, raw_trace)
+        reads = {f'lib/lean/T/{m}.reads.json': b'record' for m in ('B', 'C')}
+        link = {'lib/lean/T/C.reads.json': (tarfile.LNKTYPE, 'lib/lean/T/B.reads.json')}
+        pack('on', archives['on'] | reads)
+        pack('off', archives['off'] | reads | link)
+        archives_match()
+        pack('on', archives['on'] | reads | {'lib/lean/T/C.reads.json': b'other'})
+        rejects(archives_match, 'other bytes than those that a hard link names')
+        pack('off', archives['off'])
         altered = archives['on'] | {'lib/lean/T/B.olean': b'other object'}
         pack('on', altered)
         rejects(archives_match, 'changed stable archive bytes')
@@ -1361,6 +1461,34 @@ def f15_selftest():
         rejects(archives_match, 'different stamped source header')
         pack('on', {k: v for k, v in archives['on'].items() if k != 'source.stamps'})
         rejects(archives_match, 'a missing source stamp archive member')
+        stamped = {arm: archives[arm] | {'outputs.stamps': output_stamps(measured)} for arm, measured in (('on', 10), ('off', 12))}
+        pack('off', stamped['off'])
+        pack('on', stamped['on'])
+        archives_match()
+        pack('on', stamped['on'] | {'outputs.stamps': output_stamps(10, change=lambda x: x.replace(' 10 0 10 0', ' 10 0 racy 0'))})
+        archives_match()
+        # With the setting on, some modules or all may lack their records; with it off, none that the other side has
+        for modules in ('BC', 'AC', ''):
+            pack('on', stamped['on'] | {'outputs.stamps': output_stamps(10, modules)})
+            archives_match()
+        pack('on', archives['on'])
+        archives_match()
+        pack('on', stamped['on'])
+        pack('off', stamped['off'] | {'outputs.stamps': output_stamps(12, 'AC')})
+        rejects(archives_match, 'a missing output stamp record with the setting off')
+        pack('off', archives['off'])
+        rejects(archives_match, 'a missing output stamp archive member with the setting off')
+        pack('off', stamped['off'])
+        pack('on', stamped['on'] | {'outputs.stamps': output_stamps(10, ends=('',))})
+        rejects(archives_match, 'output stamps without the `.hash` files')
+        for problem, before, after in (('another size', ' 15 ', ' 16 '), ('another hash', '0123456789abcdef.c ', '1123456789abcdef.c '),
+                                       ('another file', 'abcdef.ilean ', 'abcdef.ir ')):
+            wrong = output_stamps(10, change=lambda x: x.replace(before, after))
+            assert wrong != output_stamps(10), problem
+            # On both sides: each archive's stamps are checked against its own outputs
+            for arm in ('on', 'off'):
+                pack(arm, stamped[arm] | {'outputs.stamps': wrong})
+            rejects(archives_match, f'an output stamp of {problem}')
     print('F15 controls: verified keeps, stat refresh and archives match; false entries, stats, bytes and missing outputs rejected')
 
 
@@ -1426,7 +1554,8 @@ def cmd_fault(kind, requests, *args):
     elif kind == 'no-fetch':
         ok = not any(r.get('method') == 'materialize' for r in rs)
     elif kind == 'no-record-fetch':
-        assert len(args) == 2 and all('/' in d for d in args), args
+        records = 2 if os.environ.get('LAKE_USAGE_FULL_TRACE') == '1' else 1
+        assert len(args) == records and all('/' in d for d in args), args
         ok = not any(f['digest'] in args for r in rs if r.get('method') == 'materialize' for f in r['params']['files'])
     elif kind == 'refused':
         ok = any(p.get('reachable') and p.get('exitCode') != 0 and p.get('revision') == args[0] for p in probes)
@@ -1791,7 +1920,7 @@ def cmd_bytes_selftest():
             for name in ('B.c', 'B.olean'):
                 tar.add(tree_dir / '.lake/build/lib/lean/T' / name, './lib/lean/T/' + name)
         got = [m.split() for m in archive_members(Path(d) / 'a.tar.gz')]
-        assert got == [['./lib/lean/T/B.c', '0', sha(b'a')], ['./lib/lean/T/B.olean', '1', sha(b'a')]], got
+        assert got == [['./lib/lean/T/B.c', '0', sha(b'a')], ['./lib/lean/T/B.olean', '0', sha(b'a')]], got
 
 
 def cmd_plant_byte(file):

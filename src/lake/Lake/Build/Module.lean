@@ -2670,6 +2670,9 @@ structure ModuleBuildState where
   /-- The digest that a module's request sends with each import file that it takes by path, by the file's name
   (`handedName`) and the hash that the key holds of it (`importRequestDigest`): the bytes are read once a build. -/
   importDigests : Promotions (String × Hash) RemoteExec.Digest
+  /-- The messages of a module's trace, as the first run of a promotion of the module in this build read them
+  (`Module.promoteUnder`), for a later run of this build: that run finds no trace, since the first one removed it. -/
+  promotedLogs : Std.Mutex (NameMap Log)
   deriving TypeName
 
 def moduleBuildState : JobM ModuleBuildState := do
@@ -2681,7 +2684,8 @@ def moduleBuildState : JobM ModuleBuildState := do
     let publication : Std.Mutex ModulePublication ← Std.Mutex.new {}
     let compiled : Std.Mutex NameSet ← Std.Mutex.new {}
     let importDigests : Promotions (String × Hash) RemoteExec.Digest ← Std.Mutex.new {}
-    let state : ModuleBuildState := {promotions, publication, compiled, importDigests}
+    let promotedLogs : Std.Mutex (NameMap Log) ← Std.Mutex.new {}
+    let state : ModuleBuildState := {promotions, publication, compiled, importDigests, promotedLogs}
     set (some (Dynamic.mk state))
     return state
 
@@ -2976,6 +2980,34 @@ public def Module.hasMissingRecordedOutputs (mod : Module) (select : String → 
   let some record := trace.remote? | return false
   let some descrs := trace.moduleOutputDescrs? | return false
   return !(← mod.missingRecordedOutputs record select descrs).isEmpty
+
+/--
+A file of the module's compile that is not in the build directory, if the module's trace does not count: it has no
+commit of a build that ended (`traceCommitted`), as each trace of a Lake before the commit mark, or Lake cannot read it,
+or there is none, as after a build that was stopped while it put the module's files in place. The files are the
+`.olean`, the `.ilean` and each other one that such a trace names; where no trace names them, each one that a compile of
+the source as it is now makes (`Module.requiredOutputFiles`). The build service can hold the file, but a reader fetches
+nothing by such a trace; only a build puts the file in place. A module whose source is gone has none, since no build
+makes its files again.
+-/
+public def Module.unaccountedOutput? (mod : Module) (records? : Option (Array FilePath) := none) :
+    LogIO (Option FilePath) := do
+  if let some (.ok _) ← (readTraceFile mod.traceFile records?).run?' {} then return none
+  unless ← mod.leanFile.pathExists do return none
+  let contents? ← (IO.FS.readFile mod.traceFile).toBaseIO
+  let named? : Option ModuleOutputDescrs := do
+    let data ← (BuildMetadata.parse (← contents?.toOption)).toOption
+    (ModuleOutputDescrs.fromJson? (← data.outputs?)).toOption
+  let files ← match named? with
+    | some named => pure <| mod.remoteOutputFiles.toArray.filterMap fun (_, ext, file) =>
+        if ext == "olean" || ext == "ilean" || (named.find? ext).isSome then some file else none
+    | none =>
+      let header? ← (do Lean.parseImports' (← IO.FS.readFile mod.leanFile) mod.leanFile.toString : IO _).toBaseIO
+      let isModule := header?.toOption.any (·.isModule)
+      pure <| (mod.requiredOutputFiles isModule (isModule && mod.postponeCompile)).map (·.2)
+  for file in files do
+    unless ← file.pathExists do return some file
+  return none
 
 def Module.usesSharedServiceCache (mod : Module) : JobM Bool := do
   return (← mod.pkg.isArtifactCacheWritable) && (← mod.pkg.restoreAllArtifacts) &&
@@ -6375,7 +6407,18 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
       | .ok held => pure (held.getD {})
     else pure {}
   let files := (mod.serviceFiles record).filter fun (ext, _, _) => !(held.contains ext)
-  let oldLog := (← readTraceFile mod.traceFile).log
+  -- The module's messages are those of its trace. A run after one of this build that removed the trace (a retry after
+  -- the service did not answer, or a run after a compile of another runtime) takes the messages that the first run read.
+  -- A run that has neither records nothing (`untraced`), so the next build compiles the module again: an empty log
+  -- would replay as a module with no warning and no `sorry`
+  let logs := (← moduleBuildState).promotedLogs
+  let oldLog? ← match ← readTraceFile mod.traceFile with
+    | .ok data => do
+      logs.atomically (m := BaseIO) (modify (·.insert mod.name data.log))
+      pure (some data.log)
+    | _ => logs.atomically (m := BaseIO) do return (← get).find? mod.name
+  let oldLog := oldLog?.getD {}
+  let records := req.records && oldLog?.isSome
   let hadLtar ← mod.ltarFile.pathExists
   checkPromotionCanceled
   removeFileIfExists mod.traceFile
@@ -6403,11 +6446,12 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
   let byPath := {presetup with libFiles := presetup.libFiles.filter (!inputs.digestLibs.contains ·.1)}
   let verdict ← mod.withHandedUnchanged byPath inputs.changed? (← mod.serviceReads inputs.handed)
   let reads ← verdict.reads.withLoads (← usageReadRoots) verdict.checks (← mod.setupLoads presetup (promoted := true))
-  if req.records then (reads.rooted (← usageReadRoots)).save mod.readsFile
+  if records then (reads.rooted (← usageReadRoots)).save mod.readsFile
   let promoted := presetup.withReads reads (← usageReadsTrace? reads)
   let (arts, depTrace) ← mod.finishRemoteArtifacts promoted s record held checked
-  -- An unpinned promotion is recorded nowhere (`untraced`, no COMPILE.json for a store entry)
-  let arts := if req.records then arts.cacheIfKnown reads else {arts with untraced := true}
+  -- An unpinned promotion, or one with no messages of the module (`oldLog?`), is recorded nowhere (`untraced`, no
+  -- COMPILE.json for a store entry)
+  let arts := if records then arts.cacheIfKnown reads else {arts with untraced := true}
   let missing := if arts.untraced then (mod.serviceFiles record).filter fun (ext, _, _) => held.contains ext else #[]
   if !missing.isEmpty then
     let epoch ← remoteEpoch
@@ -6802,7 +6846,7 @@ partial def Module.replayServiceRecord (mod : Module) (s : RemoteSession) (recor
     | .error e =>
       unless e.code == .unavailable do
         if let some line := line? then line.outcome.set (.ofError e)
-      if e.code == .timeout then
+      if e.ran then
         recordRemoteModule false
         return .error (.ofError e epoch s!"the build service's run of {mod.name} failed: {e.message}")
       return .error (.ofError e epoch s!"rebuilding {mod.name} on the build service failed: {e.message}")
@@ -7277,9 +7321,9 @@ def Module.fetchRemote (mod : Module) (presetup : ModulePreSetup) (keyPin? : Opt
                   return none
               if ← savedTrace.replayCachedIfUpToDate inputHash then
                 -- The stamp did not take the module (a lost `.hash` file, or outputs that are copies of their cache
-                -- entries), so `replayHeld?` read every output. Stamped, the next build reads none
-                unless s.cfg.lazy do
-                  if let some descrs := savedTrace.moduleOutputDescrs? then stamp descrs
+                -- entries), so `replayHeld?` read every output. Stamped, the next build reads none. With the lazy setting
+                -- too: an output that is here becomes its cache entry again, and one that is not here leaves no stamp
+                if let some descrs := savedTrace.moduleOutputDescrs? then stamp descrs
                 mod.registerServiceReplay s record (pure presetup) req (some arts)
                 line.outcome.set ((← line.rerun.get).getD (.ofRecord "local-cache" (some record)))
                 return some arts
@@ -7496,11 +7540,22 @@ def stampLineMarked (name : String) (m : IO.FS.Metadata) : BaseIO String := do
     return s!"{name} {m.device} {m.inode} {m.byteSize} {m.modified.sec} {m.modified.nsec} racy {m.statusChanged.nsec}"
   return stampLine name m
 
-/-- The lines of an outputs stamp (`stampLine`), by the name each begins with. -/
+/--
+The first line of an outputs stamp. A stamp without it is one of an older Lake, which could stamp an output that another
+program had changed (`Module.stampOutputDescrs`).
+-/
+def stampChecked := "checked"
+
+/--
+The lines of an outputs stamp (`stampLine`), by the name each begins with. In a stamp without `stampChecked` each one is
+empty: it matches no stat, so Lake reads the file.
+-/
 def stampLines (stamp? : Option String) : Std.HashMap String String :=
-  (stamp?.getD "").splitOn "\n" |>.foldl (init := {}) fun m l =>
+  let lines := (stamp?.getD "").splitOn "\n"
+  let checked := lines.head? == some stampChecked
+  lines.foldl (init := {}) fun m l =>
     match l.splitOn " " with
-    | name :: _ :: _ => m.insert name l
+    | name :: _ :: _ => m.insert name (if checked then l else "")
     | _ => m
 
 /--
@@ -7509,19 +7564,20 @@ their files in the build directory are now (each file's device, inode, size, and
 times: a file put back with its old size and modification time on a reused inode has another status-change time),
 and each file's description, path and metadata; or none if `ok` rejects a file or a file cannot be
 read. With `hashFiles`, the stamp also records each output's `.hash` file, which
-`Module.computeArtifacts` reads, with its status-change time too.
+`Module.computeArtifacts` reads, with its status-change time too. With `markRacy`, a file that is racily clean before
+`ok`, which can read it, has the mark of `stampLineMarked`.
 -/
 def Module.stampOutputFiles (mod : Module) (descrs : ModuleOutputDescrs)
     (ok : ArtifactDescr → IO.FS.Metadata → JobM Bool) (hashFiles := false) (markRacy := false) :
     JobM (Option (String × Array (ArtifactDescr × FilePath × IO.FS.Metadata))) := do
   let line (name : String) (m : IO.FS.Metadata) : BaseIO String :=
     if markRacy then stampLineMarked name m else pure (stampLine name m)
-  let mut stamp := ""
+  let mut stamp := stampChecked ++ "\n"
   let mut files := #[]
   for (descr, path) in (mod.outputArtifacts descrs fun _ => default).2 do
     let .ok m ← path.metadata.toBaseIO | return none
-    unless (← ok descr m) do return none
     stamp := stamp ++ (← line descr.relPath.toString m) ++ "\n"
+    unless (← ok descr m) do return none
     if hashFiles then
       let .ok h ← (FilePath.mk (path.toString ++ ".hash")).metadata.toBaseIO | return none
       stamp := stamp ++ (← line s!"{descr.relPath}.hash" h) ++ "\n"
@@ -7560,8 +7616,20 @@ def linkCacheEntry (cache : Cache) (descr : ArtifactDescr) (file : FilePath) : J
     if (← hashes file) then hashes tmp else pure false
   holdOutputStep (file.fileName.getD "") "relink"
   if holds then
+    let link? ← fileId? tmp
     match (← (IO.FS.rename tmp file).toBaseIO) with
-    | .ok _ => return
+    | .ok _ =>
+      -- A write into the entry since `hashes` that put the size and the modification time back shows in no later stat:
+      -- the rename renewed the status-change time. Without the file, the module gets no stamp and is restored again,
+      -- and without its stat, the entry is read then
+      let still ← withBuildSlot do return (← hashes file)
+      unless still do
+        if link?.isSome && (← fileId? file) == link? then
+          logWarning s!"{file}: another program changed its cache entry while Lake linked it, so Lake removed the file; \
+            the next build restores it"
+          discard <| (removeFileIfExists (entryStatFile entry)).toBaseIO
+          discard <| (removeFileIfExists file).toBaseIO
+      return
     | .error e => logVerbose s!"could not relink {file} to its cache entry, keeping the file: {e}"
   discard <| (removeFileIfExists tmp).toBaseIO
 
@@ -7722,8 +7790,10 @@ def Module.unchangedOutputs? (mod : Module) (savedTrace : SavedTrace) (inputHash
 /--
 Records the module's outputs that `descrs` describes in its outputs stamp (in `Module.outputsStampFile`,
 set for a later write of the stamp queue: `setStamp`) when each build-directory file is the artifact
-cache's entry (the same device and inode). Otherwise, and under `--no-build`, it records no stamp for
-the module.
+cache's entry (the same device and inode), and the entry has the bytes of its hash: its stat is the one that Lake stored
+with it, or Lake reads it (`entryIntact`). Otherwise, and under `--no-build`, it records no stamp for
+the module, and the next build reads its files. That build also reads each file that is racily clean now
+(`stampLineMarked`), so this one does not.
 
 With `hashFiles` (service mode), the archive of `descrs` is left out, as `unchangedOutputs?` leaves it
 out, and each output that is not the artifact cache's entry is first made that entry where both have
@@ -7744,7 +7814,7 @@ def Module.stampOutputDescrs (mod : Module) (descrs : ModuleOutputDescrs) (hashF
     let relink ← (mod.outputArtifacts descrs fun _ => default).2.filterM fun (descr, path) => do
       return (← (path.isSameFile (cache.artifactDir / descr.relPath)).toBaseIO) matches .ok false
     let hashless ← (mod.outputArtifacts descrs fun _ => default).2.filterM fun (_, path) => do
-      return !(← (FilePath.mk (path.toString ++ ".hash")).pathExists)
+      return !(← (FilePath.mk (path.toString ++ ".hash")).pathExists) && (← path.pathExists)
     unless relink.isEmpty && hashless.isEmpty do
       let repairAll : JobM Unit := do
         for (descr, path) in relink do linkCacheEntry cache descr path
@@ -7756,8 +7826,16 @@ def Module.stampOutputDescrs (mod : Module) (descrs : ModuleOutputDescrs) (hashF
       mod.ifPublicationUnlocked repairAll
   -- A racily clean file (`isRacy`, e.g. just restored) could change within its tick with no change of its stat: its
   -- line matches no stat (`stampLineMarked`), and the next check reads it
-  let some (stamp, files) ←
-      mod.stampOutputFiles descrs (fun descr m => isCacheEntry cache descr m) hashFiles (markRacy := true)
+  -- That a file is the entry says nothing of its bytes: a write into it, or into the link before its rename to the file,
+  -- changes both. The caller took the stat before this check, so a later write shows in the next one
+  let intact (descr : ArtifactDescr) (m : IO.FS.Metadata) : BaseIO Bool := do
+    unless (← isCacheEntry cache descr m) do return false
+    -- Its line has the mark, so the next build reads the file
+    if (← isRacy m) then return true
+    unless (← entryIntact (cache.artifactDir / descr.relPath) descr.hash) matches .intact do return false
+    -- Another process may have replaced the entry before Lake looked at its bytes
+    isCacheEntry cache descr m
+  let some (stamp, files) ← mod.stampOutputFiles descrs (fun descr m => intact descr m) hashFiles (markRacy := true)
     | return
   if hashFiles then
     unless (← hashFilesHold files) do return

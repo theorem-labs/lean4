@@ -165,6 +165,79 @@ relink_held() {
   test_cmd olean_hash_line "$T" T.B
 }
 
+# await_step HOLD STEP PID: waits until the build PID is held at STEP
+await_step() {
+  for _ in $(seq 1200); do
+    if [ -e "$1/$2.started" ] || ! kill -0 "$3" 2> /dev/null; then break; fi
+    sleep 0.1
+  done
+  [ -e "$1/$2.started" ]
+}
+
+# relink_written NAME [put-back]: as `relink_held`, but another program writes into the entry of `T.B`'s `.olean` while the
+# relink is held after the hash, so that the rename puts the changed bytes in the build directory, from where Lake removes
+# them. With `put-back`, the program also puts the entry's modification time back, so that no stat shows the write. The
+# next relink, of the `.ilean`, is held for 0.2 s, so that the change is no longer recent when Lake stamps the module. The
+# next build must not take the module by its stamp: afterwards the `.olean` has the bytes of its compile
+relink_written() {
+  local hold="$W/$1.hold" times="${2:-}" entry pid step
+  fresh "$1" "$1"
+  usage_cutoff_off
+  build "$1-seed" "$T"
+  check_lines "$W/$1-seed.jsonl" --modules T.A,T.B --expect "$EXECUTED"
+  entry=$(olean_entry "$T/$OUT/B.olean")
+  test_cmd cp -p "$entry" "$W/$1.good"
+  printf 'def unusedA : Nat := 2\n' >> "$T/T/A.lean"
+  mkdir -p "$hold"
+  for step in B.olean.relink B.ilean.relink; do : > "$hold/$step.hold"; done
+  LAKE_TEST_HOLD_OUTPUT="$hold" build "$1" "$T" &
+  pid=$!
+  if await_step "$hold" B.olean.relink "$pid"; then
+    # An unused byte after the version in the header: the file still loads
+    chmod u+w "$entry"
+    printf '\001' | dd of="$entry" bs=1 seek=39 conv=notrunc status=none
+    if [ "$times" = put-back ]; then touch -r "$W/$1.good" "$entry"; fi
+    chmod u-w "$entry"
+  fi
+  : > "$hold/B.olean.relink.go"
+  if await_step "$hold" B.ilean.relink "$pid"; then sleep 0.2; fi
+  : > "$hold/B.ilean.relink.go"
+  wait "$pid" || true
+  if [ ! -e "$hold/B.olean.relink.started" ] || [ ! -e "$hold/B.ilean.relink.started" ] ||
+      cmp -s "$W/$1.good" "$T/$OUT/B.olean"; then
+    echo "FAILURE: UNKNOWN: the relink did not meet the changed bytes"
+    return 1
+  fi
+  build "$1-again" "$T"
+  if ! cmp "$W/$1.good" "$T/$OUT/B.olean"; then
+    echo "FAILURE: the build after the relink took T.B's .olean with other bytes than its compile's"
+    return 1
+  fi
+}
+
+# relink_lazy NAME: a compiled tree that then holds a private copy of `T.A`'s `.olean` (the same bytes, not the Lake cache's
+# entry) and no `.ilean` of `T.A`. A build with LAKE_REMOTE_EXEC_LAZY=1 compiles nothing and fetches nothing, and makes
+# the copy the entry again, so that trees which share the cache share the file. It records no stamp for `T.A`, since an
+# output is absent
+relink_lazy() {
+  local olean entry
+  fresh "$1" "$1"
+  build "$1" "$T"
+  check_lines "$W/$1.jsonl" --modules T.A,T.B --expect "$EXECUTED"
+  olean="$T/$OUT/A.olean" entry=$(olean_entry "$T/$OUT/A.olean")
+  test_exp "$olean" -ef "$entry"
+  test_cmd cp "$olean" "$olean.copy"
+  test_cmd mv -f "$olean.copy" "$olean"
+  test_exp ! "$olean" -ef "$entry"
+  test_cmd rm -f "$T/$OUT/A.ilean" "$T/$OUT/A.ilean.hash"
+  drop_stamp T.A
+  LAKE_REMOTE_EXEC_LAZY=1 build "$1-lazy" "$T"
+  compiled_nothing "$1-lazy"
+  test_exp ! -e "$T/$OUT/A.ilean"
+  test_exp "$olean" -ef "$entry"
+  test_cmd_fails stamp_of "$T" T.A
+}
+
 # hash_held NAME: a compiled tree without `T.A`'s record and `.olean.hash` file (its `.olean` stays). The next build
 # writes the `.hash` file again and stamps `T.A` (as in `replayed`). It is held between its read of the `.olean` and that
 # write (`LAKE_TEST_HOLD_OUTPUT`), and there it holds `T.A`'s publication lock (`Module.stampOutputDescrs`), so that no
@@ -209,4 +282,7 @@ unstamped unstamped
 replayed replayed
 cache_held cache-held
 relink_held relink-held
+relink_written relink-written
+relink_written relink-written-put-back put-back
+relink_lazy relink-lazy
 hash_held hash-held

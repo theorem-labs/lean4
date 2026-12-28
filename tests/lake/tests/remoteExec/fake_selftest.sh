@@ -11,7 +11,7 @@ export WORK
 trap 'rm -rf "$WORK"' EXIT
 
 "$PYTHON" - <<'PY'
-import hashlib, json, os, select, shutil, signal, subprocess, sys, time
+import hashlib, json, os, re, select, shutil, signal, subprocess, sys, time
 
 fake = os.environ["FAKE"]
 work = os.environ["WORK"]
@@ -129,9 +129,9 @@ requests = [x for x in log if "method" in x]
 check("FAKE_LOG holds one line per request", [x["method"] for x in requests] ==
       ["hello", "digest", "run", "run", "materialize", "materialize", "materialize", "frobnicate"],
       json.dumps([x["method"] for x in requests]))
-answers = [x for x in log if "method" not in x]
+answers = [x for x in log if x.get("answer") == "hello"]
 check("and one line for the hello's answer, right after it, with its time",
-      [x.get("answer") for x in answers] == ["hello"] and log[1] is answers[0] and answers[0]["reachable"] is True
+      len(answers) == 1 and log[1] is answers[0] and answers[0]["reachable"] is True
       and before_first <= answers[0]["t"] <= time.time(), json.dumps(answers))
 check("every request line has the time it came, `t`",
       all(isinstance(x.get("t"), float) and before_first <= x["t"] <= time.time() for x in requests), json.dumps(requests))
@@ -869,6 +869,28 @@ def killed_results():
               and isinstance(lim.get("writtenBytes"), int) and k.get("stdout") == line.decode()
               and k.get("stdoutDigest") == digest_of(line) and k.get("stderr") == "" and "stderrDigest" not in k,
               json.dumps(k))
+        b.close()
+
+# --- FAKE_MEMORY_KILL: that target's run at one of the classes named answers a killed action whose message names the
+# blob with the worker's whole answer; at another class it runs. FAKE_NO_WORKERS refuses the class that it names.
+# (FAKE_HELD is `rewrapper`'s: suite remoteExecOutOfMemory uses it)
+@case
+def memory_kills():
+    big = lambda memory: dict(req, target="selftest-big", platform=dict(req["platform"], memory=memory))
+    at = lambda b, memory: b.call("run", big(memory))
+    named = re.compile("Action details \\(uncached result\\): .*/historical_execute_response/([0-9a-f]{64})-([0-9]+)/\n")
+    for kind, code in (("", 137), ("none", 137), ("bare", 1), ("lost", 137), ("unnamed", 137)):
+        b = greeted(FAKE_MEMORY_KILL="selftest-big=std,large", FAKE_MEMORY_KILL_ANSWER=kind, FAKE_NO_WORKERS="huge",
+                    FAKE_MEMORY_KILL_EXIT=str(code))
+        k = at(b, "large").get("result", {})
+        m = named.fullmatch(k.get("stderr", ""))
+        files = [{"path": os.path.join(work, "answer"), "digest": "/".join(m.groups())}] if m else []
+        got = "result" in b.call("materialize", {"files": files}) if m else False
+        check(f"FAKE_MEMORY_KILL answers a killed action ({kind or 'kill'})",
+              k.get("exitCode") == code and k.get("cached") is False and k.get("outputs", []) is None
+              and bool(m) == (kind != "unnamed") and got == (kind in ("", "none", "bare")), json.dumps(k))
+        check("and a larger class runs", at(b, "xlarge").get("result", {}).get("exitCode") == 0)
+        check("and FAKE_NO_WORKERS refuses its class", at(b, "huge").get("error", {}).get("code") == "NO_WORKERS")
         b.close()
 
 # --- FAKE_TIMEOUT_TARGET: a TIMEOUT with the fields of recorded/timeout.json; with FAKE_FIELDS=new, also the

@@ -9,6 +9,7 @@ public import Lake.Util.RemoteRecord
 public import Lake.Util.Log
 public import Lake.Util.Reclient
 import Lake.Util.Exit
+import Lake.Util.IO
 import Lake.Util.Sha256
 import Init.Data.String.Search
 import Init.Data.String.TakeDrop
@@ -28,6 +29,21 @@ public def ErrorCode.toString : ErrorCode → String
   | .invalid => "INVALID" | .unauthenticated => "UNAUTHENTICATED"
   | .permissionDenied => "PERMISSION_DENIED" | .internal => "INTERNAL"
 
+/-- A kill of an action by a worker's kernel for lack of memory: the class of the worker's memory, and the most memory
+that the action's processes had together, in bytes, if the worker measured it. -/
+public structure Kill where
+  memory : String
+  peak? : Option Nat
+  deriving Inhabited
+
+/-- The kills `kills` for the user. -/
+public def describeKills (kills : Array Kill) : String :=
+  "; ".intercalate (kills.map fun kill => match kill.peak? with
+    | some peak =>
+      let tenths := peak * 10 / 2 ^ 30
+      s!"{kill.memory}, with {tenths / 10}.{tenths % 10} GiB in use"
+    | none => kill.memory).toList
+
 public structure Error where
   code : ErrorCode
   codeText : String := code.toString
@@ -38,7 +54,15 @@ public structure Error where
   action? : Option String := none
   stdoutDigest? : Option Digest := none
   stderrDigest? : Option Digest := none
+  /-- The kills of the action for lack of memory, each on a larger worker than the one before (`execute`). -/
+  kills : Array Kill := #[]
+  /-- After such a kill, the class of worker memory at which the same action should start the next time. -/
+  memory : String := ""
   deriving Inhabited
+
+/-- Whether the service ran the action and it failed there: past its deadline, or for lack of memory. -/
+public def Error.ran (e : Error) : Bool :=
+  e.code == .timeout || !e.kills.isEmpty
 
 public instance : ToString Error := ⟨(·.message)⟩
 
@@ -50,6 +74,10 @@ public structure ClientConfig where
   invocationId : String
   clientLabel : String
   skipCache : Bool
+  /-- The largest class of worker memory that an action asks for beyond its own (`RemoteExecConfig.maxMemory`). -/
+  maxMemory : String
+  /-- How long it waits for a first worker of that class, in seconds (`RemoteExecConfig.workerWaitSecs`). -/
+  workerWaitSecs : Nat
 
 public structure OutputFile where
   rel : String
@@ -64,6 +92,15 @@ public structure FetchedOutput where
   bytes : ByteArray
   deriving Inhabited
 
+/-- Whether the worker's kernel killed a process of a failed action for lack of memory (`readMemoryKill`). -/
+public inductive MemoryKill
+  | no
+  /-- It did, with the peak of the action's memory (`Kill.peak?`). -/
+  | yes (peak? : Option Nat)
+  /-- Lake could not read it, and why. -/
+  | unknown (why : String)
+  deriving Inhabited
+
 public structure RunResult where
   action : String := ""
   cached : Bool := false
@@ -76,6 +113,12 @@ public structure RunResult where
   /-- The outputs that came with the run (`ReclientAction.fetched`), each with its bytes, which have the digest that the
   result names. An output missing here is still on the service, or lost: `materialize` fetches it, or says so. -/
   fetched : Array FetchedOutput := #[]
+  memoryKill : MemoryKill := .no
+  /-- The class of worker memory that this run asked for. -/
+  memory : String := ""
+  /-- The kills of the action for lack of memory before this run, each on a larger worker than the one before
+  (`execute`). -/
+  kills : Array Kill := #[]
   deriving Inhabited
 
 public structure MaterializeResult where
@@ -92,24 +135,26 @@ public def MaterializeResult.ofJson? (j : Json) : Except String MaterializeResul
     bytes := ← o.getD "bytes" 0
   }
 
-builtin_initialize proxyRef : Std.Mutex (Option Reclient) ← Std.Mutex.new none
+/-- This command's reclient session, from the first call of the service on. -/
+builtin_initialize sessionRef : Std.Mutex (Option Reclient) ← Std.Mutex.new none
 builtin_initialize proxyInterrupted : IO.Ref Bool ← IO.mkRef false
 
 def start (cfg : ClientConfig) : IO Reclient :=
-  proxyRef.atomically do
+  sessionRef.atomically do
     if ← proxyInterrupted.get then throw (IO.userError "the Lake command was interrupted")
-    if let some proxy ← get then return proxy
-    let proxy ← Reclient.start cfg.reclient
-    set (some proxy)
-    return proxy
+    if let some session ← get then return session
+    let session ← Reclient.start cfg.reclient
+    set (some session)
+    return session
 
-public def shutdown : BaseIO Unit := proxyRef.atomically do
-  let some proxy ← get | return
+/-- Ends this command's reclient session: its processes, never the user's proxy (`Reclient.leave`). -/
+public def shutdown : BaseIO Unit := sessionRef.atomically do
+  let some session ← get | return
   set (none : Option Reclient)
-  if let .error err ← proxy.stop.toBaseIO then
+  if let .error err ← session.leave.toBaseIO then
     (IO.eprintln s!"lake: {err}").catchExceptions fun _ => pure ()
 
-/-- Stop the proxy at process termination and prevent pending jobs from opening another one. -/
+/-- End the session at process termination and prevent pending jobs from opening another one. -/
 public def interrupt (code : UInt8) : IO Unit := interruptProcess code do
   proxyInterrupted.set true
   shutdown
@@ -122,6 +167,95 @@ def errorCode (message : String) : ErrorCode :=
   else if message.contains "Unavailable" then .unavailable
   else if message.contains "InvalidArgument" || message.contains "FailedPrecondition" then .invalid
   else .internal
+
+/-- The varint of the protobuf wire format at `i` of `b`, and the position after it. -/
+def varint? (b : ByteArray) (i : Nat) : Option (Nat × Nat) := do
+  let mut n := 0
+  for k in [0:10] do
+    guard (i + k < b.size)
+    let byte := (b.get! (i + k)).toNat
+    n := n ||| ((byte &&& 127) <<< (7 * k))
+    if byte < 128 then return (n, i + k + 1)
+  none
+
+/-- The fields of the protobuf message `b`, each with its number: a varint field with its value, and one of bytes with
+those bytes. A field of another kind is left out. -/
+def protoFields? (b : ByteArray) : Option (Array (Nat × Nat × ByteArray)) := do
+  let mut fields : Array (Nat × Nat × ByteArray) := #[]
+  let mut i := 0
+  -- A field takes one byte or more
+  for _ in [0:b.size] do
+    if i < b.size then
+      let (tag, next) ← varint? b i
+      match tag &&& 7 with
+      | 0 =>
+        let (n, next) ← varint? b next
+        fields := fields.push (tag >>> 3, n, .empty)
+        i := next
+      | 1 => i := next + 8
+      | 2 =>
+        let (size, next) ← varint? b next
+        guard (next + size ≤ b.size)
+        fields := fields.push (tag >>> 3, 0, b.extract next (next + size))
+        i := next + size
+      | 5 => i := next + 4
+      | _ => none
+  guard (i == b.size)
+  return fields
+
+/--
+Whether `answer` says that the worker's kernel killed a process of the action for lack of memory. It is the worker's
+whole answer (`HistoricalExecuteResponse` of `buildbarn.cas`): in its `execute_response` (3), the `result` (1), the
+`execution_metadata` (9) and there, among the `auxiliary_metadata` (11, each with its `type_url` 1 and `value` 2), the
+`SandboxLimitsUsage`, whose `oom_kills` (1) counts the kills and whose `peak_cgroup_memory_bytes` (5) decides nothing.
+`none` when `answer` is no such message.
+-/
+def memoryKillOf? (answer : ByteArray) : Option MemoryKill := do
+  let mut message := answer
+  for n in [3, 1, 9] do
+    let some (_, _, inner) := (← protoFields? message).findRev? (·.1 == n) | none
+    message := inner
+  for (n, _, entry) in (← protoFields? message) do
+    unless n == 11 do continue
+    let fields ← protoFields? entry
+    let some (_, _, url) := fields.find? (·.1 == 1) | continue
+    unless ((← String.fromUTF8? url).splitOn "/").getLast? == some "buildbarn.resourceusage.SandboxLimitsUsage" do
+      continue
+    let some (_, _, bytes) := fields.find? (·.1 == 2) | return .no
+    let usage ← protoFields? bytes
+    unless (usage.any fun (n, kills, _) => n == 1 && kills != 0) do return .no
+    return .yes ((usage.find? (·.1 == 5)).map (·.2.1))
+  none
+
+/--
+Whether the worker's kernel killed a process of a failed action for lack of memory. The worker stores no result of such
+a kill in the action cache. It stores its whole answer as a blob, and its message, which `rewrapper` writes to `stderr`,
+names that blob: `Action details (uncached result): <URL>/historical_execute_response/<hash>-<size>/`. The blob says it
+(`memoryKillOf?`); an exit code does not, since a kill by the disk limit or by another process has the same one, and a
+program can exit as usual after a kill of its child. But when Lake cannot read the blob, the exit code of a program that
+no signal ended (0 to 128) counts as its own failure. The message of a result that the worker stored starts with
+`Action details (cached result): `.
+-/
+def readMemoryKill (proxy : Reclient) (exitCode : Int) (stderr : String) : IO MemoryKill := do
+  let unknown (why : String) : MemoryKill := if 0 ≤ exitCode && exitCode ≤ 128 then .no else .unknown why
+  let lines := stderr.splitOn "\n"
+  let named? := lines.findSome? fun line => do
+    guard (line.startsWith "Action details (uncached result): ")
+    let [_, name] := line.splitOn "/historical_execute_response/" | none
+    let [hash, size] := ((name.splitOn "/").headD "").splitOn "-" | none
+    Digest.ofString? s!"{hash}/{size}"
+  let some digest := named?
+    | if lines.any (·.startsWith "Action details (cached result): ") then return .no
+      return unknown "the service named no record of its answer"
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "answer"
+    match ← (proxy.download digest file false).toBaseIO with
+    | .ok (.ok _) =>
+      match memoryKillOf? (← IO.FS.readBinFile file) with
+      | some kill => return kill
+      | none => return unknown s!"the service's answer {digest} does not say it"
+    | .ok (.error why) => return unknown s!"the service's answer {digest} could not be fetched: {why.trimAscii.copy}"
+    | .error e => return unknown s!"the service's answer {digest} could not be fetched: {e}"
 
 /--
 Sends `action` through the proxy. If `rewrapper` could not fetch an output that was to come with the run
@@ -139,10 +273,10 @@ def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResul
     | .error msg =>
       -- During startup reproxy can wrap a failed dial as Unauthenticated before rewrapper logs an action.
       let stderr := r.output.stderr
-      let noConnection := msg.startsWith "rewrapper did not write an action log:" &&
-        stderr.contains "rpc error: code = Unavailable desc =" &&
-        stderr.contains "transport: Error while dialing"
-      return .error {code := if noConnection then .unavailable else .invalid, message := s!"{stderr}\n{msg}"}
+      let noConnection := !r.answered && (proxyGone stderr ||
+        (stderr.contains "rpc error: code = Unavailable desc =" && stderr.contains "transport: Error while dialing"))
+      let code := if callOverdue stderr then .timeout else if noConnection then .unavailable else .invalid
+      return .error {code, message := s!"{stderr}\n{msg}"}
   let failure? := if log.status == "TIMEOUT" then
       some (ErrorCode.timeout, if log.message.isEmpty then "the remote action timed out" else log.message)
     else if log.status == "SUCCESS" || log.status == "CACHE_HIT" || log.status == "NON_ZERO_EXIT" then none
@@ -165,6 +299,8 @@ def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResul
     let some digest := (log.outputs.find? (·.rel == rel)).map (·.digest) | return none
     unless bytes.size == digest.size && (sha256Bytes bytes).hex == digest.hash do return none
     return some {rel, digest, bytes}
+  let memoryKill : MemoryKill ←
+    if failed && !log.cached then readMemoryKill proxy log.exitCode r.output.stderr else pure .no
   return .ok {
     action := log.action
     -- What the second request finds in the action cache can be the run of the first
@@ -176,6 +312,7 @@ def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResul
     stdoutDigest? := log.stdoutDigest?
     stderrDigest? := log.stderrDigest?
     outputs := log.outputs.map fun o => {rel := o.rel, digest := o.digest, executable := o.executable}
+    memoryKill
   }
 
 def clientIO (action : IO (Except Error α)) (failure : String → Error := ({code := .invalid, message := ·})) :
@@ -308,7 +445,7 @@ def makeAction (cfg : ClientConfig) (data : Json) : Except String ReclientAction
 /-- An exception while Lake stages or sends the request, such as staged bytes that do not match their digest, is
 `INTERNAL` with the log code `request`: it is not the service's refusal (`INVALID`), which a caller can answer by
 sending the source by path. -/
-public def execute (cfg : ClientConfig) (params : Json) : BaseIO (Except Error RunResult) :=
+def executeOnce (cfg : ClientConfig) (params : Json) : BaseIO (Except Error RunResult) :=
   clientIO (failure := ({code := .internal, codeText := "request", message := ·})) do
     let request : Except String (ReclientAction × Array String) := do
       let fields ← JsonObject.fromJson? params
@@ -326,6 +463,150 @@ public def execute (cfg : ClientConfig) (params : Json) : BaseIO (Except Error R
               let message := s!"metadata output {metadata.rel} aliases {ordinary.rel} at {metadata.digest}"
               throw {code := .invalid, action? := some r.action, message}
         return {r with outputs := r.outputs.filter (!discardOutputs.contains ·.rel)}
+
+/-- The request `params`, and the same request for each larger class of worker memory up to `max` that its action can ask
+for, each with its class. Only `platform.memory` differs. The class `xlarge` is for Lean modules. The probe of the
+workers' runtime asks for no other class than its own, whose runtime it reports. -/
+def memoryRequests (max : String) (params : Json) : List (String × Json) :=
+  let platform := (params.getObjVal? "platform").toOption.getD .null
+  let own := (platform.getObjValAs? String "memory").toOption.getD ""
+  let classes := match (params.getObjValAs? String "mnemonic").toOption with
+    | some "LeanModule" => ["std", "large", "xlarge"]
+    | some "LeanRuntimeProbe" => []
+    | _ => ["std", "large"]
+  let allowed := classes.take (classes.idxOf max + 1)
+  (own, params) :: ((allowed.dropWhile (· != own)).drop 1).map fun memory =>
+    (memory, params.setObjVal! "platform" (platform.setObjVal! "memory" (.str memory)))
+
+/-- Whether the scheduler refused the action because it knows no worker for the action's platform. It says so with the
+code `UNAVAILABLE` for some minutes after it starts, as a service that does not answer does, and with
+`FAILED_PRECONDITION` later, so its words tell, and not the code. -/
+def Error.noWorkers (e : Error) : Bool :=
+  e.message.contains "No workers exist for instance name prefix "
+
+/-- What a class of worker memory answered to `askWorkers`. -/
+inductive Workers
+  /-- A worker of the class ran an action. -/
+  | answer
+  /-- No worker of the class takes an action, and how Lake knows. -/
+  | none (why : String)
+  /-- The service did not answer, or the question did not reach it, which says nothing of the class. -/
+  | unavailable (e : Error)
+  deriving Inhabited
+
+/-- The questions of this Lake process to the classes of worker memory (`askWorkers`), by class. -/
+builtin_initialize workersRef : Std.Mutex (Array (String × Task Workers)) ← Std.Mutex.new #[]
+
+/--
+Whether a worker of the class `memory` takes an action such as `request` within `cfg.workerWaitSecs`. A scheduler can
+refuse a request for a class with no worker, or hold it until the time limit of the action, which is long, and it does
+not tell a held action from a running one. So before Lake sends the first action of this process to a larger class than
+the action's own, it sends one there that does next to nothing (`lean --githash`), past the action cache, and tells the
+user that it waits. The answer holds for the rest of the process; a question that had none (`Workers.unavailable`) is
+asked again.
+-/
+def askWorkers (cfg : ClientConfig) (memory : String) (request : Json) : BaseIO Workers := do
+  let ask : BaseIO Workers := do
+    eprintInfoProcess s!"info: waiting for a build service worker of class {memory}, at most \
+      {cfg.workerWaitSecs} seconds (LAKE_REMOTE_EXEC_WORKER_WAIT)"
+    let r ← clientIO (failure := ({code := .internal, codeText := "request", message := ·})) do
+      let action ← IO.ofExcept (makeAction cfg request)
+      run (← start cfg) {action with
+        argv := #[cfg.lean.toString, "--githash"], env := #[]
+        inputs := #[], inputAliases := #[], inputDirs := #[], outputs := #[], fetched := #[]
+        timeoutSecs := 15, waitSecs := cfg.workerWaitSecs, skipCache := true
+        target := s!"find a worker of class {memory}"
+      }
+    match r with
+    | .ok _ => return .answer
+    | .error e =>
+      -- A fault on this machine is not the service's refusal
+      if e.codeText == "request" || e.message.contains noActionLog then
+        return .unavailable e
+      if e.noWorkers then
+        return .none s!"The service has no worker of class {memory} for this toolchain: {e.message.trimAscii.copy}"
+      match e.code with
+      | .unavailable => return .unavailable e
+      | .timeout =>
+        -- Lake ended the call, since the proxy is stuck
+        if callOverdue e.message then return .unavailable e
+        -- `reproxy` ended the wait, and not a worker the run
+        unless e.message.contains "reclient timeout" do return .answer
+        return .none s!"No worker of class {memory} took an action within {cfg.workerWaitSecs} seconds \
+          (LAKE_REMOTE_EXEC_WORKER_WAIT)"
+      -- The class is all that sets this action apart from the one that a standard worker ran first (`probe`)
+      | _ => return .none s!"The service takes no action for a worker of class {memory}: {e.message.trimAscii.copy}"
+  let task ← workersRef.atomically do
+    if let some (_, task) := (← get).find? (·.1 == memory) then return task
+    let task ← BaseIO.asTask (prio := .dedicated) ask
+    modify (·.push (memory, task))
+    return task
+  let workers ← IO.wait task
+  if workers matches .unavailable _ then
+    workersRef.atomically <| modify (·.filter (·.1 != memory))
+  return workers
+
+/-- The error of the request `params` whose action needs more memory than any worker that takes it has: `killed` is its
+last run, and `why` says that there is no larger worker. -/
+def outOfMemory (params : Json) (killed : RunResult) (why : String) : Error :=
+  let isModule := (params.getObjValAs? String "mnemonic").toOption == some "LeanModule"
+  {
+    code := .internal, codeText := "out-of-memory", kills := killed.kills
+    memory := if let some kill := killed.kills.back? then kill.memory else ""
+    message := s!"the worker's kernel killed a process of the action for lack of memory \
+      (worker class {describeKills killed.kills}). {why}.\
+      {if isModule then " Split this module into smaller ones" else ""}"
+    action? := if killed.action.isEmpty then none else some killed.action
+    stdoutDigest? := killed.stdoutDigest?, stderrDigest? := killed.stderrDigest?
+  }
+
+/-- Runs the first request of `requests` (of `memoryRequests` for `params`), and the next one after each kill for lack
+of memory. `killed` is the run before, with the action's kills so far. -/
+def executeFrom (cfg : ClientConfig) (params : Json) (killed : RunResult) :
+    List (String × Json) → BaseIO (Except Error RunResult)
+  | [] =>
+    let limited : Bool := (memoryRequests cfg.maxMemory params).length < (memoryRequests "xlarge" params).length
+    return .error <| outOfMemory params killed <| if limited then
+        s!"LAKE_REMOTE_EXEC_MAX_MEMORY={cfg.maxMemory} allows it no larger worker"
+      else
+        "That was the largest worker for it"
+  | (memory, request) :: larger => do
+    let ran ← if killed.kills.isEmpty then executeOnce cfg request else
+      match ← askWorkers cfg memory request with
+      | .answer => executeOnce cfg request
+      | .none why => return .error (outOfMemory params killed why)
+      | .unavailable e => pure (.error e)
+    match ran with
+    | .ok r =>
+      match r.memoryKill with
+      | .yes peak? => executeFrom cfg params {r with kills := killed.kills.push {memory, peak?}} larger
+      | _ => return .ok {r with memory, kills := killed.kills}
+    | .error e =>
+      if killed.kills.isEmpty then return .error e
+      -- `reproxy` ends the wait for a worker and the run together, at one time limit
+      let waited := if e.message.contains "reclient timeout" then " (the wait for a free worker counts)" else ""
+      return .error {e with
+        kills := killed.kills, memory
+        message := s!"the worker's kernel killed a process of the action for lack of memory \
+          (worker class {describeKills killed.kills}), and its run on a worker of class {memory} failed: \
+          {e.message}{waited}"}
+
+/--
+Runs the request `params`. When the worker's kernel killed a process of the action for lack of memory
+(`MemoryKill.yes`), the same action runs on a worker of the next larger class (`memoryRequests`), if one takes it
+(`askWorkers`); no other failure runs again. `memory?` is the class to start at, if it is larger than the request's: the
+one that the action needed before. When no worker of that class takes an action any more, the request's own class is the
+start.
+-/
+public def execute (cfg : ClientConfig) (params : Json) (memory? : Option String := none) :
+    BaseIO (Except Error RunResult) := do
+  let requests := memoryRequests cfg.maxMemory params
+  if let (memory, request) :: larger := (requests.drop 1).dropWhile fun (memory, _) => some memory != memory? then
+    match ← askWorkers cfg memory request with
+    | .answer => return ← executeFrom cfg params {} ((memory, request) :: larger)
+    | .none _ => pure ()
+    | .unavailable e => return .error e
+  executeFrom cfg params {} requests
 
 /-- Puts each blob of `files` at its path, from the bytes that came with a run (`fetched`) or from the service. -/
 public def materialize (cfg : ClientConfig) (files : Array (Digest × FilePath × Bool))

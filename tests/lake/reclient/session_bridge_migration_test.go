@@ -459,7 +459,9 @@ func TestLakeCanStopWaitingWhileTheWorkerProbeIsHeld(t *testing.T) {
 	}
 	out, err := build.wait(t)
 	nativeRouteExit(t, out, err, 128+int(syscall.SIGTERM))
-	integrityAbsent(t, filepath.Dir(socket))
+	if info, err := os.Stat(socket); err != nil || info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("Lake ended the user's reproxy at %s: %v", socket, err)
+	}
 	requireServiceWorkspaceLock(t, root, false)
 	requireSessionOutput(t, root, "P", false)
 	integrityAbsent(t, filepath.Join(root, ".lake/build/lib/lean/P.trace"))

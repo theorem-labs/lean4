@@ -14,6 +14,10 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import fake_reproxy
+
 
 def built_launcher(tools):
     """Lake's static launcher, built from the checkout's `src/lake/launcher/lake-launch.c` into `tools` once (statically
@@ -57,6 +61,7 @@ def settings(directory):
     return {
         "LAKE_REMOTE_EXEC_RECLIENT_DIR": str(tools),
         **named,
+        **fake_reproxy.settings(directory),
         "LAKE_REMOTE_EXEC_TOOLCHAIN": os.environ.get("LAKE_REMOTE_EXEC_TOOLCHAIN", "sha256:" + "0" * 63 + "1"),
         "LAKE_REMOTE_EXEC_FALLBACK": os.environ.get("LAKE_REMOTE_EXEC_FALLBACK", "fail"),
     }
@@ -166,7 +171,7 @@ def grpc_code(code):
         "UNAVAILABLE": "Unavailable", "NOT_FOUND": "NotFound", "INVALID": "InvalidArgument",
         "TIMEOUT": "DeadlineExceeded",
         "UNAUTHENTICATED": "Unauthenticated", "PERMISSION_DENIED": "PermissionDenied",
-        "OOM": "ResourceExhausted", "DISK_LIMIT": "ResourceExhausted",
+        "OOM": "ResourceExhausted", "DISK_LIMIT": "ResourceExhausted", "NO_WORKERS": "FailedPrecondition",
     }.get(code, "Internal")
 
 
@@ -235,8 +240,16 @@ def fetch_with_run(worker, flags, result):
 
 def rewrapper(worker, flags, argv):
     p, staging = request(flags, argv, worker.file_digest if worker.LOG else None)
+    p["inputs"] = fake_reproxy.remembered(flags, p["inputs"], worker.file_digest)
     probe = argv[1:] == ["--githash"]
     path = flags["action_log"]
+    memory = p["platform"].get("memory")
+    held, _, only = (os.environ.get("FAKE_HELD") or "").partition(":")
+    if probe and memory not in (None, "std"):
+        worker.append(worker.LOG, {"answer": "asked", "memory": memory, "limit": flags["reclient_timeout"]})
+        if memory == os.environ.get("FAKE_NO_LOG"):
+            print("fixture: a fault on this machine", file=sys.stderr)
+            return 1
     try:
         if probe:
             reply = worker.hello({})
@@ -245,6 +258,8 @@ def rewrapper(worker, flags, argv):
         else:
             worker.append(worker.LOG, {"method": "run", "params": p, "staging": staging,
                                        "t": time.time(), "pid": os.getpid()})
+        if held and memory == held and only in ("", p["target"]):
+            raise worker.Err("TIMEOUT", "remote action timed out by reclient timeout")
         result = worker.run(p)
         # The downloader is a different process. Publish the deliberately
         # misidentified bytes under the bad address for this integrity fault.
@@ -336,9 +351,7 @@ def main():
         return 0
     flags, argv = flags_and_command(sys.argv[1:])
     if name == "bootstrap":
-        return 0
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    sys.dont_write_bytecode = True
+        return fake_reproxy.bootstrap(Path(sys.argv[0]).parent, flags)
     for key in ("LD_PRELOAD", "COMPILE_GATE", "COMPILE_GATE_AT", "COMPILE_GATE_WRITE"):
         os.environ.pop(key, None)
     import fake_lean_remote as worker
@@ -348,7 +361,7 @@ def main():
     worker.apply_declaration = lambda p: p
     signal.signal(signal.SIGTERM, lambda *_: worker._gone.set())
     if name == "rewrapper":
-        return rewrapper(worker, flags, argv)
+        return fake_reproxy.call(Path(sys.argv[0]).parent, flags, lambda: rewrapper(worker, flags, argv))
     if name != "remotetool" or flags.get("operation") != "download_blob":
         raise ValueError(f"unhandled fixture invocation {sys.argv}")
     params = {"files": [{"path": flags["path"], "digest": flags["digest"]}]}

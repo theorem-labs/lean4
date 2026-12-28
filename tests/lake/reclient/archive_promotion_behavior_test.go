@@ -436,8 +436,7 @@ func startArchivePromotionBuild(t *testing.T, f archivePromotionFixture, extra [
 			cancel()
 			<-b.done
 		}
-		// If Lake exits before stopping reproxy, use only the socket this build
-		// recorded in its private log directory.
+		// Lake leaves its reproxy running. Its service is this test's, so no other build uses it.
 		stopArchivePromotionProxy(t, f, logs)
 	})
 	return b
@@ -924,8 +923,8 @@ func TestArchivePromotionCancellationDoesNotPublish(t *testing.T) {
 				if !errors.As(err, &exit) || exit.ExitCode() != 128+int(syscall.SIGTERM) {
 					t.Fatalf("Lake did not return the SIGTERM exit status: %v\n%s", err, out)
 				}
-				if _, err := os.Stat(socket + ".pid"); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("Lake exited without stopping its reproxy at %s: %v", socket, err)
+				if _, err := os.Stat(socket + ".pid"); err != nil {
+					t.Errorf("Lake ended the user's reproxy at %s: %v", socket, err)
 				}
 				requireServiceWorkspaceLock(t, f.root, false)
 				assertUnpublished()

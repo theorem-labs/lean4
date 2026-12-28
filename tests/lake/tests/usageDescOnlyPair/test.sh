@@ -6,9 +6,12 @@
 # compiled into the toolchain). A workspace built with the first toolchain fills the store both share; an empty copy
 # built with the second keeps nothing: every module compiles with `no-entry`, since no entry has its identity.
 # Control: an empty copy built again with the first toolchain keeps from the same store.
+# Both toolchains are stage 2. Stage 0's compiler writes the `.olean` files of stage 1, and a `lean` whose sources changed
+# the layout of an extension's entries since then crashes when it imports them.
 source ../common.sh
 SRC=/scratch/src
-A=$SRC/build/release/stage1
+A=$SRC/build/release/stage2
+if [ ! -x "$A/bin/lake" ]; then echo "FAILURE: UNKNOWN: no stage 2 at $A"; exit 1; fi
 ROOT=$(mktemp -d /scratch/desconly.XXXXXX)
 ALT=$ROOT/lean4
 mkdir -p "$ALT"
@@ -24,9 +27,9 @@ cd "$ALT"
   -DLEAN_SPECIAL_VERSION_DESC=x ${TARGET:+-DLEAN_PLATFORM_TARGET=$TARGET} > "$ROOT/configure.log" 2>&1 ||
   { tail -n 60 "$ROOT/configure.log"; exit 1; }
 start=$(date +%s)
-"${build_env[@]}" make -j"$(nproc)" -C out/build > "$ROOT/build.log" 2>&1 || { tail -n 80 "$ROOT/build.log"; exit 1; }
+"${build_env[@]}" make -j"$(nproc)" -C out/build stage2 > "$ROOT/build.log" 2>&1 || { tail -n 80 "$ROOT/build.log"; exit 1; }
 echo "desc-only toolchain built in $(( $(date +%s) - start )) s"
-B=$ALT/out/build/stage1
+B=$ALT/out/build/stage2
 DA=$("$A/bin/lean" --compiler-digest)
 DB=$("$B/bin/lean" --compiler-digest)
 echo "compilerDigest $DA / $DB; version $("$A/bin/lean" --version) / $("$B/bin/lean" --version)"

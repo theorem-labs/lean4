@@ -313,9 +313,9 @@ go_row_L9c() { echo L9c:TestServiceCompilesWhatOnlyAnOrdinaryBuildPublished,Test
 go_row_L9b() { echo L9b:TestServiceIgnoresUnknownTraceAndMappingKeys,TestServiceReplaysTraceWithoutItsModuleMapping; }
 go_row_L10() { echo L10:TestLakeReplaysCachedCompilerFailure; }
 go_row_L11() { echo L11:TestServiceActionDeadlineBlocksImporter; }
-go_row_L13() { echo L13:TestLakeReportsWorkerKillsWithoutChangingPools; }
-go_row_L14() { echo L14:TestLakeReportsWorkerKillsWithoutChangingPools; }
-go_row_L15() { echo L15:TestLakeReportsWorkerKillsWithoutChangingPools; }
+go_row_L13() { echo L13:TestLakeSendsMemoryKillsToLargerWorkers; }
+go_row_L14() { echo L14:TestLakeSendsMemoryKillsToLargerWorkers; }
+go_row_L15() { echo L15:TestLakeSendsMemoryKillsToLargerWorkers; }
 go_row_L16() { echo L16:TestLakeLogsCompilerStderrFailure; }
 go_row_L19() { echo L19:TestLakeRejectsInvalidServiceOutputs; }
 go_row_L21() { echo L21:TestLakeLogsServiceMaterializationFailures; }

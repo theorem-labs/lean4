@@ -61,6 +61,7 @@ public def buildSlotCount : BaseIO Nat := do
       return n
   return max 1 (System.Platform.Internal.getHardwareConcurrency ()).toNat
 
+/-- The state of a set of slots: the build slots, or the turns of `withRequestTurn`. -/
 structure BuildSlotState where
   /-- How many slots are free. -/
   free : Nat
@@ -68,6 +69,9 @@ structure BuildSlotState where
   waiting : Array (Task.Priority × IO.Promise Unit) := #[]
 
 builtin_initialize buildSlots : Std.Mutex (Option BuildSlotState) ← Std.Mutex.new none
+
+/-- The turns of the requests to the build service (`withRequestTurn`). -/
+builtin_initialize requestTurns : Std.Mutex (Option BuildSlotState) ← Std.Mutex.new none
 
 /--
 How many jobs wait for a slot with their worker lent to the task pool at once (see
@@ -81,16 +85,17 @@ builtin_initialize maxLentSlotWaits : Nat ←
 builtin_initialize lentSlotWaits : IO.Ref Nat ← IO.mkRef 0
 
 /--
-Takes a slot if one is free, and otherwise queues for one, without waiting for it: the task ends
-when this job has its slot and holds how long it waited for it (in milliseconds). With a slot free,
-it is a finished task holding 0.
+Takes a slot of `slots` if one is free, and otherwise queues for one, without waiting for it: the
+task ends when the caller has its slot and holds how long it waited for it (in milliseconds). With a
+slot free, it is a finished task holding 0. `count` says how many slots there are, at the first use.
 -/
-def takeBuildSlotTask (prio : Task.Priority) : BaseIO (Task Nat) := do
-  let wait? ← buildSlots.atomically do
+def takeSlotTask (slots : Std.Mutex (Option BuildSlotState)) (count : BaseIO Nat)
+    (prio : Task.Priority) : BaseIO (Task Nat) := do
+  let wait? ← slots.atomically do
     let s ← match ← get with
       | some s => pure s
       | none =>
-        let s : BuildSlotState := {free := ← buildSlotCount}
+        let s : BuildSlotState := {free := ← count}
         pure s
     if s.free > 0 then
       set (some {s with free := s.free - 1})
@@ -105,6 +110,10 @@ def takeBuildSlotTask (prio : Task.Priority) : BaseIO (Task Nat) := do
   -- may hold its worker) needs no free worker of the task pool
   BaseIO.mapTask (t := promise.result?) (sync := true) fun _ => do
     return (← IO.monoMsNow) - start
+
+/-- `takeSlotTask` for a build slot. -/
+def takeBuildSlotTask (prio : Task.Priority) : BaseIO (Task Nat) :=
+  takeSlotTask buildSlots buildSlotCount prio
 
 /--
 Takes a slot, waiting for one if none is free; returns how long it waited (in milliseconds). This
@@ -135,8 +144,8 @@ def takeBuildSlot (prio : Task.Priority) : BaseIO Nat := do
 Gives a slot back: to the waiting job of highest priority, and among those to the one that asked
 first, if any job waits.
 -/
-def giveBuildSlot : BaseIO Unit := do
-  let wake? ← buildSlots.atomically do
+def giveSlot (slots : Std.Mutex (Option BuildSlotState)) : BaseIO Unit := do
+  let wake? ← slots.atomically do
     let some s ← get
       | return none
     let top := s.waiting.foldl (fun top (prio, _) => max top prio) 0
@@ -148,6 +157,10 @@ def giveBuildSlot : BaseIO Unit := do
     return none
   if let some promise := wake? then
     promise.resolve ()
+
+/-- `giveSlot` for a build slot. -/
+def giveBuildSlot : BaseIO Unit :=
+  giveSlot buildSlots
 
 /--
 How a monad's code waits for a task, given the wait in two forms: `start` makes the task, and
@@ -182,5 +195,26 @@ long it waited (in milliseconds) before `act` runs.
       act
     finally
       liftM giveBuildSlot
+
+/--
+Runs `request`, which waits for the build service, as one of at most `most` such requests of this
+process at once. A request holds a process of the client and two threads while it waits, and it
+takes no build slot, so without this bound a build would have one of them for each module whose
+imports are ready. A request that waits for its turn holds neither: in `Lake.JobK` it holds no
+thread at all, and otherwise the caller's. The next turn goes to the request of highest `prio`, and
+among those to the one that asked first.
+
+`request` must not wait for another request's turn.
+-/
+@[inline] public def withRequestTurn [MonadWaitTask m] (most : Nat) (prio : Task.Priority)
+    (request : BaseIO α) : m α :=
+  let run : BaseIO α := do
+    let a ← request
+    giveSlot requestTurns
+    return a
+  waitTask
+    (do BaseIO.bindTask (sync := true) (← takeSlotTask requestTurns (pure most) prio) fun _ =>
+      BaseIO.asTask (prio := .dedicated) run)
+    (do discard <| IO.wait (← takeSlotTask requestTurns (pure most) prio); run)
 
 end Lake

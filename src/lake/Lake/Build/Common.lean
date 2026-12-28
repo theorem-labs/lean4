@@ -1534,9 +1534,9 @@ builtin_initialize pendingEntryStats : IO.Ref (List (FilePath × Hash × Bool)) 
 Stores the stat of each cache entry this process saved without one (`pendingEntryStats`), from a read of its bytes at
 rest under churn (`readAtRest`), once its timestamp tick has passed; an entry whose bytes are not its hash's, or that is
 not settled, keeps no stat. A build calls it at its end (`finalizeBuild`), so that a tree that restores the entries
-checks each one's stat and reads none (`entryIntact`), instead of every restoring tree reading each entry once. One
-read per saved entry, in parallel. An entry of a process that ends before this keeps no stat: the first restore reads
-it.
+checks each one's stat and reads none (`entryIntact`), instead of every restoring tree reading each entry once. At most
+one read per saved entry, in parallel: an entry that the build read since (`Module.stampOutputDescrs`) has its stat. An
+entry of a process that ends before this keeps no stat: the first restore reads it.
 -/
 public def storePendingEntryStats : BaseIO Unit := do
   let pending := (← pendingEntryStats.modifyGet fun l => (l, [])).toArray
@@ -1545,8 +1545,7 @@ public def storePendingEntryStats : BaseIO Unit := do
   let tasks ← (List.range ((pending.size + chunk - 1) / chunk)).toArray.mapM fun i =>
     BaseIO.asTask do
       for (entry, hash, text) in pending.extract (i * chunk) ((i + 1) * chunk) do
-        if let .same obj ← readAtRest entry hash text (churn := true) then
-          discard <| storeEntryStat entry (some obj)
+        discard <| entryIntact entry hash text
   for t in tasks do discard <| IO.wait t
 
 /--
@@ -2280,7 +2279,8 @@ If `file` already exists and is the cache entry (e.g., a hard link to it), it is
 existing `file` is hashed (as text if `text := true`): if it has the artifact's hash, it is used,
 and replaced by a hard link to the entry if the entry has that hash too (if the entry does not,
 it is moved into the cache's quarantine directory, with a warning; if the link fails, `file`
-stays as it is, and if its rename fails, `file` stays with the entry's mode); if it does not, it
+stays as it is, and if its rename fails, `file` stays with the entry's mode; if the entry has other
+bytes after the link, both go, with a warning, and the answer is `none`); if it does not, it
 was changed after it was produced, and it is replaced by the cache entry, with a warning.
 
 Try a hard link first, then copy when the files cannot be linked. A cache entry removed before
@@ -2313,8 +2313,21 @@ public def restoreArtifact?
         if hashBytes? entry text == some art.hash then
           let tmp := (← uniqueTmpPath file).addExtension "relink"
           if let .ok _ ← (IO.FS.hardLink art.path tmp).toBaseIO then
+            let link? ← fileId? tmp
             match (← (IO.FS.rename tmp file).toBaseIO) with
             | .ok _ =>
+              -- A write into the entry since the read above is in `file` too. If it put the size and the modification
+              -- time back, no later look at the file shows it: the rename renewed the status-change time
+              let held ← (IO.FS.readBinFile file).toBaseIO
+              unless (held.toOption.bind (hashBytes? · text)) == some art.hash do
+                -- Lake's own link; another process may have moved the entry away already
+                if link?.isSome && (← fileId? file) == link? then
+                  let entry ← if (← entryId? file art.path).isSome then quarantineEntry art else
+                    pure "the cache no longer has it"
+                  logWarning s!"{art.path}: another program changed the cached artifact while Lake linked it; {entry}"
+                  removeFileIfExists file
+                  clearFileHash file
+                  return none
               if exe then
                 let r := {read := true, write := false, execution := exe}
                 setAccessRightsIfChanged file ⟨r, r, r⟩

@@ -72,7 +72,25 @@ Knobs, all through the environment:
   FAKE_OOM_TARGET     a target name: its `run` answers a result with exit code -1 and no outputs, as an
                       action that the service killed for its memory (`new`: also `terminationSignal`
                       KILL, `limits` with `oomKills` 1, and that line on `stdout`, with its digest)
-  FAKE_DISK_TARGET    the same, as an action that filled its disk (`new`: `limits` with
+  FAKE_MEMORY_KILL    `TARGET=CLASS[,CLASS]...`: each run of the target at one of these classes (the platform property
+                      `memory`) answers as the service does for a worker whose kernel killed a process of the action
+                      for lack of memory, through Lake's launcher: exit code 137, no outputs, nothing in the action
+                      cache, and on stderr the worker's message, which names the blob that holds its whole answer
+                      (`worker_answer`)
+  FAKE_MEMORY_KILL_ANSWER  what that blob holds: `kill` (the default), `none` (no kill for lack of memory: another
+                      process killed it), `bare` (nothing of the worker's limits), `lost` (the CAS has no such blob),
+                      or `unnamed` (no message)
+  FAKE_MEMORY_KILL_EXIT  the exit code of such a run, instead of 137
+  FAKE_NO_WORKERS     `CLASS` or `CLASS:TEXT`: a run that asks for this memory class is refused, as by a scheduler with no
+                      such worker, or with the code INTERNAL and TEXT. With the TEXT `UNAVAILABLE` the scheduler has just
+                      started: it refuses the class in its own words, with that code
+  FAKE_HELD           `CLASS` or `CLASS:TARGET`: a run that asks for this memory class (of this target only) answers as
+                      reproxy does when no worker took the action until the request's own time limit, but at once.
+                      Beside that, `rewrapper` logs each question for a worker of another class than `std` as
+                      `{"answer": "asked", "memory": CLASS, "limit": the request's time limit}`
+  FAKE_NO_LOG         a memory class: `rewrapper` ends at the question for a worker of it with no action log, as after a
+                      fault on its own machine
+  FAKE_DISK_TARGET    the same as FAKE_OOM_TARGET, for an action that filled its disk (`new`: `limits` with
                       `diskLimitExceeded` true)
   FAKE_ENFORCE_TIMEOUT targets, comma-separated, or `*` for every target: their action is killed at
                       its `timeoutSecs` and answers TIMEOUT as above (`new`: with the digests of the
@@ -347,6 +365,50 @@ def killed(target, action, disk):
     return res
 
 
+def proto(*fields):
+    """The protobuf message of `fields`, each its number and its value: a number, a text or bytes."""
+    def varint(n):
+        out = b""
+        while n > 127: out, n = out + bytes([n & 127 | 128]), n >> 7
+        return out + bytes([n])
+    out = b""
+    for number, value in fields:
+        if isinstance(value, int): out += varint(number << 3) + varint(value)
+        else:
+            data = value.encode() if isinstance(value, str) else value
+            out += varint(number << 3 | 2) + varint(len(data)) + data
+    return out
+
+
+def worker_answer(action, oom_kills, code=137):
+    """The worker's whole answer for a killed action (`HistoricalExecuteResponse`), with the fields that a recorded one
+    has around the count: the action's digest, the exit code, and other metadata before the sandbox's (none of which it
+    has if the count is None)."""
+    key, size = action.split("/")
+    limits = proto(*(((1, oom_kills),) if oom_kills else ()), (2, 4096), (5, 34_300_000_000))
+    entry = lambda name, value: (11, proto((1, f"type.googleapis.com/{name}"), (2, value)))
+    metadata = proto((1, "fake"), entry("buildbarn.auth.AuthenticationMetadata", proto((1, "a caller"))),
+                     entry("buildbarn.resourceusage.POSIXResourceUsage", proto((17, "KILL"))),
+                     *(() if oom_kills is None else (entry("buildbarn.resourceusage.SandboxLimitsUsage", limits),)))
+    return proto((1, proto((1, key), (2, int(size)))), (3, proto((1, proto((4, code), (9, metadata))))))
+
+
+def memory_killed(p):
+    """The answer of FAKE_MEMORY_KILL to the request `p`, if it names the request's target and class."""
+    target, _, classes = (os.environ.get("FAKE_MEMORY_KILL") or "").partition("=")
+    if p.get("target") != target or p["platform"].get("memory") not in classes.split(","): return None
+    kind = os.environ.get("FAKE_MEMORY_KILL_ANSWER") or "kill"
+    if kind not in ("kill", "none", "bare", "lost", "unnamed"): raise ValueError(f"FAKE_MEMORY_KILL_ANSWER={kind}")
+    code = int(os.environ.get("FAKE_MEMORY_KILL_EXIT") or 137)
+    action, now = action_digest(action_key(p)), time.time()
+    # A lost answer counts another number of kills, so that no other run stored the same one
+    answer = worker_answer(action, {"none": 0, "bare": None, "lost": 2}.get(kind, 1), code)
+    name = (bytes_digest(answer) if kind == "lost" else put_bytes(answer)).replace("/", "-")
+    message = f"Action details (uncached result): https://fake/lean/blobs/sha256/historical_execute_response/{name}/\n"
+    return {"action": action, "cached": False, "exitCode": code, "stdout": "",
+            "stderr": "" if kind == "unnamed" else message, "outputs": None, "metadata": metadata(now, now, now, now)}
+
+
 def replayed():
     """The answer FAKE_REPLAY_FILE holds: a whole response line, or its result or error object."""
     with open(os.environ["FAKE_REPLAY_FILE"]) as f: rec = json.load(f)
@@ -592,6 +654,13 @@ def run(p):
         raise timeout_error(p, action_digest(action_key(p)), *killed_streams(target))
     if named("FAKE_OOM_TARGET", target): return killed(target, action_digest(action_key(p)), disk=False)
     if named("FAKE_DISK_TARGET", target): return killed(target, action_digest(action_key(p)), disk=True)
+    platform = p.get("platform") or {}
+    refused, _, why = (os.environ.get("FAKE_NO_WORKERS") or "").partition(":")
+    if refused and platform.get("memory") == refused:
+        if why and why != "UNAVAILABLE": raise Err("INTERNAL", why)
+        raise Err(why or "NO_WORKERS",
+                  f'No workers exist for instance name prefix "lean" platform {json.dumps(platform)}')
+    if res := memory_killed(p): return res
     with _lock:
         _inflight += 1
         if _inflight > _max_inflight:

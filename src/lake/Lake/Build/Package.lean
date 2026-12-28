@@ -10,6 +10,7 @@ public import Lake.Config.FacetConfig
 public import Lake.Build.Job.Monad
 public import Lake.Build.Infos
 import Lake.Util.Git
+import Lake.Util.IO
 import Lake.Util.Url
 import Lake.Build.Common
 import Lake.Build.Targets
@@ -97,7 +98,7 @@ def lockBuildArchive (archiveFile : FilePath) : IO IO.FS.Handle := do
   createParentDirs file
   let h ← IO.FS.Handle.mk file .append
   unless (← h.tryLock) do
-    IO.eprintln s!"waiting for another fetch of {archiveFile} to end (lock: {file})"
+    eprintInfoProcess s!"waiting for another fetch of {archiveFile} to end (lock: {file})"
     IO.ofExcept <| ← IO.wait <| ← IO.asTask (prio := .dedicated) h.lock
   return h
 

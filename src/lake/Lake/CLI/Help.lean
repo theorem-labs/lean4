@@ -219,9 +219,18 @@ BUILD SERVICE:          compile Lean modules and their native code on a shared s
   LAKE_REMOTE_EXEC_CREDENTIALS_HELPER executable that supplies the service's identity token
   LAKE_REMOTE_EXEC_CA_CERT           PEM file containing the service's TLS certificate authority
   LAKE_REMOTE_EXEC_RECLIENT_LOG_DIR  directory in which to retain per-build reclient logs
+  LAKE_REMOTE_EXEC_PROXY_DIR         directory of this user's proxies, which outlive the command
+                                     (default: lake-re in XDG_RUNTIME_DIR, else /tmp/lake-re-<uid>);
+                                     own: each command starts and ends a proxy of its own
   LAKE_REMOTE_EXEC_STATIC_LAUNCHER   path to the static lake-launch (default: bin/lake-launch beside lake);
                                      LAKE_REMOTE_EXEC_LAUNCHER is not read
   LAKE_REMOTE_EXEC_LARGE_MODULES     newline-delimited module names for the large worker pool
+  LAKE_REMOTE_EXEC_MAX_MEMORY        largest worker class for an action that ran out of memory:
+                                     std, large or xlarge (default)
+  LAKE_REMOTE_EXEC_WORKER_WAIT       longest wait for the first worker of such a class, in seconds
+                                     (default: 600)
+  LAKE_REMOTE_EXEC_MAX_REQUESTS      how many requests to the service one Lake process has out at once
+                                     (default: 256)
   LAKE_REMOTE_EXEC_SKIP_CACHE        1 bypasses the service's action-cache lookup
   LAKE_REMOTE_EXEC_LAZY       1: fetch outputs only when read; unset or 0: fetch all outputs
   LAKE_REMOTE_EXEC_FALLBACK   fail (default) or wait when the service does not answer

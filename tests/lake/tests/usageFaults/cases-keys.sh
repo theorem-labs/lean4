@@ -459,7 +459,7 @@ kr_of="jr_ns_miss jr_inst jr_simp jr_macro jr_depart_used jr_reorder_macro jr_sc
   ia_attr_join ek_map_nondecl_twin io_unrelated_twin seal_evalraw seal_casesraw seal_regions seal_regions_cases
   hd_constnames ke_join ke_key ke_allimp dr_join_read dr_last dr_removed dr_swap dr_v_last dr_v_join dr_axioms_first
   dr_binders_read dr_v_first sg_stmt sg_axioms sg_unfold sg_attr sg_priv sg_pred sg_inst_prio sg_inst_add xd_attr
-  xd_attr_join"
+  xd_attr_join ord_swap res_all"
 for c in $kr_of; do
   o=${c}_obs
   eval "kr_${c}_s0() { ${c}_s0; }; kr_${c}_s1() { kc_note ${!o}; }; kr_${c}_s2() { ${c}_s1; kc_note ${!o}; }"

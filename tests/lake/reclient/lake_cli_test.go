@@ -420,7 +420,8 @@ path = %q
 			} else {
 				config += "\n[[lean_lib]]\nname = \"Leaf\"\n\n[[lean_lib]]\nname = \"Importer\"\nneeds = [\"fixtureRead\", \"fixtureUnread\"]\n"
 			}
-			env := append(os.Environ(), "LEAN_SYSROOT="+prefix, "LAKE_REMOTE_EXEC_LAZY=1",
+			// checkPlainFixtureRecords reads the question trace, which a compile returns only with LAKE_USAGE_FULL_TRACE=1
+			env := append(os.Environ(), "LEAN_SYSROOT="+prefix, "LAKE_REMOTE_EXEC_LAZY=1", "LAKE_USAGE_FULL_TRACE=1",
 				"LAKE_REMOTE_EXEC=grpc://"+fake.address, "LAKE_REMOTE_EXEC_SYSROOT="+remoteSysroot,
 				"LAKE_REMOTE_EXEC_FALLBACK=fail", "LAKE_REMOTE_EXEC_TOOLCHAIN="+profile.Platform["toolchain"],
 				"LAKE_REMOTE_EXEC_RECLIENT_DIR="+tools, "LAKE_REMOTE_EXEC_STATIC_LAUNCHER="+launcher,

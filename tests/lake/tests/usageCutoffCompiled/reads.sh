@@ -550,9 +550,10 @@ rd_simp_name_unmark_c_check() { rd_compiled && rd_message 'simp lemma: true' 0 &
 
 # Parsers. An import reads what the declaring module stores about each parser (its name, its first tokens, whether it is a
 # leading one, its priority) and builds a parser when the text first asks for it (Lean's #16413); that use records what the
-# parser is made of. In every edit but that of `rd_parser_through` the stored entries and the tokens stay equal, so only
-# that record can compile B again. The `_unread` twins make the same edit, and B's text never asks for the parser: B is
-# kept. A declares no macro there, as an import evaluates every macro and records its code.
+# parser is made of. Only `def` depends on that record alone. The other edits reach B in a second way too: an import
+# evaluates A's macro (`form`, `trail`, `scoped`, `deep`) or runs C's `initialize` (`alias`), the parser table stores
+# something else (`tried`, `cat`), or the parser that B's text used before changes (`through`). The `_unread` twins make the
+# same edit, and B's text never asks for the parser: B is kept. In those of `form`, `deep` and `scoped` A declares no macro.
 #   form     the precedence of the parser's argument
 #   tried    a second parser that also starts with `pq%`: B's text asks for both, and first one matches, then the other
 #   alias    the parser's argument is an alias that C registers, whose precedence changes
@@ -562,6 +563,11 @@ rd_simp_name_unmark_c_check() { rd_compiled && rd_message 'simp lemma: true' 0 &
 #   trail    a trailing parser, whose own precedences change: `a +% b +% c` groups the other way
 #   scoped   a parser that B gets by opening its namespace
 #   through  the first token of A's parser comes from a parser of C: the stored entry changes
+#   def      a parser written as a definition, which B's text tries and which loses: it leaves no node in the parsed command,
+#            whose syntax kinds are recorded too, so the record made when it is tried is B's only link to its code. An import
+#            evaluates the parenthesizer and the formatter that Lean makes for such a parser: the node is made in `pbody`,
+#            whose own two are given, so they do not change. The parser that wins and the macros are in other modules, since
+#            Lean shares literals between a module's declarations, and a shared one counts as the declaration that made it
 rd_parser_a() { printf 'import %s\n%s\n' "$1" "$2" > T/A.lean; }
 rd_parser_b() { printf 'import T.A\n%s\n' "$1" > T/B.lean; }
 rd_parser_c() { printf 'import Lean\n%s\n' "$1" > T/C.lean; }
@@ -664,6 +670,35 @@ macro_rules (kind := pb) | _x => `(8)'
 }
 rd_parser_through_s1() { rd_parser_c 'syntax pfirst := ("pc%" <|> "pd%")'; }
 rd_parser_through_c_check() { rd_compiled && rd_message 8 0 && rd_message 7; }
+
+rd_parser_def_a() {
+  local def=def
+  if [ "${MODULE_FIXTURES:-}" = 1 ]; then def='meta def'; fi
+  rd_parser_a Lean "import T.C
+open Lean Parser
+$def pbody : Parser := leadingNode \`pq maxPrec (\"pq%\" >> termParser $1 >> \"qp%\")
+@[combinator_parenthesizer pbody] $def pbody.parenthesizer := PrettyPrinter.Parenthesizer.visitToken
+@[combinator_formatter pbody] $def pbody.formatter := PrettyPrinter.Formatter.visitAtom Name.anonymous
+@[term_parser 2000] $def pq : Parser := pbody"
+}
+rd_parser_def_new() {
+  rd_package; rd_parser_c 'syntax (name := pr) "pq%" term:10 "qp%" : term'; rd_parser_def_a maxPrec
+  printf 'import T.A
+%s
+' 'macro_rules (kind := pr) | _x => `(10)
+macro_rules (kind := pq) | _x => `(20)' > T/M.lean
+  rd_parser_b "import T.M
+$1"
+}
+rd_parser_def_s0() { rd_parser_def_new '#eval pq% 1 + 1 qp%'; }
+rd_parser_def_s1() { rd_parser_def_a 10; }
+rd_parser_def_c_check() {
+  rd_compiled && rd_message 10 0 && rd_message 20 &&
+    usage_compiled "$(rd_dec 1)" T.B question 'const pbody semantic'
+}
+rd_parser_def_unread_s0() { rd_parser_def_new '#eval 1 + 1'; }
+rd_parser_def_unread_s1() { rd_parser_def_a 10; }
+rd_parser_def_unread_c_check() { rd_kept && rd_message 2; }
 
 rd_importmodules_s0() {
   rd_package; rd_doc_a '/-- old -/'

@@ -4,9 +4,12 @@
 # artifact cache off, restoring and direct; every build decides through the usage store. `judge.py` judges the results against the
 # class report v3 gave each case at f5b06938e65e (`expected.tsv`): every `Defect` and `NO GAP` case must be NO GAP,
 # a GAP is allowed only in a `Boundary 2` case (an in-place edit while a compile reads the file), and none may be
-# INVALID (each case's own control, a fresh build, must behave as the harness requires). Before judging, the judge's
-# controls plant a fault in a copy of the results (a Defect case made GAP, a case made INVALID, an own-output case's
-# `T.B` replayed, cases dropped) and must reject each. With `CASES`, only those cases run, and nothing is judged.
+# INVALID (each case's own control, a fresh build, must behave as the harness requires). After a write into a restored
+# or relinked output Lake waits 0.2 s, so that no case is NO GAP only because Lake distrusts a recent change. One case has
+# no wait, and with one it would be GAP: `restore-restore`, whose write into a file that Lake restores puts the size and
+# the modification time back. Before judging, the judge's controls plant a fault in a copy of the results (a Defect case
+# made GAP, a case made INVALID, an own-output case's `T.B` replayed, cases dropped) and must reject each. With `CASES`,
+# only those cases run, and nothing is judged.
 source ../common.sh
 if [ -n "${IDENTITY_HASHES:-}" ]; then
   lean --run HashMix.lean

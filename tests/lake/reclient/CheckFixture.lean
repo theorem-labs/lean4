@@ -1,6 +1,6 @@
 module
 
-import Lake.Util.Reclient
+import all Lake.Util.Reclient
 import Lake.Util.Sha256
 
 /-! Send the published fixture with stock reclient, and send changed bytes through the same proxy. -/
@@ -10,7 +10,7 @@ open Lake Lake.RemoteExec Lean System
 def fixtureObject (o : JsonObject) (key : String) : IO JsonObject :=
   IO.ofExcept <| o.get key
 
-def checkEager (r : Reclient) (fixtureDir : FilePath) (entry : JsonObject) (platform : String)
+def checkEager (r : Reclient) (proxy log : FilePath) (fixtureDir : FilePath) (entry : JsonObject) (platform : String)
     (oleanDigest ileanDigest : Digest) : IO Unit :=
   IO.FS.withTempDir fun root => do
     let cwd := root / "w"
@@ -23,11 +23,10 @@ def checkEager (r : Reclient) (fixtureDir : FilePath) (entry : JsonObject) (plat
       IO.FS.writeBinFile path (← IO.FS.readBinFile (fixtureDir / file))
     let outputs ← IO.ofExcept <| entry.getAs (Array String) "output_paths"
     let argv ← IO.ofExcept <| entry.getAs (Array String) "argv"
-    let log := r.logDir / "eager.log"
     let result ← IO.Process.output {
       cmd := r.rewrapper.toString, cwd := some cwd
       env := #[("LEAN_PATH", some "lib/neutral")]
-      args := #[s!"--server_address={r.socket}", "--exec_strategy=remote", "--offline=false",
+      args := #[s!"--server_address={proxySocket proxy}", "--exec_strategy=remote", "--offline=false",
         s!"--exec_root={root}", s!"--inputs={String.intercalate "," (files ++ dirs).toList}",
         s!"--output_files={String.intercalate "," (outputs.map ("w/" ++ ·)).toList}",
         "--env_var_allowlist=LEAN_PATH", s!"--platform={platform}", "--exec_timeout=3600s",
@@ -84,9 +83,13 @@ public def main (args : List String) : IO Unit := do
   let platform := String.intercalate "," ((← pairs platform).toList.map fun (k, v) => s!"{k}={v}")
   let env ← pairs env
   let timeoutSecs ← IO.ofExcept <| fixture.get "timeout_seconds"
-  let r ← Reclient.start {endpoint, instanceName := "lean", binDir := FilePath.mk binDir, logDir? := some scratch}
+  let r ← Reclient.start {
+    endpoint, instanceName := "lean", binDir := FilePath.mk binDir
+    logDir? := some scratch, proxyDir? := some "own"
+  }
   try
-    let pid := (← IO.FS.readFile (r.root / "r.pid")).trimAscii.copy
+    let proxy ← r.proxy
+    let some pid ← proxyPid? proxy | throw (IO.userError s!"no reproxy runs in {proxy}")
     let proxySha ← sha256File (FilePath.mk s!"/proc/{pid}/exe")
     unless proxySha.hex == proxyHash do
       throw (IO.userError s!"unexpected running reproxy {pid} SHA-256: {proxySha.hex}; expected {proxyHash}")
@@ -172,7 +175,7 @@ public def main (args : List String) : IO Unit := do
     let actual ← sha256File (fetched / "Leaf.olean")
     unless actual.hex == digest.hash do throw (IO.userError "fetched output digest differs")
     IO.println s!"downloaded one requested output: {digest}"
-    checkEager r fixtureDir (← fixtureObject entries "Leaf") platform digest ileanDigest
+    checkEager r proxy (scratch / "eager.log") fixtureDir (← fixtureObject entries "Leaf") platform digest ileanDigest
     checkLarge r digest platform
   finally
-    r.stop
+    r.leave

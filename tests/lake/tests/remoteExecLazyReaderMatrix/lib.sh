@@ -931,7 +931,12 @@ expect_cell() {
     F11) if [ "$var" = up ]; then EXP=success E_CHECKS=(fetched); else EXP=reader EXP_EXIT=75 E_CHECKS=(down); fi ;;
     F15u | F16u)
       EXP=success
-      E_CHECKS=("no-record-fetch $(remote_digest "$C/on/tree" T.B qcontrib) $(remote_digest "$C/on/tree" T.B qtrace)") ;;
+      # T.B's contribution, and its question trace, which a build stores only with `LAKE_USAGE_FULL_TRACE=1`
+      local ext records=
+      for ext in qcontrib $([ "${LAKE_USAGE_FULL_TRACE:-}" != 1 ] || echo qtrace); do
+        records+=" $(remote_digest "$C/on/tree" T.B "$ext")"
+      done
+      E_CHECKS=("no-record-fetch$records") ;;
     F18) EXP=success E_CHECKS=(fetched) ;;
   esac
   if [ "$EXP_MOD" = T.B ]; then

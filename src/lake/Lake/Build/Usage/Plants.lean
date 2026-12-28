@@ -52,7 +52,8 @@ public structure Plants where
   delta : DeltaPlant := .none
   /-- `LAKE_USAGE_DELTA=0`. -/
   deltaOff : Bool := false
-  /-- `LAKE_USAGE_DELTA_CHECK=1`. -/
+  /-- `LAKE_USAGE_DELTA_CHECK=1`. A build makes its table of toolchain modules for its 13th closure (`Memo.ownWalks`):
+  one with fewer has no closure from the table to compare. -/
   deltaCheck : Bool := false
   /-- The file `LAKE_USAGE_DELTA_COUNTS`. -/
   deltaCounts? : Option FilePath := Option.none

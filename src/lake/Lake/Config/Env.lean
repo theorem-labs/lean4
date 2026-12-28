@@ -35,8 +35,15 @@ public inductive RemoteFallback
 /-- The default of `LAKE_REMOTE_EXEC_TIMEOUT`, in seconds. -/
 public def defaultRemoteTimeoutSecs : Nat := 3600
 
-/-- The largest value of `LAKE_REMOTE_EXEC_TIMEOUT`, in seconds. -/
+/-- The largest value of `LAKE_REMOTE_EXEC_TIMEOUT` and of `LAKE_REMOTE_EXEC_WORKER_WAIT`, in seconds. -/
 public def maxRemoteTimeoutSecs : Nat := 21600
+
+/-- The default of `LAKE_REMOTE_EXEC_WORKER_WAIT`, in seconds. -/
+public def defaultRemoteWorkerWaitSecs : Nat := 600
+
+/-- The default of `LAKE_REMOTE_EXEC_MAX_REQUESTS`. Each request holds a process of the client while it is out, so three
+builds at once on one machine must have room for three times as many. -/
+public def defaultRemoteMaxRequests : Nat := 256
 
 /-- The build service settings of this Lake process (`LAKE_REMOTE_EXEC*`, contract C5.1). -/
 public structure RemoteExecConfig where
@@ -50,6 +57,8 @@ public structure RemoteExecConfig where
   credentialsHelper? : Option System.FilePath := none
   caCert? : Option System.FilePath := none
   reclientLogDir? : Option System.FilePath := none
+  /-- Where this user's proxies are, instead of the default place (`RemoteExec.proxyBase?`). -/
+  proxyDir? : Option System.FilePath := none
   /-- Lake's static launcher of remote Lean actions, when `LAKE_REMOTE_EXEC_STATIC_LAUNCHER` names one other than
   `bin/lake-launch` beside this Lake (`remoteLauncher`). -/
   launcher? : Option System.FilePath := none
@@ -65,6 +74,14 @@ public structure RemoteExecConfig where
   lazy : Bool := false
   /-- The longest a service action may run, in seconds (`LAKE_REMOTE_EXEC_TIMEOUT`). -/
   timeoutSecs : Nat := defaultRemoteTimeoutSecs
+  /-- The largest class of worker memory that Lake sends an action to because a smaller worker had too little memory for
+  it: `std` (never), `large` or `xlarge` (`LAKE_REMOTE_EXEC_MAX_MEMORY`). -/
+  maxMemory : String := "xlarge"
+  /-- How long such an action waits for a first worker of that class to answer, in seconds
+  (`LAKE_REMOTE_EXEC_WORKER_WAIT`). -/
+  workerWaitSecs : Nat := defaultRemoteWorkerWaitSecs
+  /-- How many requests to the service this process has out at once (`LAKE_REMOTE_EXEC_MAX_REQUESTS`). -/
+  maxRequests : Nat := defaultRemoteMaxRequests
   deriving Inhabited, Repr
 
 /--
@@ -562,14 +579,19 @@ where
       | none | some "fail" => pure .fail
       | some "wait" => pure .wait
       | some v => throw s!"'LAKE_REMOTE_EXEC_FALLBACK' must be wait or fail, got '{v}'"
-    let timeoutSecs : Nat ← match ← get "LAKE_REMOTE_EXEC_TIMEOUT" with
-      | none => pure defaultRemoteTimeoutSecs
-      | some v =>
-        -- ASCII digits only: `String.toNat?` also reads `_` separators
-        let n := if v.all Char.isDigit then v.toNat?.getD 0 else 0
-        if 0 < n ∧ n ≤ maxRemoteTimeoutSecs then pure n else
-          throw s!"'LAKE_REMOTE_EXEC_TIMEOUT' must be a whole number of seconds from 1 to {maxRemoteTimeoutSecs}, \
-            got '{v}'"
+    let getNumber (name what : String) (most default : Nat) : EIO String Nat := do
+      let some v ← get name | return default
+      -- ASCII digits only: `String.toNat?` also reads `_` separators
+      let n := if v.all Char.isDigit then v.toNat?.getD 0 else 0
+      if 0 < n ∧ n ≤ most then return n
+      throw s!"'{name}' must be a whole number{what} from 1 to {most}, got '{v}'"
+    let getSeconds (name : String) := getNumber name " of seconds" maxRemoteTimeoutSecs
+    let timeoutSecs ← getSeconds "LAKE_REMOTE_EXEC_TIMEOUT" defaultRemoteTimeoutSecs
+    let workerWaitSecs ← getSeconds "LAKE_REMOTE_EXEC_WORKER_WAIT" defaultRemoteWorkerWaitSecs
+    let maxRequests ← getNumber "LAKE_REMOTE_EXEC_MAX_REQUESTS" "" 10000 defaultRemoteMaxRequests
+    let maxMemory := (← get "LAKE_REMOTE_EXEC_MAX_MEMORY").getD "xlarge"
+    unless ["std", "large", "xlarge"].contains maxMemory do
+      throw s!"'LAKE_REMOTE_EXEC_MAX_MEMORY' must be std, large or xlarge, got '{maxMemory}'"
     let largeModules ← match ← get "LAKE_REMOTE_EXEC_LARGE_MODULES" with
       | none => pure []
       | some path =>
@@ -577,7 +599,7 @@ where
         | .ok text => pure <| (text.splitOn "\n").map (·.trimAscii.copy) |>.filter (!·.isEmpty)
         | .error e => throw s!"cannot read the large-memory module list {path}: {e}"
     return some {
-      endpoint, fallback, timeoutSecs, lazy
+      endpoint, fallback, timeoutSecs, lazy, maxMemory, workerWaitSecs, maxRequests
       toolchain? := ← get "LAKE_REMOTE_EXEC_TOOLCHAIN"
       sysroot? := (← get "LAKE_REMOTE_EXEC_SYSROOT").map FilePath.mk
       cc := (← get "LAKE_REMOTE_EXEC_CC").getD "/usr/bin/cc"
@@ -586,6 +608,7 @@ where
       credentialsHelper? := (← get "LAKE_REMOTE_EXEC_CREDENTIALS_HELPER").map FilePath.mk
       caCert? := (← get "LAKE_REMOTE_EXEC_CA_CERT").map FilePath.mk
       reclientLogDir? := (← get "LAKE_REMOTE_EXEC_RECLIENT_LOG_DIR").map FilePath.mk
+      proxyDir? := (← get "LAKE_REMOTE_EXEC_PROXY_DIR").map FilePath.mk
       launcher? := (← get "LAKE_REMOTE_EXEC_STATIC_LAUNCHER").map FilePath.mk
       ignoredLauncher? := ← get "LAKE_REMOTE_EXEC_LAUNCHER"
       clientLabel := (← IO.getEnv "LEAN_REMOTE_CLIENT_LABEL").getD ""

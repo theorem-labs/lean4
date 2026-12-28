@@ -262,7 +262,7 @@ row_archive_wait() {
   pa=$!
   wait_file "$G/written" || { kill -9 "$pa" 2> /dev/null; cat wa.log; return 1; }
   echo '$' lake -d wb build relDep:extraDep '(while wa unpacks)'
-  "$LAKE" -d wb build relDep:extraDep > wb.log 2>&1 &
+  "$LAKE" -d wb ${quiet:-} build relDep:extraDep > wb.log 2>&1 &
   pb=$!
   # Lake prints a job's messages when the job ends, so what shows the wait now is that wb still runs: a build that took
   # the lock or the directory would have ended. Its message is checked after the unpack
@@ -276,7 +276,11 @@ row_archive_wait() {
   touch "$G/release"
   rc=0; wait "$pa" || rc=$?; cat wa.log; test_exp "$rc" = 0
   rc=0; wait "$pb" || rc=$?; cat wb.log; test_exp "$rc" = 0
-  test_cmd grep -F 'waiting for another fetch of' wb.log
+  if [ -n "${quiet:-}" ]; then
+    test_cmd_fails grep -F 'waiting for another fetch of' wb.log
+  else
+    test_cmd grep -F 'waiting for another fetch of' wb.log
+  fi
   test_cmd_fails grep -F 'did not end' wb.log
   same_as_archive "$archive" "$build"
   tar_runs 1
@@ -285,6 +289,51 @@ row_archive_wait() {
   test_run -d wb build relDep:extraDep
   test_run -d wa build relDep:extraDep
   test_exp -f "$build/kept"
+  tar_runs 1
+}
+
+# With `-q` the build waits and does not say it
+row_archive_wait_quiet() {
+  local quiet=-q
+  row_archive_wait
+}
+
+# The same wait within a job: a build of the release itself (`relDep:release`) takes the archive's lock in the job that
+# fetches it (`Package.fetchBuildArchive`), here while the test holds it. The line that says so shows at once, and is no
+# entry of the job's log, which would fail this good build with `--iofail`. A build with `-q` waits and does not say it
+row_archive_job() {
+  local dep archive pb rc shown=0
+  release_pkg
+  mkdir -p wb
+  printf 'name = "wb"\n\n[[require]]\nname = "relDep"\npath = "../reldep"\n' > wb/lakefile.toml
+  test_run -d wb build relDep:release
+  exec 8>> "$dep/.lake/release.tgz.lock"
+  flock -n 8 || { echo "FAILURE: UNKNOWN: the archive's lock is not free"; return 1; }
+  echo '$' lake -d wb build relDep:release --iofail '(while the test holds the lock)'
+  "$LAKE" -d wb build relDep:release --iofail > wb.log 2>&1 8>&- &
+  pb=$!
+  for _ in $(seq 40); do
+    if grep -qF 'waiting for another fetch of' wb.log; then shown=1; break; fi
+    kill -0 "$pb" 2> /dev/null || break
+    sleep 0.25
+  done
+  exec 8>&-
+  rc=0; wait "$pb" || rc=$?; cat wb.log
+  test_cmd grep -F 'waiting for another fetch of' wb.log
+  test_exp "$rc" = 0
+  test_exp "$shown" = 1
+  exec 8>> "$dep/.lake/release.tgz.lock"
+  flock -n 8 || { echo "FAILURE: UNKNOWN: the archive's lock is not free"; return 1; }
+  echo '$' lake -d wb -q build relDep:release --iofail '(while the test holds the lock)'
+  "$LAKE" -d wb -q build relDep:release --iofail > wb-quiet.log 2>&1 8>&- &
+  pb=$!
+  sleep 5
+  test_cmd kill -0 "$pb"
+  exec 8>&-
+  rc=0; wait "$pb" || rc=$?
+  test_exp "$rc" = 0
+  cat wb-quiet.log
+  test_cmd_fails grep -F 'waiting for another fetch of' wb-quiet.log
   tar_runs 1
 }
 

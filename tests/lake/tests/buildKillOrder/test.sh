@@ -8,8 +8,9 @@ source ../common.sh
 # (it runs the target again) instead of keeping the new one under the old trace. And a compiler or linker that outlives
 # its killed Lake never writes over a file that a later build made: it writes a temporary file of its own, which only
 # its Lake renames. An unpack of a build archive that a kill cut is unpacked again, under the archive's lock, which no
-# other build then holds; and a build that finds an unpack running waits for it (rows `archive`, `archive-wait`). Each row
-# runs in its own tree (`row.sh`) and prints `ROW <row> ok` only when it reached its last check; `CASES` selects rows.
+# other build then holds; and a build that finds an unpack running waits for it (rows `archive`, `archive-wait`,
+# `archive-job`). Each row runs in its own tree (`row.sh`) and prints `ROW <row> ok` only when it reached its last
+# check; `CASES` selects rows.
 
 if [ "$OS" = Windows_NT ] || [ "$UNAME" != Linux ]; then
   echo "SKIPPED: the rows kill Lake and hold its compiler (Linux only)"
@@ -17,7 +18,7 @@ if [ "$OS" = Windows_NT ] || [ "$UNAME" != Linux ]; then
 fi
 
 ./clean.sh
-CASES="${CASES=file art gen-lean obj plugin late-obj late-plugin archive archive-wait}"
+CASES="${CASES=file art gen-lean obj plugin late-obj late-plugin archive archive-wait archive-wait-quiet archive-job}"
 fail=0 rows=0
 for r in $CASES; do
   rows=$((rows + 1))

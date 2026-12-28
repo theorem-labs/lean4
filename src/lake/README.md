@@ -40,6 +40,7 @@ A Lake configuration file defines the package's basic configuration. It also typ
   + [Native Code on the Service](#native-code-on-the-service)
   + [Inputs of Service Actions](#inputs-of-service-actions)
   + [The Timeout](#the-timeout)
+  + [Memory on the Service](#memory-on-the-service)
   + [When the Service Does Not Answer](#when-the-service-does-not-answer)
   + [Another Lean on the Service](#another-lean-on-the-service)
   + [The Log](#the-log)
@@ -700,18 +701,44 @@ Greet the entity with the given name. Otherwise, greet the whole world.
 
 ## Build-Service Mode
 
-Set `LAKE_REMOTE_EXEC` to send Lean module compiles to a Remote Execution API service. Lake uses
-`bootstrap` to start one `reproxy` for the build, sends each module compile through `rewrapper`
-with no local fallback, and stops the proxy when the command ends. It verifies the worker's Lean
+Set `LAKE_REMOTE_EXEC` to send Lean module compiles to a Remote Execution API service. Lake sends each
+module compile through reclient's `rewrapper` with no local fallback. It verifies the worker's Lean
 revision before accepting its outputs.
 
-The dependency scanner uses the proxy's private temporary directory, even if the calling shell
+`rewrapper` needs a running `reproxy`. The first call of a command takes this user's proxy, or starts one
+with `bootstrap`. The proxy outlives the command: no command stops it or waits for its end, and it ends by
+itself after 3 hours without a call (`RBE_proxy_idle_timeout` sets another time). The commands of a user
+share a proxy only if everything it has from its start is the same: the service, the instance, the
+credentials helper, the certificate authority, the reclient programs, the namespaces, and its environment.
+The proxy, and so the credentials helper, gets no variables but `PATH`, `HOME`, `USER`, `LOGNAME`,
+`KUBECONFIG`, those of an HTTP proxy, `LAKE_REMOTE_EXEC`, `GCE_METADATA_HOST`, `BUILD_REMOTE_CONFIG_DIR`,
+`BUILD_REMOTE_ROLE_RECORD`, and those that start with `RBE_`, `FLAG_`, `BUILD_SERVICE_`, `KUBERNETES_`,
+`GOOGLE_`, `CLOUDSDK_`, `AWS_`, `SSL_CERT_`, `GRPC_` or `XDG_` (but not `XDG_SESSION_`). After 24 hours
+new commands start a new proxy. A proxy that ends during an action costs a second attempt of that action.
+So does a token that ends, if the credentials helper gave it without its expiry time (`expires`): the
+proxy renews only a token whose expiry time it knows.
+
+A new proxy starts beside an old one that still runs in three cases: the old one is frozen, its token
+ended and the credentials helper had given no expiry time, or it is 24 hours old. No new command uses the
+old one, and it ends after 3 hours without a call. A frozen one stays until someone kills it.
+
+The proxies are in `lake-re` under `XDG_RUNTIME_DIR`, else in `/tmp/lake-re-<user ID>`, which must be
+a directory of this user with mode 700 (or 2700, as in a pod with `fsGroup`). If neither is one, each
+command has a proxy of its own, stops it at its end, and prints a line with the reason.
+In a proxy's directory, `r.pid` has its process ID. To stop it, send that process SIGTERM. Do so after a
+login as another user of the service that changes only files below `HOME`: they do not count as
+configuration, and the running proxy keeps the token of the old login. Each configuration has a directory
+below `lake-re`. That of an old configuration stays there with its last proxy's logs. You can delete it
+when no proxy runs in it.
+
+The dependency scanner uses the proxy's private directory, even if the calling shell
 sets `GOMA_TMP_DIR`. The directory is local to the client and does not affect the action key.
 The reclient subprocesses do not hold the workspace build lock: only Lake publishes the outputs
 they return, so an interrupted command does not leave its checkout locked by a service subprocess.
 
-Lake selects the worker pool before the compile, using the project's list of large-memory modules
-if configured.
+Lake asks for a worker of the standard memory class, or of the large one for a module in the project's list of
+large-memory modules. An action that a worker's kernel kills for lack of memory runs again on a larger worker
+(see [Memory on the Service](#memory-on-the-service)).
 
 | Variable | Value |
 | --- | --- |
@@ -726,11 +753,15 @@ if configured.
 | `LAKE_REMOTE_EXEC_CREDENTIALS_HELPER` | Executable that supplies the service's identity token for TLS connections. |
 | `LAKE_REMOTE_EXEC_CA_CERT` | Optional PEM file containing the service's TLS certificate authority. |
 | `LAKE_REMOTE_EXEC_STATIC_LAUNCHER` | Lake's static `lake-launch` (built from `src/lake/launcher/lake-launch.c`), which starts every remote Lean action with exactly the variables Lake requested and writes the compile's messages and the hashes of its outputs. Defaults to `bin/lake-launch` beside the running `lake`; without one, Lake sends no compile to the service and says why before it sends any action. Lake does not read `LAKE_REMOTE_EXEC_LAUNCHER`, which images set for older Lakes; with `-v` it says once that it ignores it. |
-| `LAKE_REMOTE_EXEC_LARGE_MODULES` | Optional project file with one module name per line. Listed modules request the large-memory pool; all others request the standard pool. |
+| `LAKE_REMOTE_EXEC_LARGE_MODULES` | Optional project file with one module name per line. A listed module starts on a large worker, so that the service does not first run it on a standard worker that is too small (see [Memory on the Service](#memory-on-the-service)). All others start on a standard worker. |
+| `LAKE_REMOTE_EXEC_MAX_MEMORY` | The largest class of worker that Lake sends an action to because a smaller worker had too little memory for it: `std` (no second run), `large` or `xlarge` (the default). Set it to the largest class that your service has. |
+| `LAKE_REMOTE_EXEC_WORKER_WAIT` | The longest time that Lake waits for the first worker of such a larger class, in seconds, from 1 to 21600. The default is 600. |
+| `LAKE_REMOTE_EXEC_MAX_REQUESTS` | How many requests to the service one Lake process has out at once, from 1 to 10000. The default is 256 (see [Requests at Once](#requests-at-once)). |
 | `LAKE_REMOTE_EXEC_SKIP_CACHE` | `1` skips the service's action-cache lookup. |
 | `LAKE_REMOTE_EXEC_LAZY` | `1` leaves outputs on the service until a local step needs them. Unset or `0` fetches all outputs. |
 | `LAKE_REMOTE_EXEC_FALLBACK` | `fail` (default) or `wait` for an unavailable service. Neither runs a local compile. |
-| `LAKE_REMOTE_EXEC_RECLIENT_LOG_DIR` | Directory for each build's reclient logs. When set, Lake also logs the wrapper path and SHA-256 for each launch and the size of each fetched file. |
+| `LAKE_REMOTE_EXEC_PROXY_DIR` | Directory for this user's proxies instead of the default place. An absolute path of at most 72 bytes to a directory with mode 700 or 2700. `own` gives each command a proxy of its own, which has all variables of the command and ends with it. A build that calls the service then takes about 2.5 s longer. |
+| `LAKE_REMOTE_EXEC_RECLIENT_LOG_DIR` | Directory for the logs of each build's calls. The file `reproxy.socket` in a build's directory names the socket of its proxy, whose own log is beside that socket. When set, Lake also logs the wrapper path and SHA-256 for each launch and the size of each fetched file. |
 | `LEAN_REMOTE_CLIENT_LABEL` | Optional per-action caller label in Remote Execution request metadata. It does not affect action keys. |
 | `LAKE_REMOTE_EXEC_LOG` | A file. Lake appends one JSON line to it for each module of the build, and for each C object and shared library of a native action (see [Native Code on the Service](#native-code-on-the-service)). A shared library that stays on this machine, and a C object or shared library whose input failed, write no line (see [The Log](#the-log)). |
 
@@ -738,6 +769,16 @@ Set `LAKE_REMOTE_CACHE` to opt in to shared artifact bucket reads, with or witho
 Service mode does not queue writes to that bucket.
 
 Lake runs at most as many commands at once as Lean's task pool has workers (`LEAN_NUM_THREADS`): each command takes a build slot. Once a build sends a request to the service or reads a remote cache, a job that waits for a slot lends its worker to the task pool, so that the pool can start other jobs meanwhile. `LAKE_MAX_LENT_SLOT_WAITS` sets how many jobs can wait that way at once: a whole number, 1024 by default. A job beyond them waits holding its worker. A value that is not a whole number gives the default.
+
+### Requests at Once
+
+One Lake process has at most `LAKE_REMOTE_EXEC_MAX_REQUESTS` requests to the service out at once: 256 by default. Each of them holds a `rewrapper` or `remotetool` process on this machine until the service answers, and Lake sends an action for each module whose imports are ready, whatever the number of processors. A request that waits for its turn starts no process. The outputs of a finished action are fetched before the actions that wait.
+
+A higher number lets a wide build use more workers of the service at once, and costs the memory of that many processes. Three limits:
+
+* The number holds for each Lake process. Three builds at once can have three times as many requests out.
+* The compiles of `lake usage audit` are not counted. It runs one at a time.
+* An action that waits for a worker keeps its turn. That includes the wait for the first worker of a larger class (`LAKE_REMOTE_EXEC_WORKER_WAIT`).
 
 ### Outputs the Service Holds
 
@@ -755,8 +796,6 @@ If the service names an output as lost, gives it another hash, or gives no answe
 
 Lake does not check that an output's path holds a regular file before it reads it. If a person or a tool puts a FIFO there, a build with `LAKE_REMOTE_EXEC_LAZY=1` can wait for it for ever.
 
-An up-to-date build with `LAKE_REMOTE_EXEC_LAZY=1` does not link an output again that is a private copy of its Lake cache entry: the copy keeps its own disk space until a build without this setting links it.
-
 These commands fetch held files they need:
 
 * `lake build` and `lake query` fetch explicitly named module output files (`:olean`, `:olean.server`, `:olean.private`, `:ilean`, `:ir`, `:ir.sig`, `:c`, `:bc`, and `:ltar`). The archive facet fetches the files it packs. A target that returns only build metadata does not fetch those files.
@@ -764,7 +803,7 @@ These commands fetch held files they need:
 * `lake env lean` fetches the transitive import artifacts of arguments that name existing `.lean` files, also when a wrapper runs Lean (`lake env timeout 600 lean X.lean`): Lake fetches when an argument before the first `.lean` argument names a program called `lean`. `lake env` with another command fetches nothing.
 * A launcher for standalone `lean FILE.lean` can run `lake fetch-imports FILE.lean` to fetch the file's transitive import artifacts before starting Lean.
 * `lake serve` fetches held `.ilean` files before starting the language server. `lake shake` and builtin `lake lint` fetch the import artifacts they load.
-* `lake pack` and `lake upload` fetch held outputs of the package before archiving it. The functions `Package.pack` and `Package.uploadRelease`, which a script can call, archive the build directory as it is and fetch nothing. After a change of the toolchain, run `lake build` before `lake pack` or `lake upload`. Until then both find no valid trace, leave out every file that is only on the build service, and still exit 0.
+* `lake pack` and `lake upload` fetch the held files of the package's modules before archiving it. They do not fetch a C object or shared library that only the service holds: the archive lacks it, with no warning. To archive these too, first build them with `LAKE_REMOTE_EXEC_LAZY=0`. Without `LAKE_REMOTE_EXEC`, both commands archive the build directory as it is, also when the service holds some of its files. The functions `Package.pack` and `Package.uploadRelease`, which a script can call, archive the build directory as it is and fetch nothing. After a change of the toolchain, run `lake build` before `lake pack` or `lake upload`: a module whose trace no build of this Lake wrote, and whose files are not all in the build directory, makes both exit 1 with the name of the missing file and of the build to run. A build that was stopped can leave a module with no trace and only some of its files: if the `.olean` or the `.ilean` file is there and another file is not, both exit 1 in the same way. If the module no longer compiles, delete its `.trace`, `.olean` and `.ilean` files: the package is then archived without them. A module that has none of these three files, as one that was never built, does not stop them, nor does one whose source is gone: as in upstream Lake, the archive holds the build directory as it is.
 
 `lake fetch-imports`, `lake env`, `lake serve`, `lake pack`, `lake upload` and the fetch step of `lake shake` do not run build actions. Plain `lake shake` first checks that the default targets are up to date. These readers fetch and verify held files without promoting inputs, running a producer, changing saved traces or service records, or collecting the local usage store.
 
@@ -872,11 +911,33 @@ Matching action digests across machines requires matching command, platform prop
 
 Each request carries the value, so the value is part of the digest of the action. A value other than 3600 is also part of the trace of each module, and of each C object and shared library of a native action. So a change of the value makes each of them out of date, as a change of its source does. With the default, the traces are the same as outside service mode.
 
+### Memory on the Service
+
+The service has workers of several memory classes: `std`, `large` and, for Lean modules only, `xlarge`. When the kernel of a worker kills a process of an action because the worker has no more memory, Lake sends the same action to a worker of the next larger class. For a module or a native action it says so on standard error. No other failure is sent again. If the action does not fit the largest class, the target fails, and the error of a module says to split it.
+
+Lake reads the cause from the answer that the service stores with a failed action, not from the exit code. If it cannot read that answer after a signal ended the action, the target fails with the exit code of the action, and a line says that the cause is not known.
+
+The class is not part of any trace, cache key or store entry, so a checkout that finds the outputs in the Lake cache or in a shared cache sends nothing. The Lake cache directory also remembers which class the last such action of a target needed, so the same action starts there when this machine sends it again. A changed action, for example after an edit of the module, starts at the first class again. So does every action on another machine, because Lake does not ask the service for a result of a larger class in advance. To avoid that for a module, name it in `LAKE_REMOTE_EXEC_LARGE_MODULES`.
+
+A service can have no worker of the larger class. Then it refuses the action, or it holds the action until a worker starts. So before Lake sends the first action to a larger class, it sends one there that only prints the version of Lean, once for each class and Lake command. Meanwhile it prints one line on standard error:
+
+```
+info: waiting for a build service worker of class large, at most 600 seconds (LAKE_REMOTE_EXEC_WORKER_WAIT)
+```
+
+The wait can take minutes in the first build after an idle time, when the service must start a machine for the class. If the service refuses the action, or no worker takes it within the time, each target that needs the class fails at once. The error names the target, the class, the kills before and the answer of the service. For some minutes after its start, a scheduler refuses a class without workers with the code `UNAVAILABLE`. Lake knows this refusal by its text and does not take it for a service that does not answer. If `LAKE_REMOTE_EXEC_MAX_MEMORY` does not allow the class, Lake does not ask. Lake also asks before it sends an action that needed the class before, even when the service still has the result of that action. So if the build directory and the Lake cache have lost the outputs of such a target and the class has no worker, the target fails. It builds again when a worker of the class is up.
+
+After that check, an action can still wait while all workers of the class are in use. Lake ends the wait and the run together 30 seconds after `LAKE_REMOTE_EXEC_TIMEOUT`, counted from the start of the request.
+
+The workers of all classes must run the same Lean runtime (the same `lean --runtime-digest`). Otherwise a larger worker refuses an action that a standard worker could not finish, and Lake compiles the module again in each build.
+
+When the service has lost an output, Lake can only get it back from the same action on the same class. If the first run needed a larger class than the run that replaces it, or the other way round, the target fails once, and the next build compiles it.
+
 ### When the Service Does Not Answer
 
 `LAKE_REMOTE_EXEC_FALLBACK=fail` (the default) fails the target if the service remains unavailable after recovery attempts. `wait` keeps waiting for the service instead. Neither policy compiles the target locally.
 
-A compile rejected by the service is a build failure. A compiler killed by a sandbox limit is an ordinary failed compile: Lake reports its exit code and standard error. It does not classify the kill from sandbox-limit metadata or retry it on another worker pool. The action deadline still applies.
+A compile rejected by the service is a build failure. So is a compiler that the disk limit of the sandbox killed: Lake reports its exit code and standard error. The action deadline still applies.
 
 ### Another Lean on the Service
 
@@ -914,7 +975,7 @@ holding `.lake/build/lib`; the runner defaults it to `tests/lake`.
 | `import-failed` | The job of a direct import of the module failed. Besides `kind`, `target` and `result`, the line sets only `wallMs` and `startMs`; every other field is `null`. |
 | `error` | The job failed for the cause in `code`. |
 
-A compiler exit other than zero fails the target, including when the compiler was killed by a worker limit. The `limits` field is `null`. An `error` line can describe a failure after the service action, such as a failed output save.
+A compiler exit other than zero fails the target. The `limits` field is `null`. An action that ran again on a larger worker has one line, which describes its last run. An `error` line can describe a failure after the service action, such as a failed output save.
 
 The `code` of an `error` line is the code of the service as it sent it (for example `INTERNAL`, `NOT_FOUND`, `INVALID`, `PERMISSION_DENIED`, `UNAUTHENTICATED`, or any other text), or one of these codes:
 
@@ -931,6 +992,7 @@ The `code` of an `error` line is the code of the service as it sent it (for exam
 | `no-build` | The target needs a build, and `--no-build` is set. |
 | `canceled` | `--fail-fast` stopped the job, or the job had not ended when the build started over. |
 | `source-changed` | The source of the module changed during the build. |
+| `out-of-memory` | A worker's kernel killed the action for lack of memory, and there is no larger worker for it (see [Memory on the Service](#memory-on-the-service)). |
 | `runtime` | The build could pin no Lean runtime of the service's workers, or the compile or its replay ran under another runtime than the pinned one. |
 | `compiler` | The returned `.olean` has the stamp of another build of Lean. |
 
@@ -942,6 +1004,8 @@ These write no line:
 * the targets that stay on this machine (see [Native Code on the Service](#native-code-on-the-service))
 * the promotion of an input (the promoted target keeps its one line)
 * a run of a module's action that Lake sends again for a lost output from a job other than the module's own (the module keeps its one line; when the module's own job sends it, that line has the run's result)
+
+Some information of a service-mode build must show at once, and is no entry in the log of a job, which fails a build with `--iofail`: that Lake waits for the service, for a worker of a larger class or for another fetch of a build archive, that an action ran again on a larger worker, that the service could not be reached and its last recorded runtime is used, that a command starts a `reproxy` of its own, and each launch when a directory for the logs is set. Lake prints it on standard error. `-q` and `--log-level=warning` hide it, as they hide the information in the logs of jobs.
 
 At the end of a service-mode build, unless `-q` (`--quiet`) is set, Lake prints the retry count before the completion or failure report:
 
@@ -973,6 +1037,15 @@ require a service compile or a checked shared-cache restore.
 With a writable artifact cache and artifact restoration enabled, Lake can use the output stamp
 for a module whose trace and outputs are current. The stamp is in `.lake/build/outputs.stamps`.
 Lake verifies the cached file and its `.hash` sidecar before relying on an existing stamped output.
+Older versions of Lake could write a stamp for an output that another program had changed, so Lake
+does not rely on their stamps: the first build after the upgrade reads each output once. Where Lake
+cannot write a new stamp (with `--no-build`, or in a build directory it cannot write), each build does.
+If another program writes other bytes of the same size into a file of the Lake cache and puts the file's
+modification time back, Lake does not see the change: it uses the file and restores outputs from it.
+The same holds for such a write while Lake restores a missing output from that file.
+`lake build --rehash` and `lake clean` alone do not help. Delete the changed file from the cache, then run `lake clean`
+in each checkout that uses it and build again. If you do not know which file it is, `lake cache clean` deletes the whole
+cache; it refuses a shared one.
 
 With `LAKE_REMOTE_CACHE` set, Lake checks the shared mapping for a current trace with no service record and no shared-cache mark, including a trace with the archive mark. It also checks for a Lake cache entry with no record and neither mark. A missing or invalid entry leaves the ordinary replay and promotion rules in place. A trace that already has the shared-cache mark or a service record needs no shared mapping read. The outputs stamp cannot establish shared-cache provenance.
 

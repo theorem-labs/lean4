@@ -3,8 +3,8 @@ source ../common.sh
 # Measure Lake with the pinned reclient and the loopback worker. The worker gates
 # actual cache replies, Execute replies and CAS reads. peak_rss.py samples Lake.
 # The fan case compares the worker's reply timestamps to Lake's completion rows.
-# The two chain cases measure the question records and require decisions to stay
-# within the affected suffix after editing a constant.
+# The two chain cases measure the question records. The first also edits a constant: a new
+# value keeps the later modules, with a fresh build's outputs; a new height compiles them.
 
 if [ -z "${REMOTE_EXEC_MEMORY_CASES:-}" ]; then
   REMOTE_EXEC_MEMORY_CASES='d1 native failfast views fan kept'
@@ -42,6 +42,8 @@ unset LAKE_USAGE_CUTOFF LAKE_ARTIFACT_CACHE LAKE_RESTORE_ARTIFACTS LAKE_REMOTE_E
 
 # The two workers and two build slots of an issue pod
 export LEAN_NUM_THREADS=2
+# More than the cases ever have out at once: they measure what each request that waits for the service costs
+export LAKE_REMOTE_EXEC_MAX_REQUESTS=1024
 N1=128 N2=512
 # (e): the pool's workers, a few threads of Lake's own, and the workers that Lake's other blocking waits start when no
 # worker is idle (a worker never exits)
@@ -330,29 +332,57 @@ views_build() {
   check "case=$label n=$n (e) peak_threads" "$threads" "<=" "$THREADS_BOUND" "LEAN_NUM_THREADS + 16"
   if [ "$label" = views ]; then wall_line "case=$label n=$n" "$wall" "VIEWS_WALL_REF_S_$n"; fi
   views_disk "$label-$n" "$dir"
-  local start=0
-  if [ "$label" = views-warm ]; then start=$VIEWS_EDITED; fi
-  test_cmd "$PYTHON" "$TEST_DIR/decisions.py" check "$dir.decisions" "$n" "$start" ||
-    { failures=$((failures + 1)); return 1; }
+  local expected=(check "$dir.decisions" "$n")
+  case "$label" in
+    views) expected+=(0) ;;
+    views-warm) expected+=("$VIEWS_EDITED") ;;
+    views-value) expected=(kept "$dir.decisions" "$n" "$((n / 2))") ;;
+  esac
+  test_cmd "$PYTHON" "$TEST_DIR/decisions.py" "${expected[@]}" || { failures=$((failures + 1)); return 1; }
 }
 
-# The large checkout stays in place for the edit. The smaller one is only a cold measurement.
+# Both checkouts stay in place for their edits.
 views_cold() {
   local n=$1 dir="$WORK/views-$1"
   "$PYTHON" "$TEST_DIR/gen.py" "$dir" "$n" --chain --decls "$VIEWS_DECLS"
-  views_build views "$n" || return 1
-  if [ "$n" != "$N2" ]; then
-    rm -rf "$dir" "$dir.cache"
-  fi
+  views_build views "$n"
 }
 
-# Changing one constant in the middle of the chain invalidates its dependent suffix.
+# views_edit DIR K NEW: gives the first constant of module K of the chain in DIR the value NEW
+views_edit() {
+  local file="$1/Mx/M$2.lean" def="noncomputable def m$2_0 : Nat := "
+  echo "\$ sed -i 's/^$def.*/$def$3/' ${file#"$TEST_DIR"/}"
+  sed_i "s/^$def.*/$def$3/" "$file"
+  match_text "$def$3" "$file" || { failures=$((failures + 1)); return 1; }
+}
+
+# A new value of one constant in the middle of the chain, with the same type and height (one more than the highest
+# constant that it names): the next module elaborates `:= m<K>_0` from the constant's type, and its record holds the
+# height, so neither it nor a later module asks for the value. Each is kept, with the outputs of a build that has no
+# earlier compile to keep. In the smaller checkout, since that build compiles the suffix one module after the other.
+views_value() {
+  local dir="$WORK/views-$N1" fresh="$WORK/views-fresh" k=$((N1 / 2))
+  "$PYTHON" "$TEST_DIR/decisions.py" digests "$dir" "$N1" > "$dir.before" || { failures=$((failures + 1)); return 1; }
+  views_edit "$dir" "$k" "m$((k - 1))_0 + 1" || return 1
+  views_build views-value "$N1" "0 cached (0 from manifest), 1 executed, 0 local;" || return 1
+  match_text "lake: usage: 1 executed, 0 cached, 0 local, $((N1 - k - 1)) kept" "$dir.log" || failures=$((failures + 1))
+  "$PYTHON" "$TEST_DIR/gen.py" "$fresh" "$N1" --chain --decls "$VIEWS_DECLS"
+  views_edit "$fresh" "$k" "m$((k - 1))_0 + 1" || return 1
+  echo "\$ lake -d work/views-fresh build Mx"
+  if ! env LAKE_CACHE_DIR="$fresh.cache" "$LAKE" -d "$fresh" build Mx > "$fresh.log" 2>&1 ||
+      ! match_text "lake: usage: $((N1 - k - 1)) executed, $((k + 1)) cached, 0 local, 0 kept" "$fresh.log"; then
+    tail -n 40 "$fresh.log"; echo "remoteExecMemory: case=views-value: the fresh build: FAIL"
+    failures=$((failures + 1)); return 1
+  fi
+  test_cmd "$PYTHON" "$TEST_DIR/decisions.py" compare "$dir" "$N1" "$fresh" "$dir.before" "$k" ||
+    { failures=$((failures + 1)); return 1; }
+}
+
+# A lower height of one constant in the middle of the chain lowers that of each constant defined by it, so the whole
+# suffix compiles again.
 views_warm() {
-  local dir="$WORK/views-$N2" k=$VIEWS_EDITED def
-  def="noncomputable def m${k}_0 : Nat := m$((k - 1))_0"
-  echo "\$ sed -i 's/^$def\$/& + 1/' work/views-$N2/Mx/M$k.lean"
-  sed_i "s/^$def\$/& + 1/" "$dir/Mx/M$k.lean"
-  match_text "$def + 1" "$dir/Mx/M$k.lean" || { failures=$((failures + 1)); return 1; }
+  local dir="$WORK/views-$N2" k=$VIEWS_EDITED
+  views_edit "$dir" "$k" 7 || return 1
   views_build views-warm "$N2" "0 cached (0 from manifest), $((N2 - k)) executed, 0 local;" || return 1
 }
 
@@ -467,6 +497,8 @@ if want views; then
   rm -rf "$WORK/seed-views" "$WORK/seed-views.cache"
   if views_cold "$N1" && views_cold "$N2"; then
     echo "remoteExecMemory: case=views (b) slope_kib_per_module=$(slope_kib views): printed only"
+    views_value || true
+    rm -rf "$WORK/views-$N1" "$WORK/views-$N1.cache" "$WORK/views-fresh" "$WORK/views-fresh.cache"
     views_warm || true
   fi
   echo "remoteExecMemory: case=views disk peak_kib=$views_peak_kib peak_bytes=$((views_peak_kib * 1024))"

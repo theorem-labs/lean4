@@ -1,0 +1,10 @@
+name = "importingProgram"
+defaultTargets = ["Leaf", "tool"]
+
+[[lean_lib]]
+name = "Leaf"
+
+[[lean_exe]]
+name = "tool"
+root = "Tool"
+supportInterpreter = true

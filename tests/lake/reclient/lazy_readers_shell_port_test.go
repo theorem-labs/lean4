@@ -909,27 +909,13 @@ func testLazyReaderSandboxedAndUnsandboxedExports(t *testing.T, record func([]st
 	}
 }
 
-// shellReaderSandbox is the suites' stand-in for `bwrap`, with an empty home for each child. The real sandbox gives
-// each child a new /tmp with its HOME there (`buildSandboxArgs`). The stand-in mounts nothing: every child would have
-// the machine's /tmp/home, and be kept from the usage store that an earlier child left in it.
+// shellReaderSandbox is the suites' stand-in for `bwrap`. It gives each child an empty home, as the real sandbox does
+// (`buildSandboxArgs`), so no child is kept from the usage store that an earlier one left.
 func shellReaderSandbox(t *testing.T) string {
 	t.Helper()
 	standIn, err := filepath.Abs("../tests/fake-bwrap.sh")
 	integrityOK(t, err)
-	dir := t.TempDir()
-	bwrap := filepath.Join(dir, "bwrap")
-	nativeRouteWrite(t, bwrap, fmt.Sprintf(`#!/usr/bin/env bash
-set -euo pipefail
-home=$(mktemp -d '%s/home.XXXXXX')
-args=() homes=0
-for arg in "$@"; do
-  if [ "$arg" = /tmp/home ]; then arg=$home homes=$((homes + 1)); fi
-  args+=("$arg")
-done
-[ "$homes" = 2 ] || { echo "the sandbox names /tmp/home $homes times, not in --dir and in HOME" >&2; exit 2; }
-exec '%s' "${args[@]}"
-`, dir, standIn), 0755)
-	return bwrap
+	return standIn
 }
 
 func shellReaderCheckerTranscript(out, root string) string {

@@ -26,7 +26,8 @@ reads_cases="rd_doc rd_doc_first rd_doc_inherit rd_doc_verso rd_range rd_tag
   rd_moddata rd_moddata_entries rd_moddata_other rd_trace rd_doc_other rd_range_other
   rd_tag_other rd_param_other rd_enum_other rd_find_other rd_moddoc_other rd_state_other
   rd_none_doc rd_none_range rd_none_proof rd_none_tag rd_none_use
-  rd_doc:cache rd_find:cache rd_none_doc:cache"
+  rd_doc:cache rd_find:cache rd_none_doc:cache
+  rd_parser_def rd_parser_def_unread"
 if [ -z "${CASES:-}" ]; then
   CASES= i=0
   for c in $reads_cases; do

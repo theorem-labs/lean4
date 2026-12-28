@@ -8,9 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -173,8 +175,9 @@ func requireSessionDelay(t *testing.T, first, next sessionRequest, atLeast time.
 	}
 }
 
-func TestLakeStartsAndStopsOneReproxyPerBuild(t *testing.T) {
-	logs := t.TempDir()
+// Lake starts one reproxy for a service, with sockets in a private directory, leaves it running after the build, and
+// uses it for the next build.
+func TestLakeLeavesOneReproxyForTheNextBuild(t *testing.T) {
 	// Stock reclient rewrites "reproxy" in the whole scanner address.
 	// Exercise a staging directory that is unsuitable for the proxy's sockets.
 	tmp, err := os.MkdirTemp("/tmp", "lake-reproxy-")
@@ -195,6 +198,7 @@ func TestLakeStartsAndStopsOneReproxyPerBuild(t *testing.T) {
 	actionKeys := make(map[string]string)
 	for build := 1; build <= 2; build++ {
 		c := startCachePolicyCase(t)
+		logs := t.TempDir()
 		var proxySocket atomic.Pointer[string]
 		traffic := observeSession(c, func(_ sessionRequest) (*repb.ExecuteResponse, error) {
 			records, err := filepath.Glob(filepath.Join(logs, "*", "reproxy.socket"))
@@ -209,7 +213,7 @@ func TestLakeStartsAndStopsOneReproxyPerBuild(t *testing.T) {
 				}
 				path := strings.TrimSpace(string(data))
 				if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-					if socket != "" {
+					if socket != "" && socket != path {
 						return nil, status.Errorf(codes.FailedPrecondition, "multiple reproxy sockets: %s and %s", socket, path)
 					}
 					socket = path
@@ -218,9 +222,11 @@ func TestLakeStartsAndStopsOneReproxyPerBuild(t *testing.T) {
 			if socket == "" {
 				return nil, status.Error(codes.FailedPrecondition, "could not find the running reproxy socket")
 			}
+			// The place of all proxies is private: below it are a configuration's directory and a start's
 			dir := filepath.Dir(socket)
-			if root, err := os.Stat(dir); err != nil || root.Mode().Perm() != 0700 {
-				return nil, status.Errorf(codes.FailedPrecondition, "proxy root %s is not a private directory", dir)
+			place := filepath.Dir(filepath.Dir(dir))
+			if info, err := os.Stat(place); err != nil || info.Mode().Perm() != 0700 {
+				return nil, status.Errorf(codes.FailedPrecondition, "the place of the proxies %s is not private", place)
 			}
 			scanner := filepath.Join(dir, "ds_"+filepath.Base(socket))
 			if info, err := os.Stat(scanner); err != nil || info.Mode()&os.ModeSocket == 0 {
@@ -237,8 +243,10 @@ func TestLakeStartsAndStopsOneReproxyPerBuild(t *testing.T) {
 			"P.lean":   "import P.A\ndef p : Nat := a\n",
 		})
 		t.Logf("scanner: build %d with inherited GOMA_TMP_DIR %s", build, gomaDirs[build-1])
+		started := time.Now()
 		out, err := runSessionBuild(t, c, root, logs, "fail", []string{"TMPDIR=" + tmp, "GOMA_TMP_DIR=" + gomaDirs[build-1]}, "+P")
 		requireSessionExit(t, out, err, 0, 0)
+		t.Logf("the build that starts reproxy took %v", time.Since(started))
 		for _, target := range []string{sessionProbe, "P.A", "P"} {
 			requests := traffic.requests(target)
 			if got := len(requests); got != 1 {
@@ -253,19 +261,227 @@ func TestLakeStartsAndStopsOneReproxyPerBuild(t *testing.T) {
 			}
 		}
 		requireSessionOutput(t, root, "P", true)
-		if entries, err := os.ReadDir(logs); err != nil || len(entries) != build {
-			t.Fatalf("after build %d, want one new reproxy log directory: %v (%v)\n%s", build, entries, err, out)
+		if entries, err := os.ReadDir(logs); err != nil || len(entries) != 1 {
+			t.Fatalf("after build %d, want one log directory: %v (%v)\n%s", build, entries, err, out)
 		}
-		if socket := proxySocket.Load(); socket == nil {
+		socket := proxySocket.Load()
+		if socket == nil {
 			t.Fatal("build never exposed a live reproxy socket")
-		} else if _, err := os.Stat(filepath.Dir(*socket)); !os.IsNotExist(err) {
-			t.Fatalf("after build %d, Lake left the reproxy socket directory: %s (%v)", build, *socket, err)
+		}
+		first := string(integrityRead(t, *socket+".pid"))
+		// The handler above fails a request that comes through another reproxy
+		integrityOK(t, os.WriteFile(filepath.Join(root, "P/A.lean"), []byte("def a : Nat := 2\n"), 0644))
+		started = time.Now()
+		out, err = runSessionBuild(t, c, root, logs, "fail", []string{"TMPDIR=" + tmp, "GOMA_TMP_DIR=" + gomaDirs[build-1]}, "+P")
+		requireSessionExit(t, out, err, 0, 0)
+		t.Logf("the next build, on the living reproxy, took %v", time.Since(started))
+		if got := len(traffic.requests("P")); got != 2 {
+			t.Fatalf("build %d: service saw %d requests for P after the edit, want 2\n%s", build, got, out)
+		}
+		if next := string(integrityRead(t, *socket+".pid")); next != first {
+			t.Fatalf("the next build replaced reproxy %s by %s", first, next)
+		}
+		if logged, err := filepath.Glob(filepath.Join(filepath.Dir(*socket), "*.rrpl")); err != nil || len(logged) != 0 {
+			t.Fatalf("reproxy keeps a log of each action: %v (%v)", logged, err)
+		}
+		for name, dir := range map[string]string{"of the calls": logs, "beside the proxy": filepath.Dir(*socket)} {
+			var files, bytes int64
+			integrityOK(t, filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+				if err != nil || !d.Type().IsRegular() {
+					return err
+				}
+				info, err := d.Info()
+				if err == nil {
+					files, bytes = files+1, bytes+info.Size()
+				}
+				return err
+			}))
+			t.Logf("logs %s after two builds with 8 actions: %d files, %d bytes", name, files, bytes)
 		}
 		if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
 			t.Fatalf("after build %d, Lake left reproxy state: %v (%v)\n%s", build, entries, err, out)
 		}
 	}
 	integrityEqual(t, blocked, []byte("leave unchanged"))
+}
+
+// sessionProxy reads the process of the reproxy that the build with the log directory logs uses.
+func sessionProxy(logs string) (pid int, socket string, err error) {
+	records, err := filepath.Glob(filepath.Join(logs, "*", "reproxy.socket"))
+	if err != nil || len(records) != 1 {
+		return 0, "", fmt.Errorf("want one record of a reproxy socket: %v (%v)", records, err)
+	}
+	data, err := os.ReadFile(records[0])
+	if err != nil {
+		return 0, "", err
+	}
+	socket = strings.TrimSpace(string(data))
+	if data, err = os.ReadFile(socket + ".pid"); err != nil {
+		return 0, "", err
+	}
+	pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+	return pid, socket, err
+}
+
+// killSessionProxy kills the reproxy of sessionProxy and waits for its end.
+func killSessionProxy(logs string) (pid int, err error) {
+	pid, socket, err := sessionProxy(logs)
+	if err != nil {
+		return 0, err
+	}
+	env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil || !strings.Contains(string(env), "RBE_server_address=unix://"+socket+"\x00") {
+		return 0, fmt.Errorf("process %d is not the reproxy at %s: %v", pid, socket, err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		return 0, err
+	}
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid)); err != nil || len(env) == 0 {
+			return pid, nil
+		}
+	}
+	return 0, fmt.Errorf("reproxy %d did not end", pid)
+}
+
+// stopSessionProxy stops the reproxy of sessionProxy, and kills it when the test ends.
+func stopSessionProxy(t *testing.T, logs string) (pid int, err error) {
+	pid, _, err = sessionProxy(logs)
+	if err != nil {
+		return 0, err
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	return pid, syscall.Kill(pid, syscall.SIGSTOP)
+}
+
+// A reproxy that is stuck holds no build for ever, and only the build that finds it so. Between two builds: the next
+// one gives up the connection and starts another reproxy. During an action: the call ends at Lake's limit and fails its
+// build, and the next build starts another reproxy.
+func TestLakeLeavesAStoppedReproxy(t *testing.T) {
+	c := startCachePolicyCase(t)
+	logs := []string{t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()}
+	var build atomic.Int32
+	var stopped atomic.Int64
+	traffic := observeSession(c, func(req sessionRequest) (*repb.ExecuteResponse, error) {
+		if build.Load() != 2 || req.target != "P.A" {
+			return nil, nil
+		}
+		pid, err := stopSessionProxy(t, logs[2])
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+		stopped.Store(int64(pid))
+		return nil, nil
+	})
+	root := writeCacheTestTree(t, "session", map[string]string{
+		"P/A.lean": "def a : Nat := 1\n",
+		"P.lean":   "import P.A\ndef p : Nat := a\n",
+	})
+	run := func(n int, env ...string) (string, error) {
+		build.Store(int32(n))
+		if n > 0 {
+			integrityOK(t, os.WriteFile(filepath.Join(root, "P/A.lean"), []byte(fmt.Sprintf("def a : Nat := %d\n", n+1)), 0644))
+		}
+		start := time.Now()
+		out, err := runSessionBuild(t, c, root, logs[n], "fail", env, "+P")
+		t.Logf("build %d took %s", n, time.Since(start))
+		return out, err
+	}
+	pid := func(n int) int {
+		pid, _, err := sessionProxy(logs[n])
+		integrityOK(t, err)
+		return pid
+	}
+	out, err := run(0)
+	requireSessionExit(t, out, err, 0, 0)
+	first, err := stopSessionProxy(t, logs[0])
+	integrityOK(t, err)
+	out, err = run(1)
+	requireSessionExit(t, out, err, 0, 0)
+	second := pid(1)
+	if second == first || strings.Count(out, "gives no answer; no further call goes to it") != 1 {
+		t.Fatalf("want another reproxy than the stopped %d and one line on it, got %d\n%s", first, second, out)
+	}
+	out, err = run(2, "LAKE_REMOTE_EXEC_TIMEOUT=20", "LAKE_TEST_CALL_MARGIN=10")
+	if err == nil || !strings.Contains(out, "gave no answer to this call within 60 s") {
+		t.Fatalf("want the build to fail at the limit of the call that the stopped reproxy holds: %v\n%s", err, out)
+	}
+	if stopped.Load() != int64(second) || len(traffic.requests("P.A")) != 3 {
+		t.Fatalf("want reproxy %d stopped and P.A sent 3 times in all, got %d and %d\n%s",
+			second, stopped.Load(), len(traffic.requests("P.A")), out)
+	}
+	out, err = run(3)
+	requireSessionExit(t, out, err, 0, 0)
+	if third := pid(3); third == second || strings.Contains(out, "gives no answer") {
+		t.Fatalf("want another reproxy than the stopped %d, got %d\n%s", second, third, out)
+	}
+	requireSessionOutput(t, root, "P", true)
+}
+
+// A reproxy that is killed while it runs an action, or between two builds, costs no build: Lake starts another one and
+// sends the action through it. No module compiles anywhere but on the service.
+func TestLakeReplacesAKilledReproxy(t *testing.T) {
+	for _, policy := range []string{"fail", "wait"} {
+		t.Run(policy, func(t *testing.T) {
+			c := startCachePolicyCase(t)
+			logs := []string{t.TempDir(), t.TempDir()}
+			var build atomic.Int32
+			var killed, next atomic.Int64
+			traffic := observeSession(c, func(req sessionRequest) (*repb.ExecuteResponse, error) {
+				if build.Load() != 0 || req.target != "P.A" {
+					return nil, nil
+				}
+				if req.attempt == 1 {
+					pid, err := killSessionProxy(logs[0])
+					if err != nil {
+						return nil, status.Error(codes.FailedPrecondition, err.Error())
+					}
+					killed.Store(int64(pid))
+					return nil, status.Error(codes.Unavailable, "the test killed the reproxy of this call")
+				}
+				pid, _, err := sessionProxy(logs[0])
+				if err != nil {
+					return nil, status.Error(codes.FailedPrecondition, err.Error())
+				}
+				next.Store(int64(pid))
+				return nil, nil
+			})
+			root := writeCacheTestTree(t, "session", map[string]string{
+				"P/A.lean": "def a : Nat := 1\n",
+				"P.lean":   "import P.A\ndef p : Nat := a\n",
+			})
+			start := time.Now()
+			out, err := runSessionBuild(t, c, root, logs[0], policy, nil, "+P")
+			t.Logf("the build whose reproxy was killed took %s", time.Since(start))
+			requireSessionExit(t, out, err, 0, 0)
+			if killed.Load() == 0 || next.Load() == 0 || killed.Load() == next.Load() {
+				t.Fatalf("want the action again through another reproxy, got process %d after %d\n%s", next.Load(), killed.Load(), out)
+			}
+			attempts := traffic.requests("P.A")
+			if len(attempts) != 2 || attempts[0].digest != attempts[1].digest || len(traffic.requests("P")) != 1 {
+				t.Fatalf("want P.A twice as one Action and P once, got %+v and %+v\n%s", attempts, traffic.requests("P"), out)
+			}
+			requireSessionOutput(t, root, "P", true)
+
+			between, err := killSessionProxy(logs[0])
+			integrityOK(t, err)
+			if int64(between) != next.Load() {
+				t.Fatalf("the build ended with reproxy %d, but its action went through %d", between, next.Load())
+			}
+			build.Store(1)
+			integrityOK(t, os.WriteFile(filepath.Join(root, "P/A.lean"), []byte("def a : Nat := 2\n"), 0644))
+			start = time.Now()
+			out, err = runSessionBuild(t, c, root, logs[1], policy, nil, "+P")
+			t.Logf("the build after a killed reproxy took %s", time.Since(start))
+			requireSessionExit(t, out, err, 0, 0)
+			if got := []int{len(traffic.requests("P.A")), len(traffic.requests("P"))}; got[0] != 3 || got[1] != 2 {
+				t.Fatalf("after the edit the service saw P.A and P %v times, want 3 and 2\n%s", got, out)
+			}
+			if pid, _, err := sessionProxy(logs[1]); err != nil || pid == between {
+				t.Fatalf("want a new reproxy after %d, got %d (%v)\n%s", between, pid, err, out)
+			}
+		})
+	}
 }
 
 func TestLakeRecoversFromInterruptedExecuteRPCs(t *testing.T) {

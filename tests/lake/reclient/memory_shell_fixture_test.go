@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,14 +24,48 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+// runTests gives the Lake commands of all tests one place for their proxies, which outlive the commands, and ends the
+// proxies after the last test.
+func runTests(m *testing.M) int {
+	proxies, err := os.MkdirTemp("/tmp", "lake-re-go.")
+	if err == nil {
+		err = os.Setenv("LAKE_REMOTE_EXEC_PROXY_DIR", proxies)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(proxies)
+	defer endProxies(proxies)
 	if workload := os.Getenv("LAKE_TEST_MEMORY_WORKLOAD"); workload != "" {
 		if err := runMemoryWorkload(workload); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
-	os.Exit(m.Run())
+	return m.Run()
+}
+
+func endProxies(proxies string) {
+	pids, _ := filepath.Glob(filepath.Join(proxies, "*", "*", "r.pid"))
+	for _, file := range pids {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		if err != nil {
+			continue
+		}
+		env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+		if err == nil && strings.Contains(string(env), "RBE_server_address=unix://"+strings.TrimSuffix(file, ".pid")) {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+	}
 }
 
 type memoryBuild struct {

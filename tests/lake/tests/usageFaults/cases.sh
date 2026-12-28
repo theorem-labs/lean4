@@ -90,7 +90,7 @@ jr_ns_miss_obs=T.B
 # J adds an instance of the class B synthesizes, of higher priority: B compiles and reduces to 2.
 jr_inst_s0() { jr_files "$jr_b_inst"; }
 jr_inst_s1() { jr_join 'import T.A' 'instance (priority := high) instJ : MyC Nat := ⟨2⟩'; }
-jr_inst_check() { uf_expect T.B compile question; }
+jr_inst_check() { uf_expect T.B compile question '^inst MyC( |$)'; }
 jr_inst_obs=T.B
 
 # J adds a simp lemma that B's simp query `myF (myG 3)` selects, of higher priority, which rewrites to `myQ 3`: B
@@ -176,7 +176,7 @@ jr_scoped_s0() { jr_files $'def b0 : Nat := x0\nopen Foo in\n#reduce (MyC.v (α 
 jr_scoped_s1() {
   jr_join 'import T.A' 'namespace Foo' 'scoped instance (priority := high) instJS : MyC Nat := ⟨3⟩' 'end Foo'
 }
-jr_scoped_check() { uf_expect T.B compile question; }
+jr_scoped_check() { uf_expect T.B compile question '^scope Lean\.Meta\.instanceExtension Foo( |$)'; }
 jr_scoped_obs=T.B
 
 ## Map entries, specialization keys, derived constants, kernel duplicates, default instances and unification hints.
@@ -889,6 +889,35 @@ nat_entries_obs=T.B
 nat_twin_s0() { nat_b 'repr (env.getModuleHandle? `T.A).isSome'; }
 nat_twin_s1() { idx_moduse_x 'import T.E'; }
 nat_twin_check() { uf_keep_bc; }
+
+# Which of two modules comes first in the import order (`moduleOrder`): B logs whether `A` comes before the empty module
+# `E`, and X's two import lines change places. Twin: an empty module `F` joins before both, so their positions change and
+# their order does not.
+ord_x() { uf_w T/X.lean "${@/#/import T.}" 'def x0 : Nat := 0'; }
+ord_swap_s0() {
+  jr_files $'import Lean\ndef b0 : Nat := x0\n#eval show Lean.CoreM Unit from do\n  let env ← Lean.getEnv\n  let before : Option Bool := do return decide ((← env.getModuleHandle? `T.A) < (← env.getModuleHandle? `T.E))\n  Lean.logInfo m!"A before E: {repr before}"'
+  uf_w T/E.lean '-- no declarations'
+  uf_w T/F.lean '-- no declarations'
+  ord_x E A
+}
+ord_swap_s1() { ord_x A E; }
+ord_swap_check() { uf_expect T.B compile question '^moduleOrder T\.(A T\.E|E T\.A)( |$)'; }
+ord_swap_obs=T.B
+ord_swap_twin_s0() { ord_swap_s0; }
+ord_swap_twin_s1() { ord_x F E A; }
+ord_swap_twin_check() { uf_keep_bc; }
+
+# The providing module of every imported name, read at once (`allResolved`): B logs the size of `const2ModHandle`, and A
+# gains a definition that B never names. Twin: the definition's value alone changes, so every name keeps its module.
+res_all_s0() {
+  jr_files $'import Lean\ndef b0 : Nat := x0\n#eval show Lean.CoreM Unit from do\n  Lean.logInfo m!"names: {(← Lean.getEnv).const2ModHandle.size}"'
+}
+res_all_s1() { jr_a 'def aExtra : Nat := 1'; }
+res_all_check() { uf_expect T.B compile question '^allResolved( |$)'; }
+res_all_obs=T.B
+res_all_twin_s0() { res_all_s0; jr_a 'def aExtra : Nat := 1'; }
+res_all_twin_s1() { jr_a 'def aExtra : Nat := 2'; }
+res_all_twin_check() { uf_keep_bc; }
 
 # The imports' compacted regions (`EnvironmentHeader.regions`; LINUX-2693): one per loaded part of every closure module,
 # in import order, each with its file's path and byte size. B reads the header's field by its private name (an importer
@@ -2190,7 +2219,8 @@ all_cases="jr_unrelated jr_unrelated_off jr_ns_keep jr_ns_miss jr_inst jr_simp j
   dr_axioms dr_v_last dr_v_join dr_axioms_first dr_binders_read dr_v_conflict dr_v_skip dr_v_skip_under
   dr_v_skip_alike dr_p_skip_under dr_p_skip_alike dr_v_first
   dr_v_order dr_delta_merge dr_delta_cover dr_delta_head dr_head_body
-  rk_appears rk_appears_twin rk_archive rk_archive_twin"
+  rk_appears rk_appears_twin rk_archive rk_archive_twin
+  ord_swap ord_swap_twin res_all res_all_twin"
 
 source "$(dirname "${BASH_SOURCE[0]}")/cases-dups.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/cases-s5h.sh"

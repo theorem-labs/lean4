@@ -18,10 +18,17 @@ export COMPARATOR_BWRAP="$PWD/../fake-bwrap.sh"
 
 # Both roots are built, exported and replayed together, in one sandboxed process: the export
 # covers each root's whole import closure, so a pass per root would re-check what they share.
-test_status_out 0 'Lean default kernel accepts the solution' check
-test_exp "`grep -c 'Building and exporting' produced.out`" = 1
-test_exp "`grep -c 'Running Lean default kernel' produced.out`" = 1
-match_text 'Built A' produced.out
-match_text 'Built B' produced.out
+# A second check builds both again: each one has a home of its own, so none takes what another one
+# built from the store that Lake keeps there. The sandbox hides the project's build directory too,
+# and the stand-in does not, so it is removed here.
+for run in first second; do
+  echo "the $run check:"
+  rm -rf .lake/build
+  test_status_out 0 'Lean default kernel accepts the solution' check
+  test_exp "`grep -c 'Building and exporting' produced.out`" = 1
+  test_exp "`grep -c 'Running Lean default kernel' produced.out`" = 1
+  match_text 'Built A' produced.out
+  match_text 'Built B' produced.out
+done
 
 rm -f produced.out

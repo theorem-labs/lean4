@@ -154,6 +154,39 @@ def unrestored_next(row, d, x, b, cache, more_env={}):
     return later
 
 
+def relinked_next(row, d, x, b, cache, original):
+    """The builds after one in which another program changed the import's cache entry while Lake linked it: T.C again as
+    it is, then after an edit of its source. The import must have the bytes of its first compile, and each `.olean`
+    entry of the Lake cache the bytes that its name says."""
+    if 'unrestored_next_verdict' not in row:
+        unrestored_next(row, d, x, b, cache)
+    wrong = [] if b.read_bytes() == original else ['the next build left the import with other bytes']
+    with (x / 'T/C.lean').open('a') as f:
+        f.write('def edited : Nat := 1\n')
+    edited = run([LAKE, 'build', '-v', 'T.C'], x, environment(d, cache), d / 'edited-next.log')
+    row.update(edited_next_rc=edited.returncode, edited_next_log=edited.stdout)
+    if row['operation'] == 'semantic':
+        ends = [semantic_failure(row['unrestored_next_log']), semantic_failure(edited.stdout)]
+        if ends != [row['cold_failure_signature']] * 2:
+            wrong.append('a later build does not refuse T.C as a fresh one does')
+    elif row['unrestored_next_rc'] or edited.returncode or not re.search(r'\bBuilt T\.C(?:\s|\(|$)', edited.stdout):
+        wrong.append('a later build failed, or did not compile the edited T.C')
+    if b.read_bytes() != original:
+        wrong.append('the build after the edit left the import with other bytes')
+    entries = sorted((d / 'cache' / 'artifacts').rglob('*.olean'))
+    row['cache_entries_read'] = len(entries)
+    for entry in entries:
+        h = run(['lean', '--run', str(ROOT / 'Hash.lean'), str(entry)], ROOT, environment(d, cache))
+        if h.returncode:
+            raise RuntimeError('cache entry hash oracle failed')
+        if h.stdout.strip() != entry.name.split('.')[0]:
+            wrong.append(f'the Lake cache holds {entry.name} with other bytes')
+    if not entries:
+        raise RuntimeError('the Lake cache has no .olean entry to read')
+    if wrong:
+        row.update(verdict='GAP', gap_reason='; '.join(wrong))
+
+
 def judge_refusal(row, d, x, b, cache, more_env):
     """The verdict of a case whose build Lake refused, since T.C did not read the import that its key holds. T.C was never
     built before, so the refused build must leave no output of it, and the next build must compile it, or fail as a fresh
@@ -270,6 +303,10 @@ def case(name, timing, op, cache):
             waiting, release = Path(str(gate) + '.waiting'), gate
         elif timing in ('publish-before', 'publish-after', 'save-chmod', 'save-link', 'save-link-after', 'restore', 'relink', 'copy-restore'):
             env.update(LD_PRELOAD=str(WORK / 'gate.so'), IDENTITY_GATE=str(gate), IDENTITY_GATE_NTH='1')
+            # Not for a restore whose write puts the size and the modification time back: Lake sees it only while it is
+            # recent (`Lake.entryIntact`). After a relink Lake reads the entry again
+            if timing in ('restore', 'relink') and (timing, op) != ('restore', 'putback'):
+                env.update(IDENTITY_PAUSE_MS='200')
             if timing.startswith('publish'):
                 env.update(IDENTITY_GATE_OP='rename', IDENTITY_GATE_SUFFIX='T/B.olean',
                            IDENTITY_GATE_AFTER='1' if timing == 'publish-after' else '0')
@@ -368,6 +405,8 @@ def case(name, timing, op, cache):
         row['compile_rc'] = rc
         race = (d / 'race.log').read_text()
         row['race_log'] = race
+        if 'IDENTITY_PAUSE_MS' in env and f"PAUSE {env['IDENTITY_PAUSE_MS']} ms after " not in race:
+            raise RuntimeError('Lake did not wait after the operation that the gate held')
         # T.B compiled from source, or kept from the usage store (which restores the entry's bytes, checked)
         row['built_import_from_source'] = bool(re.search(r'\b(Built T\.B(?:\s|\(|$)|Kept T\.B \()', race))
         if op == 'semantic':
@@ -384,6 +423,8 @@ def case(name, timing, op, cache):
                 raise RuntimeError(f'refused for {refused}, but the import is {target} (mismatch: {row["mismatch"]})')
             judge_refusal(row, d, x, b, cache, {k: env[k] for k in ('LD_PRELOAD', 'IDENTITY_COARSE_SUFFIX', 'LAKE_LEAN_ENV')
                                                 if name.startswith('coarse-')})
+            if timing == 'relink':
+                relinked_next(row, d, x, b, cache, original)
             emit(row)
             return
         if op == 'semantic':
@@ -395,6 +436,8 @@ def case(name, timing, op, cache):
                 row['verdict'] = 'NO GAP'
                 row['classification'] = 'protected'
                 row['disposition'] = 'import rebuilt from source; importer rejected exactly as fresh control'
+                if timing == 'relink':
+                    relinked_next(row, d, x, b, cache, original)
                 emit(row)
                 return
         elif rc:
@@ -422,6 +465,8 @@ def case(name, timing, op, cache):
             row['own_output_replayed'] = True
         if name.startswith('promise-'):
             unrestored_next(row, d, x, b, cache)
+        if timing == 'relink':
+            relinked_next(row, d, x, b, cache, original)
         if (reads['known'] and row['mismatch']) or op == 'semantic':
             os.chmod(b, 0o644)
             b.write_bytes(restore_bytes)

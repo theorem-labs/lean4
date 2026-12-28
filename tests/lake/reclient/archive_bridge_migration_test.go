@@ -244,7 +244,10 @@ func TestServiceArchiveOnlyRestoreAndPromotion(t *testing.T) {
 	ilean := integrityRead(t, filepath.Join(seedRoot, ".lake/build/lib/lean/P.ilean"))
 	cSource := integrityRead(t, filepath.Join(seedRoot, ".lake/build/ir/P.c"))
 	const checkoutQTrace = ".lake/build/lib/lean/P.qtrace"
-	if len(integrityRead(t, filepath.Join(seedRoot, checkoutQTrace))) == 0 {
+	// A compile stores its question trace only under LAKE_USAGE_FULL_TRACE=1. With it, the archive below must leave it out.
+	if seedQTrace := filepath.Join(seedRoot, checkoutQTrace); os.Getenv("LAKE_USAGE_FULL_TRACE") != "1" {
+		integrityAbsent(t, seedQTrace)
+	} else if len(integrityRead(t, seedQTrace)) == 0 {
 		t.Fatal("seed compile wrote an empty question trace")
 	}
 	_, depHash := archiveBridgeMapping(t, c, seedRoot)

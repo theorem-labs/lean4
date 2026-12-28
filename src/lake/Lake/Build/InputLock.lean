@@ -87,9 +87,6 @@ public def InputLock.releasePublishing (lock : InputLock) : JobM Unit := do
 
 builtin_initialize inputLockWarned : IO.Ref Bool ← IO.mkRef false
 
-/-- The process's standard error. Within a job, `IO.getStderr` is the job's log (`withLoggedIO`). -/
-builtin_initialize processStderr : IO.FS.Stream ← IO.getStderr
-
 /-- Opens and locks `file`, returning the handle, the milliseconds spent waiting, if any, and the file's size once
 locked. A process that has to wait first appends one byte, which tells the holder that it waits (`InputLock.waited`). -/
 def lockInputFile (file : FilePath) : IO (IO.FS.Handle × Option Nat × UInt64) := do
@@ -117,7 +114,7 @@ public def acquireInputLock? (scope : String) (inputHash : Hash) : JobM (Option 
     let msg := s!"could not lock '{file}': {err}; building without the input lock"
     logVerbose msg
     unless (← inputLockWarned.swap true) do
-      discard <| (processStderr.putStrLn s!"warning: {msg}" *> processStderr.flush).toBaseIO
+      eprintlnProcess s!"warning: {msg}"
     return none
   | .ok (handle, waited?, sizeAtLock) =>
     let lock : InputLock := {handle, file, sizeAtLock}
