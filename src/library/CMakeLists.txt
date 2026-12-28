@@ -13,7 +13,12 @@ add_library(
   formatter.cpp
   elab_environment.cpp
   init_attribute.cpp
+  const_cache.cpp
   llvm.cpp
   ir_interpreter.cpp
   instantiate_mvars.cpp
+  usage_digest.cpp
+  usage_keys.cpp
+  usage_strict.cpp
+  toolchain_digest.cpp
 )

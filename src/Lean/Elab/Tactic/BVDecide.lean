@@ -12,7 +12,7 @@ import Lean.Meta.Tactic.BVDecide.TacticContext
 import Lean.Meta.Tactic.BVDecide.Normalize
 import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 import Lean.Meta.Sym.Util
-import Lean.Meta.Tactic.Grind.Main
+import all Lean.Meta.Tactic.Grind.Main  -- for the by-key reader `Grind.mkParamsByKey`
 
 public section
 
@@ -91,7 +91,7 @@ namespace Lean.Elab.Tactic.BVDecide
 
 def ensureBvDecide : CoreM Unit := do
   let env ← getEnv
-  if (env.getModuleIdx? `Std.Tactic.BVDecide).isNone then
+  if (env.getModuleHandle? `Std.Tactic.BVDecide).isNone then
     throwError "to use `bv_decide`, please include `import Std.Tactic.BVDecide`"
 
 namespace BVCheck
@@ -101,14 +101,13 @@ open Std.Tactic.BVDecide.Reflect
 open Meta Tactic.BVDecide
 
 /--
-Get the directory that contains the Lean file which is currently being elaborated.
+Get the directory that contains the Lean file which is currently being elaborated: the working directory for a
+relative file name with no directory (e.g., `Foo.lean`, as Lake hands a package's root-level module to `lean`, which
+runs in the package's directory).
 -/
 def getSrcDir : TermElabM System.FilePath := do
   let ctx ← readThe Lean.Core.Context
-  let srcPath := System.FilePath.mk ctx.fileName
-  let some srcDir := srcPath.parent
-    | throwError "cannot compute parent directory of `{srcPath}`"
-  return srcDir
+  return (System.FilePath.mk ctx.fileName).parent.getD "."
 
 def mkContext (lratPath : System.FilePath) (cfg : BVDecideConfig)
     (types : Option (Array Name) := none) : TermElabM TacticContext := do
@@ -195,7 +194,7 @@ end BVTrace
 
 open Meta Tactic.BVDecide
 
-@[builtin_tactic Lean.Parser.Tactic.bvDecide]
+@[builtin_tactic Lean.Parser.Tactic.bvDecide, noinline]
 def evalBvDecide : Tactic := fun
   | `(tactic| bv_decide $cfg:optConfig $[$types:bvTypes]?) => do
     ensureBvDecide
@@ -204,12 +203,12 @@ def evalBvDecide : Tactic := fun
     IO.FS.withTempFile fun _ lratFile => do
       let cfg ← TacticContext.new lratFile cfg types
       liftMetaFinishingTactic fun g => do
-        let params ← Grind.mkDefaultParams {}
+        let params ← Grind.mkParamsByKey {} false
         discard <| Grind.GrindM.run (params := params) <| bvDecide (.mvarIdTarget g) cfg
   | _ => throwUnsupportedSyntax
 
 open Lean.Meta.Tactic in
-@[builtin_tactic Lean.Parser.Tactic.bvTrace]
+@[builtin_tactic Lean.Parser.Tactic.bvTrace, noinline]
 def evalBvTraceTactic : Tactic := fun
   | `(tactic| bv_decide?%$tk $cfgStx:optConfig $[$typesStx:bvTypes]?) => do
     ensureBvDecide
@@ -217,7 +216,7 @@ def evalBvTraceTactic : Tactic := fun
     let types ← elabBVDecideTypes typesStx cfg
     let ctx ← BVTrace.mkContext cfg types
     let g ← getMainGoal
-    let params ← Grind.mkDefaultParams {}
+    let params ← Grind.mkParamsByKey {} false
     Grind.GrindM.run (params := params) do
       let trace ← BVTrace.evalBvTrace (.mvarIdTarget g) ctx
       let haves ← g.withContext <| trace.lemmas.mapM fun lemma => do
@@ -241,7 +240,7 @@ def evalBvTraceTactic : Tactic := fun
   | _ => throwUnsupportedSyntax
 
 open Lean.Meta.Tactic in
-@[builtin_tactic Lean.Parser.Tactic.bvCheck]
+@[builtin_tactic Lean.Parser.Tactic.bvCheck, noinline]
 def evalBvCheckTactic : Tactic := fun
   | `(tactic| bv_check%$tk $cfgStx:optConfig $[$typesStx:bvTypes]? $path:str) => do
     ensureBvDecide
@@ -249,21 +248,21 @@ def evalBvCheckTactic : Tactic := fun
     let types ← elabBVDecideTypes typesStx cfg
     let ctx ← BVCheck.mkContext path.getString cfg types
     let g ← getMainGoal
-    let params ← Grind.mkDefaultParams {}
+    let params ← Grind.mkParamsByKey {} false
     Grind.GrindM.run (params := params) <| BVCheck.evalBvCheck (.mvarIdTarget g) ctx do
       let bvNormalizeStx ← `(tactic| bv_normalize $cfgStx $[$typesStx:bvTypes]?)
       logWarning m!"This goal can be closed by only applying bv_normalize, no need to keep the LRAT proof around."
       TryThis.addSuggestion tk bvNormalizeStx (origSpan? := ← getRef)
   | _ => throwUnsupportedSyntax
 
-@[builtin_tactic Lean.Parser.Tactic.bvNormalize]
+@[builtin_tactic Lean.Parser.Tactic.bvNormalize, noinline]
 def evalBVNormalize : Tactic := fun
   | `(tactic| bv_normalize $cfg:optConfig $[$types:bvTypes]?) => do
     ensureBvDecide
     let cfg ← elabBVDecideConfig cfg
     let types ← elabBVDecideTypes types cfg
     let g ← getMainGoal
-    let params ← Grind.mkDefaultParams {}
+    let params ← Grind.mkParamsByKey {} false
     let (_, state) ← Grind.GrindM.run (params := params) do
       Normalize.bvNormalize.run (.new (.solve types) cfg) (.mvarIdTarget g)
     let goal := state.target.mvarId

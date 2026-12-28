@@ -21,11 +21,15 @@ public import Lean.Util.FoldConsts
 public import Lean.PrivateName
 public import Lean.LoadDynlib
 public import Lean.CompactedRegion
+public import Lean.ConstTrie
 public import Init.Dynamic
 import Init.Data.Slice
 import Init.Data.String.TakeDrop
 import Init.Data.Range.Polymorphic.Iterators
 import Init.While
+-- public: `getModuleHandleFor?` may be inlined at its callers
+public import Lean.Util.UsedByChecks
+import all Lean.ConstTrie  -- for the module indices of the imported-constants views
 
 public section
 
@@ -83,6 +87,12 @@ opaque EnvExtensionStateSpec : (α : Type) × Inhabited α := ⟨Unit, ⟨()⟩�
 @[expose] def EnvExtensionState : Type := EnvExtensionStateSpec.fst
 instance : Inhabited EnvExtensionState := EnvExtensionStateSpec.snd
 
+/--
+An imported module's position in the import order, as a number: r25's API, which library code uses as a `Nat`. Each
+function that returns one records its question (`getModuleIdx?`, `getModuleIdxFor?`: the module's position;
+`const2ModIdx`: the closure's module list), and each that takes one records the closure's module list, which decides
+the module at each position (`ModuleRef`). Core code uses `ModuleHandle`.
+-/
 @[expose] def ModuleIdx := Nat
   deriving BEq, ToString, Hashable
 
@@ -97,7 +107,75 @@ instance : GetElem? (Array α) ModuleIdx α (fun a i => i.toNat < a.size) where
   getElem? a i := a[i.toNat]?
   getElem! a i := a[i.toNat]!
 
-abbrev ConstMap := SMap Name ConstantInfo
+/--
+A handle on an imported module: its position in the import order, private, and its name. Code reads the position only
+through `toNat`, `ToString` and `Repr`, which record a `moduleIdx` question for the module, and the order of two handles
+only through `compare` and `<`, which record a `moduleOrder` question. Equality records nothing, and `Hashable` hashes
+the module's name, so that a map keyed by handles iterates in an order that does not depend on positions. Only this
+file makes handles: one per imported module, kept in the environment's header.
+-/
+structure ModuleHandle where
+  private mk ::
+  private idx : Nat
+  /-- The module's name. A read records nothing: every handle comes from a read that records its module. -/
+  module : Name
+
+/-- Whether the two handles are of the same module. Records nothing. Compares names only: a handle another closure made
+can hold another position for the same module (see `ModuleRef`), and a position must not decide an answer unrecorded. -/
+@[noinline]
+protected def ModuleHandle.beq (a b : ModuleHandle) : Bool :=
+  a.module == b.module
+
+instance : BEq ModuleHandle where
+  beq := ModuleHandle.beq
+
+instance : Hashable ModuleHandle where
+  hash i := hash i.module
+
+/-- A handle of no imported module, for `Inhabited`. -/
+protected def ModuleHandle.default : ModuleHandle :=
+  ⟨0, .anonymous⟩
+
+instance : Inhabited ModuleHandle where
+  default := ModuleHandle.default
+
+/-- The module's position in the import order. Records a `moduleIdx` question for the module. -/
+@[noinline]
+def ModuleHandle.toNat (i : ModuleHandle) : Nat :=
+  -- usage selector: closure; class: exact
+  noteModuleIdx i.module i.idx
+
+instance : ToString ModuleHandle where
+  toString i := toString i.toNat
+
+instance : Repr ModuleHandle where
+  reprPrec i p := reprPrec i.toNat p
+
+/-- Which of the two modules comes first in the import order. Records a `moduleOrder` question for the two. -/
+@[noinline]
+protected def ModuleHandle.compare (a b : ModuleHandle) : Ordering :=
+  -- usage selector: closure; class: exact
+  noteModuleOrder a.module b.module (compare a.idx b.idx)
+
+instance : Ord ModuleHandle where
+  compare := ModuleHandle.compare
+
+/-- `a` comes before `b` in the import order. -/
+@[noinline]
+protected def ModuleHandle.lt (a b : ModuleHandle) : Prop :=
+  a.idx < b.idx
+
+instance : LT ModuleHandle where
+  lt := ModuleHandle.lt
+
+/-- Whether `a` comes before `b` in the import order. Records a `moduleOrder` question for the two. -/
+@[noinline]
+protected def ModuleHandle.decLt (a b : ModuleHandle) : Decidable (a < b) :=
+  -- usage selector: closure; class: exact
+  noteModuleOrder a.module b.module (Nat.decLt a.idx b.idx)
+
+instance (a b : ModuleHandle) : Decidable (a < b) :=
+  ModuleHandle.decLt a b
 
 /-- Opaque persistent environment extension entry. -/
 opaque EnvExtensionEntrySpec : NonemptyType.{0}
@@ -119,13 +197,58 @@ structure ModuleData where
   constNames      : Array Name
   constants       : Array ConstantInfo
   /--
-  Extra entries for the `const2ModIdx` map in the `Environment` object.
+  Extra entries for the `importedExtraConsts` view in the `Environment` object.
   The code generator creates auxiliary declarations that are not in the
   mapping `constants`, but we want to know in which module they were generated.
   -/
   extraConstNames : Array Name
-  entries         : Array (Name × Array EnvExtensionEntry)
+  /-- Every extension's entries. Sealed (`SealedData`): code outside the environment can build a `ModuleData` and seal
+  its entries (`.mk`), but reads them back only through the recording `ModuleData.entries`. -/
+  entriesSealed : SealedData (Array (Name × Array EnvExtensionEntry))
+  /--
+  Prefix tree over `constNames`/`constants`, set by `saveModuleData(Parts)` when the module is
+  written. It resides in the same compacted region as the rest of the module data, so importing it
+  is free; see `ConstTrie`.
+  -/
+  constTrie       : ConstTrie ConstantInfo := default
+  /--
+  Prefix tree over `extraConstNames`, set by `saveModuleData(Parts)`; empty in the `.olean` parts of
+  a `module`, whose importers build it when they lack the module's IR parts (see `writeModule`).
+  -/
+  extraConstTrie  : ConstTrie Unit := default
   deriving Inhabited
+
+/-- Returns `x`, every extension's entries of a module. The native hook records a read of the imported state of each
+extension registered with `usageEntriesMember`, even when this particular module has no entry for one of them. -/
+@[never_extract, extern "lean_usage_note_entries"]
+private def noteModuleEntries {α : Type} (x : α) : α := x
+
+/--
+Every extension's entries of `data`.
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `leanir`'s module writer (`LeanIR.lean`), which records no usage.
+-/
+private def ModuleData.entriesRaw (data : ModuleData) : Array (Name × Array EnvExtensionEntry) :=
+  data.entriesSealed.get
+
+/--
+Every extension's entries of `self`. Records a read of the imported state of every extension whose registration says
+that its module arrays need a record of their own (`ImportReadPolicy.moduleEntries`). The arrays of the others need
+none: a whole cross-module table (`ModuleUsage.digestedCrossTables`) is in the closure digest, which every importer
+compares, and the usage writer's own tables (`ModuleUsage.ext` and the others it writes after
+`ModuleUsage.ownReadDigests`) are a function of the kernel data and headers of the imported modules and of other
+extensions' entries, which `EnvironmentHeader.moduleData`, the environment's only reader of imported module data,
+records (`noteFoundAll`, `noteUsageHeaders`) with this read.
+-/
+@[noinline]
+def ModuleData.entries (self : ModuleData) : Array (Name × Array EnvExtensionEntry) :=
+  -- usage selector: loaded; class: wholeRead
+  if Internal.isStage0 () then self.entriesRaw else noteModuleEntries self.entriesRaw
+
+/-- `data` with `entries` as every extension's entries. -/
+def ModuleData.withEntries (data : ModuleData) (entries : Array (Name × Array EnvExtensionEntry)) : ModuleData :=
+  { data with entriesSealed := .mk entries }
 
 /-- Import including information resulting from processing of the entire import DAG. -/
 structure EffectiveImport extends Import where
@@ -133,6 +256,8 @@ structure EffectiveImport extends Import where
   irPhases : IRPhases
   /-- Whether the import's `.olean*` data has been loaded (otherwise only the `.ir` is). -/
   hasData : Bool
+  /-- Whether the import's `.ir.sig`/`.ir` parts have been loaded. -/
+  hasIR : Bool := false
 deriving Inhabited
 
 /-- Environment fields that are not used often. -/
@@ -150,35 +275,190 @@ structure EnvironmentHeader where
   isModule     : Bool         := false
   /-- Direct imports -/
   imports      : Array Import := #[]
-  /-- Compacted regions for all imported modules. Objects in compacted memory regions do no require any memory management. -/
-  regions      : Array CompactedRegion := #[]
+  /-- Compacted regions for all imported modules. Objects in compacted memory regions do no require any memory management.
+  One per loaded part of each module, in import order, with its file and size: read raw, they give the closure and the
+  size of every import's files with no record, so the field is sealed (`ModuleUsage.sealedHeaderFields`), and only the
+  toolchain reads it (`freeRegions`, `displayStats`, the snapshot save of `runFrontend`). -/
+  private regions : Array CompactedRegion := #[]
   /--
   Direct and transitive imports. Modules are given with their effective import modifiers, not their
-  original ones. Each module is listed at most once. The index of a module in the array equals the
-  `ModuleIdx` for the same module.
+  original ones. Each module is listed at most once, at the position of its `ModuleHandle`. Read through the recording
+  `modules` and `importOf`.
+
+  The fields keep the order and the runtime types of the stage-0 compiler's `EnvironmentHeader`, and hold positions,
+  not handles: the stage-1 build interprets stage-1 code over environments that the stage-0 compiler made.
   -/
-  modules      : Array EffectiveImport := #[]
-  /--
-  Name of all imported modules (directly and indirectly).
-  The index of a module name in the array equals the `ModuleIdx` for the same module.
-  -/
-  moduleNames  : Array Name := modules.map (·.module)
-  /-- For `getModuleIdx?` -/
-  private moduleName2Idx : Std.HashMap Name ModuleIdx := Id.run do
+  private modulesRaw : Array EffectiveImport := #[]
+  /-- The name of each module of `modulesRaw`, at the same position. Read through the recording `moduleNames`. -/
+  private moduleNamesRaw : Array Name := modulesRaw.map (·.module)
+  /-- The position of each module of `modulesRaw`, for `getModuleHandle?`. -/
+  private moduleName2Idx : Std.HashMap Name Nat := Id.run do
     let mut m := {}
-    for _h : idx in [0:modules.size] do
-      let mod := modules[idx]
-      m := m.insert mod.module idx
+    for _h : idx in [0:modulesRaw.size] do
+      m := m.insert modulesRaw[idx].module idx
     return m
   /--
-  Subset of `modules` for which `importAll` is `true`. This is assumed to be a much smaller set so
-  we precompute it instead of iterating over all of `modules` multiple times. However, note that
-  in a non-`module` file, this is identical to `modules`.
+  Subset of `modulesRaw` for which `importAll` is `true`. This is assumed to be a much smaller set so
+  we precompute it instead of iterating over all of `modulesRaw` multiple times. However, note that
+  in a non-`module` file, this is identical to `modulesRaw`. Read through the recording `importAllModules`.
   -/
-  importAllModules : Array EffectiveImport := modules.filter (·.importAll)
-  /-- Module data for all imported modules. -/
-  moduleData   : Array ModuleData := #[]
+  private importAllModulesRaw : Array EffectiveImport := modulesRaw.filter (·.importAll)
+  /-- Module data for all imported modules. Sealed (`SealedData`), so that its only public reader is the recording
+  `EnvironmentHeader.moduleData`; the usage writers read it unrecorded after their snapshot (`ModuleUsage.writeTrace`,
+  `ModuleUsage.exportedTables`). -/
+  private moduleDataSealed : SealedData (Array ModuleData) := .mk #[]
   deriving Nonempty
+
+/-- The handle of the module at position `idx` of `modulesRaw`, for the positions the imported-constants views hold.
+Records nothing. -/
+private def EnvironmentHeader.moduleIdxAt! (self : EnvironmentHeader) (idx : Nat) : ModuleHandle :=
+  ⟨idx, self.moduleNamesRaw[idx]!⟩
+
+/-- The handles `⟨idx, names[idx]⟩` of a header's module names, at the same positions. Records nothing and reads
+nothing but `names`: its result is a function of its argument, as `ModuleHandle.mk`'s is, so it reads no sealed data of a
+header and hands out no handle of a closure the caller does not pass. Compiled, it is `lean_environment_module_idxs`
+(`src/library/elab_environment.cpp`), which keeps the last result of each thread with the names array it was built for
+(by identity), so a reader that takes one handle per step of a loop over the closure builds the array once. -/
+@[extern "lean_environment_module_idxs"]
+private def EnvironmentHeader.moduleIdxsOf (names : @& Array Name) : Array ModuleHandle :=
+  names.mapIdx fun idx mod => ⟨idx, mod⟩
+
+/-- The handles of `modulesRaw`, at the same positions. Records nothing. Built once per header and thread
+(`moduleIdxsOf`), so a reader that takes one handle per step of a loop over the closure (`moduleIdxs[i]!`) costs O(1)
+per step, not a new array each time. The stage-0 compiler, whose runtime has no `lean_environment_module_idxs`, builds
+the array on every call. -/
+private def EnvironmentHeader.moduleIdxsRaw (self : EnvironmentHeader) : Array ModuleHandle :=
+  if Internal.isStage0 () then self.moduleNamesRaw.mapIdx fun idx mod => ⟨idx, mod⟩
+  else moduleIdxsOf self.moduleNamesRaw
+
+/-- The handle of the imported module `mod`, if the closure has it. Records nothing. -/
+private def EnvironmentHeader.moduleIdxRaw? (self : EnvironmentHeader) (mod : Name) : Option ModuleHandle :=
+  self.moduleName2Idx[mod]?.map (⟨·, mod⟩)
+
+/--
+Direct and transitive imports, each at the position of its `ModuleHandle`, with their effective import modifiers. A read
+records the closure's module list (`noteModuleList`).
+-/
+@[noinline]
+def EnvironmentHeader.modules (self : EnvironmentHeader) : Array EffectiveImport :=
+  -- usage selector: closure; class: wholeRead
+  noteModuleList self.modulesRaw
+
+/-- The names of `modules`, at the same positions. A read records the closure's module list (`noteModuleList`). -/
+@[noinline]
+def EnvironmentHeader.moduleNames (self : EnvironmentHeader) : Array Name :=
+  -- usage selector: closure; class: wholeRead
+  noteModuleList self.moduleNamesRaw
+
+/-- The handles of `modules`, at the same positions. A read records the closure's module list (`noteModuleList`). -/
+@[noinline]
+def EnvironmentHeader.moduleIdxs (self : EnvironmentHeader) : Array ModuleHandle :=
+  -- usage selector: closure; class: wholeRead
+  noteModuleList self.moduleIdxsRaw
+
+/--
+A reference to an imported module, which a reader of a module's data takes: a handle, or a position as a number (r25's
+`ModuleIdx`, which library code passes). A number records the closure's module list (`noteModuleList`, through
+`moduleIdxs`), which decides the module at each position. A handle refers to its module by name, recording the module's
+membership (`EnvironmentHeader.ownHandle?`).
+-/
+class ModuleRef (μ : Type) where
+  /-- The handle that `m` refers to in the header's closure, or none for a number out of range or a module the closure
+  does not have. -/
+  handle? : EnvironmentHeader → μ → Option ModuleHandle
+
+/-- The closure's own handle of `h`'s module, or none when the closure does not have the module. A read records the
+module's membership (`noteModuleMember`), whose answer decides the result. A handle can hold a position at which this
+closure has another module: `default` (position 0, the anonymous name), or a handle that another closure made, such as
+one an imported module's compile stored in an extension. So the position serves only as a shortcut, taken when the
+closure has the handle's module there, and the result never depends on it. -/
+@[noinline]
+def EnvironmentHeader.ownHandle? (self : EnvironmentHeader) (h : ModuleHandle) : Option ModuleHandle :=
+  -- usage selector: closure; class: exact
+  noteModuleMember h.module <|
+    if self.moduleNamesRaw[h.idx]?.any (· == h.module) then some h else self.moduleIdxRaw? h.module
+
+/-- A handle refers to its module by name (`EnvironmentHeader.ownHandle?`). -/
+instance : ModuleRef ModuleHandle := ⟨EnvironmentHeader.ownHandle?⟩
+
+instance : ModuleRef ModuleIdx := ⟨fun hdr p => hdr.moduleIdxs[p.toNat]?⟩
+
+instance : ModuleRef Nat := ⟨fun hdr p => hdr.moduleIdxs[p]?⟩
+
+/--
+The modules of `modules` for which `importAll` is `true`, in their order; in a non-`module` file, all of them. A read
+records the `modules` question's `importAll` field (`noteImportAllModules`): its answer is this list, so a module joining
+or leaving without `importAll` does not change it.
+-/
+@[noinline]
+def EnvironmentHeader.importAllModules (self : EnvironmentHeader) : Array EffectiveImport :=
+  -- usage selector: closure; class: wholeRead
+  noteImportAllModules self.importAllModulesRaw
+
+/-- The effective import of module `idx`, or the default import when the closure does not have it (`ownHandle?`, which
+records a `module` question for it, whose answer is the module's whole effective import in the closure, or its
+absence). -/
+@[noinline]
+def EnvironmentHeader.importOf (self : EnvironmentHeader) (idx : ModuleHandle) : EffectiveImport :=
+  match self.ownHandle? idx with
+  | some h => self.modulesRaw[h.idx]!
+  | none => default
+
+/-- The direct imports of module `idx.module`, as its header lists them; none when this closure does not hold it. The
+module is found through `ownHandle?`, by name when the handle's position holds another module (a handle of another
+closure, or `default`), so the data read is always the recorded module's. A read records a `header` question for that
+module (`noteUsageHeaders`), whose answer is the digest of its header, so another module's header changing changes
+nothing this read asked. -/
+@[noinline] def EnvironmentHeader.importsOf (self : EnvironmentHeader) (idx : ModuleHandle) : Array Import :=
+  -- usage selector: loaded; class: wholeRead
+  noteUsageHeaders #[idx.module] <| match self.ownHandle? idx with
+    | some h => (self.moduleDataSealed.get[h.idx]!).imports
+    | none => #[]
+
+/-- The names of the constants module `idx.module` declares, in its order; none when this closure does not hold it.
+The module is found through `ownHandle?`, as in `importsOf`. A read records a `header` question for that module
+(`noteUsageHeaders`), whose answer covers its constant names: the header digest hashes the module's private-level
+constant names in this order, of which the names at a lower level are the exported subset sorted by name. -/
+@[noinline] def EnvironmentHeader.constNamesOf (self : EnvironmentHeader) (idx : ModuleHandle) : Array Name :=
+  -- usage selector: loaded; class: wholeRead
+  noteUsageHeaders #[idx.module] <| match self.ownHandle? idx with
+    | some h => (self.moduleDataSealed.get[h.idx]!).constNames
+    | none => #[]
+
+/-- The handles of the imported modules whose names have the prefix `pfx` (`Name.isPrefixOf`, quoted components
+included), in import order. Records the `list` field of the `modulesUnder` question about `pfx`
+(`noteModulesUnderList`): the ordered digest of those modules with their whole effective imports, so a module under
+another prefix joining or leaving changes nothing this read asked. -/
+@[noinline] def EnvironmentHeader.modulesUnder (self : EnvironmentHeader) (pfx : Name) : Array ModuleHandle :=
+  -- usage selector: closure; class: exact
+  noteModulesUnderList pfx <|
+    self.moduleIdxsRaw.filter fun i => pfx.isPrefixOf i.module
+
+/-- Whether some module whose name has the prefix `pfx` (`Name.isPrefixOf`) has IR for the runtime phase
+(`irPhases != .comptime`). Records the `anyRuntimeIR` question about the modules under `pfx`
+(`noteModulesUnderAnyRuntimeIR`), so that modules under other prefixes joining or leaving change nothing. -/
+@[noinline]
+def EnvironmentHeader.anyRuntimeIRUnder (self : EnvironmentHeader) (pfx : Name) : Bool :=
+  -- usage selector: closure; class: exact
+  noteModulesUnderAnyRuntimeIR pfx <|
+    self.modulesRaw.any fun mod => pfx.isPrefixOf mod.module && mod.irPhases != .comptime
+
+/-- The module-data array exposes imported declarations and ordered module headers, so a read records all imported
+kernel data (`noteFoundAll`), the headers (`noteUsageHeaders`) and the closure's module list (`noteModuleList`); each
+module's extension entries record their own read (`ModuleData.entries`). -/
+@[noinline]
+def EnvironmentHeader.moduleData (self : EnvironmentHeader) : Array ModuleData :=
+  -- usage selector: closure; class: wholeRead
+  noteModuleList <|
+    -- usage selector: loaded; class: wholeRead
+    noteUsageHeaders self.moduleNamesRaw <|
+      -- usage selector: loaded; class: wholeRead
+      noteFoundAll self.moduleDataSealed.get
+
+/-- `moduleData` under another name. Despite its name, the read records what
+`moduleData` records. -/
+def EnvironmentHeader.moduleDataRaw (header : EnvironmentHeader) : Array ModuleData :=
+  header.moduleData
 
 namespace Kernel
 
@@ -231,16 +511,21 @@ structure Environment where
   -/
   diagnostics : Diagnostics := {}
   /--
-  Mapping from constant name to module (index) where constant has been declared.
+  Merged view of all imported constants, irrespective of visibility, used for mapping constants to
+  the module (index) where they have been declared; see `getModuleHandleFor?`.
   Recall that a Lean file has a header where previously compiled modules can be imported.
-  Each imported module has a unique `ModuleIdx`.
-  Many extensions use the `ModuleIdx` to efficiently retrieve information stored in imported modules.
-
-  Remark: this mapping also contains auxiliary constants, created by the code generator, that are **not** in
-  the field `constants`. These auxiliary constants are invisible to the Lean kernel and elaborator.
-  Only the code generator uses them.
+  Each imported module has a unique `ModuleHandle`.
+  Many extensions use the `ModuleHandle` to efficiently retrieve information stored in imported modules.
+  Taking the view records nothing, but every public read of it records what it reads (`ImportedConsts`); its raw
+  readers are private to `Lean.ConstTrie`.
   -/
-  const2ModIdx            : Std.HashMap Name ModuleIdx
+  allImportedConstsRaw    : ImportedConsts ConstantInfo := .empty
+  /--
+  Merged view of the extra constant names of all imported modules: auxiliary constants, created by
+  the code generator, that are **not** in the field `constants`. These auxiliary constants are
+  invisible to the Lean kernel and elaborator. Only the code generator uses them.
+  -/
+  importedExtraConsts     : ImportedConsts Unit := .empty
   /--
   Environment extensions. It also includes user-defined extensions.
   -/
@@ -269,6 +554,11 @@ structure Environment where
   header                  : EnvironmentHeader := private_decl% {}
 deriving Nonempty
 
+/-- The imported constants view, recording a read of all imported kernel data (`noteFoundAll`) at once. -/
+def Environment.allImportedConsts (self : Environment) : ImportedConsts ConstantInfo :=
+  -- usage selector: provider; class: wholeRead
+  noteFoundAll self.allImportedConstsRaw
+
 /-- Exceptions that can be raised by the kernel when type checking new declarations. -/
 inductive Exception where
   | unknownConstant  (env : Environment) (name : Name)
@@ -294,8 +584,47 @@ namespace Environment
 
 @[export lean_environment_find]
 def find? (env : Environment) (n : Name) : Option ConstantInfo :=
-  /- It is safe to use `find'` because we never overwrite imported declarations. -/
+  /- Imported constants first: a local declaration of an imported name, which only an unchecked
+     addition can create, does not shadow the imported one. -/
   env.constants.find?' n
+
+/-- `find?` for the kernel (`environment::find` and `environment::get`, `src/kernel/environment.cpp`), which records a
+read of the statement alone (`ConstMap.findSig?'`): every read of a constant's value the kernel makes is an unfold,
+which records itself (`type_checker::unfold_definition_core`). A member of the sealed set S (`sealedDataReaders`), its
+export name in `sealedDataSymbols`: only the kernel calls it. Lean code calls `find?`, which records the read whole. -/
+@[export lean_environment_find_sig, noinline, never_extract]
+private def findForKernel? (env : Environment) (n : Name) : Option ConstantInfo :=
+  env.constants.findSig?' n
+
+/--
+The handle `⟨i, names[i]⟩` for the index `i` that `modIdxCached?` gives for `n`, memoized beside that index, so that a
+repeated lookup costs one probe and allocates nothing. Implemented in C++ (`src/library/const_cache.cpp`). Records
+nothing.
+-/
+@[extern "lean_imported_consts_find_mod_handle_cached"]
+private opaque modHandleCached? (consts : @& ImportedConsts ConstantInfo) (extras : @& ImportedConsts Unit)
+    (names : @& Array Name) (n : @& Name) : Option ModuleHandle
+
+/--
+Returns the index of the module in which `declName` was declared, taking auxiliary code-generator
+constants into account; `none` if `declName` was declared in the current module. A name that
+several imported modules declare, as a constant or as an auxiliary constant, belongs to the first
+of them in module order. Every answer is recorded for the usage data (`noteResolved`).
+-/
+@[noinline]
+def getModuleHandleFor? (env : Environment) (declName : Name) : Option ModuleHandle :=
+  -- usage selector: provider; class: exact
+  noteResolved declName <|
+    -- the stage-0 runtime has no `lean_imported_consts_find_mod_handle_cached`
+    if Internal.isStage0 () then
+      (env.allImportedConstsRaw.modIdxCached? env.importedExtraConsts declName).map env.header.moduleIdxAt!
+    else
+      modHandleCached? env.allImportedConstsRaw env.importedExtraConsts env.header.moduleNamesRaw declName
+
+/-- The position of the imported module that declares `declName`, as a number (r25's API): `getModuleHandleFor?`,
+whose read records the resolution, then the handle's position, which records a `moduleIdx` question for that module. -/
+def getModuleIdxFor? (env : Environment) (declName : Name) : Option ModuleIdx :=
+  (env.getModuleHandleFor? declName).map (·.toNat)
 
 @[export lean_environment_mark_quot_init]
 private def markQuotInit (env : Environment) : Environment :=
@@ -371,6 +700,52 @@ def ConstantKind.ofConstantInfo : ConstantInfo → ConstantKind
   | .inductInfo _ => .induct
   | .ctorInfo   _ => .ctor
   | .recInfo    _ => .recursor
+
+/-- What a constant's statement holds beside its name, universe names and type (C1 row 1 field `sig`, `sigLocalHash`;
+`Environment.findConstSigData`): no field holds a value. -/
+inductive ConstSig.Data where
+  /-- No constant of the name, or none of the kind asked for. -/
+  | missing
+  | defn (hints : ReducibilityHints) (safety : DefinitionSafety) (all : List Name)
+  | thm (all : List Name)
+  | «opaque» (isUnsafe : Bool) (all : List Name)
+  | «axiom» (val : AxiomVal)
+  | quot (val : QuotVal)
+  | induct (val : InductiveVal)
+  | ctor (val : ConstructorVal)
+  | recursor (val : RecursorVal)
+deriving Inhabited
+
+/-- What `Environment.findConstHead` finds under a name: no field holds a value. -/
+inductive ConstHead where
+  | missing
+  | defn
+  | «axiom»
+  | quot (val : QuotVal)
+  | recursor (val : RecursorVal)
+  /-- Any other constant: it heads no redex. -/
+  | other
+deriving Inhabited
+
+/-- A constant's statement (`Environment.findConstSig?`): what a reader of it may read, and nothing of a value. -/
+structure ConstSig where
+  toConstantVal : ConstantVal
+  kind : ConstantKind
+deriving Inhabited
+
+def ConstSig.Data.ofConstantInfo : ConstantInfo → ConstSig.Data
+  | .defnInfo d => .defn d.hints d.safety d.all
+  | .thmInfo t => .thm t.all
+  | .opaqueInfo o => .opaque o.isUnsafe o.all
+  | .axiomInfo a => .axiom a
+  | .quotInfo q => .quot q
+  | .inductInfo i => .induct i
+  | .ctorInfo k => .ctor k
+  | .recInfo r => .recursor r
+
+def ConstSig.ofConstantInfo (c : ConstantInfo) : ConstSig where
+  toConstantVal := c.toConstantVal
+  kind := .ofConstantInfo c
 
 /-- `ConstantInfo` variant that allows for asynchronous filling of components via tasks. -/
 structure AsyncConstantInfo where
@@ -714,6 +1089,8 @@ def header (env : Environment) : EnvironmentHeader :=
 def imports (env : Environment) : Array Import :=
   env.header.imports
 
+/-- The names of all imported modules, in import order. A read records the closure's module list
+(`EnvironmentHeader.moduleNames`). -/
 def allImportedModuleNames (env : Environment) : Array Name :=
   env.header.moduleNames
 
@@ -724,6 +1101,7 @@ private def asyncConsts (env : Environment) : AsyncConsts :=
 Constructs an elaboration environment from a given kernel environment's constants. All constants are
 accessible in both the private and public scope. All other data is empty.
 -/
+@[noinline]
 def ofKernelEnv (env : Kernel.Environment) : Environment :=
   { base.private := env, base.public := env, importRealizationCtx? := none }
 
@@ -847,7 +1225,18 @@ def addDeclCore (env : Environment) (maxHeartbeats : USize) (maxRecDepth : USize
         prefix {ctx.declPrefix}"
   let mut env ← if doCheck then
     addDeclCheck env maxHeartbeats maxRecDepth decl cancelTk?
-  else
+  else do
+    -- Without `check`, the kernel checks the names of inductives and `Quot` only. Check the others
+    -- as it does with `check`: no module may declare a name of its imports again, which
+    -- `checkImportConflicts` relies on.
+    let kenv := env.toKernelEnv
+    let mut seen : NameSet := {}
+    for n in decl.getNames do
+      if (decl matches .mutualDefnDecl _) && seen.contains n then
+        throw <| .other s!"invalid mutual definition, duplicate declaration name '{n}'"
+      seen := seen.insert n
+      if (kenv.find? n).isSome then
+        throw <| .alreadyDeclared kenv n
     addDeclWithoutChecking env decl
 
   -- Let the elaborator know about the new constants. This uses the same constant for both
@@ -874,10 +1263,6 @@ def addDeclCore (env : Environment) (maxHeartbeats : USize) (maxRecDepth : USize
 @[inherit_doc Kernel.Environment.constants]
 def constants (env : Environment) : ConstMap :=
   env.toKernelEnv.constants
-
-@[inherit_doc Kernel.Environment.const2ModIdx]
-def const2ModIdx (env : Environment) : Std.HashMap Name ModuleIdx :=
-  env.toKernelEnv.const2ModIdx
 
 -- only needed for the lakefile.lean cache
 @[export lake_environment_add]
@@ -958,32 +1343,128 @@ Use `findTask` instead if any blocking should be avoided.
 -/
 def findAsync? (env : Environment) (n : Name) (skipRealize := false) : Option AsyncConstantInfo := do
   -- Avoid going through `AsyncConstantInfo` for `base` access
-  if let some c := env.base.get env |>.constants.map₁[n]? then
+  if let some c := env.base.get env |>.constants.map₁.findConstCached? n then
     return .ofConstantInfo c
   findAsyncCore? (skipRealize := skipRealize) env n
 
 /-- Like `findAsync?` but returns a task instead of resorting to blocking. -/
 def findTask (env : Environment) (n : Name) (skipRealize := false) : Task (Option AsyncConstantInfo) := Id.run do
   -- Avoid going through `AsyncConstantInfo` for `base` access
-  if let some c := env.base.get env |>.constants.map₁[n]? then
+  if let some c := env.base.get env |>.constants.map₁.findConstCached? n then
     return .pure <| some <| .ofConstantInfo c
   findTaskCore (skipRealize := skipRealize) env n
 
 /--
-Like `findAsync` but blocks on everything but the constant's body (if any), which is not accessible
-through the result.
+The statement of the constant `n` (`ConstSig`), which holds no value: an imported constant's lookup records a read of
+its statement alone (C1 row 1 field `sig`). Blocks on nothing but the constant's signature.
 -/
+@[noinline]
+def findConstSig? (env : Environment) (n : Name) (skipRealize := false) : Option ConstSig := do
+  if let some c := env.base.get env |>.constants.map₁.findConstSig? n then
+    return .ofConstantInfo c
+  env.findAsyncCore? n (skipRealize := skipRealize) |>.map fun c => { toConstantVal := c.toConstantVal, kind := c.kind }
+
+/--
+Like `findAsync` but blocks on everything but the constant's body (if any), which is not accessible
+through the result. An imported constant's lookup records a read of its statement alone, as `findConstSig?`'s does; it
+builds no `ConstSig`, as `inferType` asks this of every constant.
+-/
+@[noinline]
 def findConstVal? (env : Environment) (n : Name) (skipRealize := false) : Option ConstantVal := do
-  -- Avoid going through `AsyncConstantInfo` for `base` access
-  if let some c := env.base.get env |>.constants.map₁[n]? then
+  if let some c := env.base.get env |>.constants.map₁.findConstSig? n then
     return c.toConstantVal
   env.findAsyncCore? n (skipRealize := skipRealize) |>.map (·.toConstantVal)
 
+/-- What `findUnfoldable?` finds under a name. -/
+inductive UnfoldableLookup where
+  | missing
+  | defn (info : ConstantInfo)
+  | «axiom»
+  /-- Any other constant: the unfolder wants no more of it than that it is there. -/
+  | other
+
+/-- The constant `n` for the unfolder: whole if it is a definition, whose elaboration it waits for. One lookup, which
+allocates only its answer: `whnf` asks it of every constant it meets. The lookup of an imported constant records a read
+of its statement alone, though the definition it gives holds the value. A member of the sealed set S
+(`sealedDataReaders`): only these precise readers, which `import all` this file, may call it: `Meta.getUnfoldableConst?`
+and `Meta.getUnfoldableConstNoEx?`, which record a read of the value (`noteBodyRead`) before they hand the constant out or
+show it to a caller's predicate. -/
+@[noinline, never_extract]
+private def findUnfoldable? (env : Environment) (n : Name) : UnfoldableLookup :=
+  match env.base.get env |>.constants.map₁.findConstSig? n with
+  | some c@(.defnInfo _) => .defn c
+  | some (.axiomInfo _) => .axiom
+  | some _ => .other
+  | none =>
+    match env.findAsyncCore? n with
+    | some c =>
+      match c.kind with
+      | .defn => .defn c.toConstantInfo
+      | .axiom => .axiom
+      | _ => .other
+    | none => .missing
+
 /-- Like `findAsync?`, but blocks until the constant's info is fully available.  -/
 def find? (env : Environment) (n : Name) (skipRealize := false) : Option ConstantInfo := do
-  if let some c := env.base.get env |>.constants.map₁[n]? then
+  if let some c := env.base.get env |>.constants.map₁.findConstCached? n then
     return c
   env.findAsyncCore? n (skipRealize := skipRealize) |>.map (·.toConstantInfo)
+
+/--
+The statement data of the constant `n`, or `missing` if there is none or its kind is not `kind?`. One lookup, which
+allocates only its answer. An imported constant's lookup records a
+read of its statement alone (`findConstSig?`). For a declaration of the current module of the wanted kind it blocks until
+the declaration's elaboration ends.
+-/
+@[noinline]
+def findConstSigData (env : Environment) (n : Name) (kind? : Option ConstantKind := none) : ConstSig.Data :=
+  match env.base.get env |>.constants.map₁.findConstSig? n with
+  | some c => if isWanted kind? (.ofConstantInfo c) then .ofConstantInfo c else .missing
+  | none =>
+    match env.findAsyncCore? n with
+    | some c => if isWanted kind? c.kind then .ofConstantInfo c.toConstantInfo else .missing
+    | none => .missing
+where
+  @[inline] isWanted (kind? : Option ConstantKind) (k : ConstantKind) : Bool :=
+    match kind? with
+    | some wanted => wanted == k
+    | none => true
+
+/--
+The kind of the constant `n`. An imported constant's lookup records a read of its statement alone, as `findConstSig?`'s
+does; it builds no `ConstSig`.
+-/
+@[noinline]
+def findConstKind? (env : Environment) (n : Name) : Option ConstantKind :=
+  match env.base.get env |>.constants.map₁.findConstSig? n with
+  | some c => some (.ofConstantInfo c)
+  | none => env.findAsyncCore? n |>.map (·.kind)
+
+/--
+What `whnfCore` asks of the constant `n` at a head: the value of a recursor or a quotient constant, and of any other
+constant its kind alone. Most heads are definitions, so the answer for one is no object. One lookup; that of an imported
+constant records a read of its statement alone (`findConstSig?`).
+-/
+@[noinline]
+def findConstHead (env : Environment) (n : Name) : ConstHead :=
+  match env.base.get env |>.constants.map₁.findConstSig? n with
+  | some c => ofConstantInfo c
+  | none =>
+    match env.findAsyncCore? n with
+    | some c =>
+      match c.kind with
+      | .defn => .defn
+      | .axiom => .axiom
+      | .quot | .recursor => ofConstantInfo c.toConstantInfo
+      | _ => .other
+    | none => .missing
+where
+  @[inline] ofConstantInfo : ConstantInfo → ConstHead
+    | .defnInfo _ => .defn
+    | .axiomInfo _ => .axiom
+    | .quotInfo q => .quot q
+    | .recInfo r => .recursor r
+    | _ => .other
 
 /-- Checks if, in the public scope (`Environment.isExporting`), the given name refers to a
 definition with a visible body, i.e. `ConstantInfo.hasValue`. Recall that outside the module
@@ -991,12 +1472,86 @@ system, this is any definition. -/
 def hasExposedBody (env : Environment) (n : Name) : Bool :=
   env.setExporting true |>.find? n |>.any (·.hasValue)
 
-def getModuleIdxFor? (env : Environment) (declName : Name) : Option ModuleIdx :=
+/-- The module that defines `declName`, a kernel constant or a compiled name of the module, or `none` for the
+current module or no module. Every answer is recorded for the usage data (`noteResolved`, in
+`Kernel.Environment.getModuleHandleFor?`). -/
+def getModuleHandleFor? (env : Environment) (declName : Name) : Option ModuleHandle :=
   -- async constants are always from the current module
-  env.base.get env |>.const2ModIdx[declName]?
+  env.base.get env |>.getModuleHandleFor? declName
+
+/-- The position of the imported module that declares `declName`, as a number (r25's API): `getModuleHandleFor?`,
+whose read records the resolution, then the handle's position, which records a `moduleIdx` question for that module. -/
+def getModuleIdxFor? (env : Environment) (declName : Name) : Option ModuleIdx :=
+  (env.getModuleHandleFor? declName).map (·.toNat)
+
+/--
+Computes `Environment.const2ModHandle`'s value: like `getModuleHandleFor?`, it maps each name to the first
+module declaring it as a constant or as an auxiliary constant.
+-/
+private def mkConst2ModIdx (header : EnvironmentHeader) (consts : ImportedConsts ConstantInfo)
+    (extras : ImportedConsts Unit) : Std.HashMap Name ModuleHandle := Id.run do
+  let m : Std.HashMap Name ModuleHandle ←
+    consts.foldlEntriesMRaw (m := Id) (init := {}) fun m n (_, modIdx) =>
+      m.insert n (header.moduleIdxAt! modIdx)
+  extras.foldlEntriesMRaw (m := Id) (init := m) fun m n (_, modIdx) =>
+    m.alter n fun
+      | some i => some (if modIdx < i.idx then header.moduleIdxAt! modIdx else i)
+      | none   => some (header.moduleIdxAt! modIdx)
+
+/--
+Memoizes `Environment.const2ModHandle` per import set, keyed by the identity of the imported-constants
+view. The map lives outside the environment so that compacting an environment, such as for
+`--incr-header-save` snapshots, does not compute and store it. Only the most recent generations are
+retained so that old import sets can be freed.
+-/
+private builtin_initialize const2ModHandleCacheRef :
+    IO.Ref (List (ImportedConsts ConstantInfo × Std.HashMap Name ModuleHandle)) ← IO.mkRef []
+
+@[noinline] private unsafe def const2ModHandleMemoUnsafe
+    (consts : ImportedConsts ConstantInfo) (mk : Thunk (Std.HashMap Name ModuleHandle)) :
+    Std.HashMap Name ModuleHandle := unsafeBaseIO do
+  -- The memo is shared by all threads, and which of them computes the map depends on scheduling, so
+  -- neither the computation nor the memo's upkeep counts as heartbeats of the calling thread (see
+  -- `ImportedConsts.forceShared`).
+  let heartbeats ← IO.getNumHeartbeatsUnobserved
+  let m ← match (← const2ModHandleCacheRef.get).find? (ptrEq ·.1 consts) with
+    | some (_, m) => pure m
+    | none =>
+      let m := ImportedConsts.forceShared mk
+      const2ModHandleCacheRef.modify fun cached =>
+        if cached.any (ptrEq ·.1 consts) then cached else (consts, m) :: cached.take 3
+      pure m
+  IO.setNumHeartbeats heartbeats
+  return m
+
+@[implemented_by const2ModHandleMemoUnsafe]
+private def const2ModHandleMemo (consts : ImportedConsts ConstantInfo)
+    (mk : Thunk (Std.HashMap Name ModuleHandle)) : Std.HashMap Name ModuleHandle :=
+  mk.get
+
+/--
+The mapping from imported constant name to the index of the module declaring it, including
+auxiliary code-generator constants. The mapping is computed on first use per import set by walking
+all imported constants, so callers that only need single lookups should prefer `getModuleHandleFor?`,
+and iteration is usually better served by `env.header.moduleData`. A read records that the defining
+module of every imported name was read (`noteAllResolved`).
+-/
+@[noinline]
+def const2ModHandle (env : Environment) : Std.HashMap Name ModuleHandle :=
+  let base := env.base.get env
+  -- usage selector: provider; class: wholeRead
+  noteAllResolved <| const2ModHandleMemo base.allImportedConstsRaw
+    ⟨fun _ => mkConst2ModIdx base.header base.allImportedConstsRaw base.importedExtraConsts⟩
+
+/-- `const2ModHandle` with positions as numbers (r25's API). A read also records the closure's module list
+(`noteModuleList`), which decides every position. -/
+@[noinline]
+def const2ModIdx (env : Environment) : Std.HashMap Name ModuleIdx :=
+  -- usage selector: closure; class: wholeRead
+  noteModuleList <| env.const2ModHandle.fold (init := {}) fun m n h => m.insert n (h.idx : ModuleIdx)
 
 def isImportedConst (env : Environment) (declName : Name) : Bool :=
-  env.getModuleIdxFor? declName |>.isSome
+  env.getModuleHandleFor? declName |>.isSome
 
 /--
 Allows `realizeConst` calls for the given declaration in all derived environment branches.
@@ -1163,6 +1718,7 @@ information.
 will differ from that of the private version. It must be `none` if the constant will not be
 exported.
 -/
+@[noinline]
 def addConstAsync (env : Environment) (constName : Name) (kind : ConstantKind)
     (exportedKind? : Option ConstantKind := some kind) (reportExts := true) (checkMayContain := true) :
     IO AddConstAsyncResult := do
@@ -1249,6 +1805,7 @@ asynchronous constants to the main environment branch. If `info?` is `none`, it 
 given environment. The declaration name and kind must match the original values given to
 `addConstAsync`. The signature must match the previous `commitSignature` call, if any.
 -/
+@[noinline]
 def AddConstAsyncResult.commitConst (res : AddConstAsyncResult) (env : Environment)
     (info? : Option ConstantInfo := none) (exportedInfo? : Option ConstantInfo := none) :
     IO Unit := do
@@ -1304,7 +1861,9 @@ blocking on realizations, which should always be brought into scope by running `
 does its own, optimized existence check.
 -/
 def contains (env : Environment) (n : Name) (skipRealize := true) : Bool :=
-  env.findAsync? (skipRealize := skipRealize) n |>.isSome
+  -- `containsResolved` records the lookup with the selector of the base it reads (`noteResolvedIn`)
+  (env.base.get env).constants.map₁.containsResolved n ||
+    (env.findAsyncCore? n (skipRealize := skipRealize)).isSome
 
 /--
 Checks whether the given declaration is known on the current branch, in which case `findAsync?` will
@@ -1334,6 +1893,34 @@ def realizationEnvContains (env : Environment) (forConst c : Name) : Bool :=
     | none => false
 
 /--
+Checks whether the given declaration is declared in the current module itself (on any branch),
+without consulting the imported constants. This is complete, and avoids both the imported-view
+walk and its lookup-cache entry, for names that cannot come from imports, such as names carrying
+the current module's macro scopes or private name prefix.
+-/
+def containsLocally (env : Environment) (n : Name) : Bool :=
+  (env.findAsyncConst? n (skipRealize := true) |>.isSome)
+    || (env.base.get env).constants.map₂.contains n
+
+/--
+Checks whether module `mod` declares `n`, consulting only that module's own data. Sound as a
+containment check for `mod`'s private names, which only `mod` itself can declare; auto-generated
+auxiliary theorems about another module's private declaration (`congr_simp` etc.) are persisted
+by the generating module instead but remain reachable as reserved names, which callers must check
+separately. The read records a by-name read of `n` (`noteFoundProvider`), as a lookup in the imported view
+does: name resolution under `import all` asks it for every identifier, so a record of all imported
+data would refuse every such module's skip.
+-/
+@[noinline]
+def moduleDeclares (env : Environment) (mod : Name) (n : Name) : Bool :=
+  -- usage selector: provider; class: exact
+  noteFoundProvider n <|
+    -- usage selector: closure; class: exact
+    noteModuleMember mod <| match env.header.moduleName2Idx[mod]? with
+  | some idx => env.header.moduleDataSealed.get[idx]?.any fun d => d.constTrie.find? n |>.isSome
+  | none     => false
+
+/--
 Returns the constants added in the current module, in elaboration tree pre-order: the top-level
 declarations in elaboration order, each followed by its asynchronous sub-declarations, recursively.
 The recursive part can optionally be skipped for theorems for when their sub-decls are unimportant
@@ -1361,6 +1948,7 @@ where
         (acc, seen) ← go c.aconsts.get acc seen
     return (acc, seen)
 
+@[noinline]
 def setMainModule (env : Environment) (m : Name) : Environment := Id.run do
   let env := env.modifyCheckedAsync ({ · with
     header.mainModule := m
@@ -1374,15 +1962,56 @@ def mainModule (env : Environment) : Name :=
   env.header.mainModule
 
 def isConstructor (env : Environment) (declName : Name) : Bool :=
-  env.findAsync? declName |>.any (·.kind == .ctor)
+  env.findConstKind? declName == some .ctor
 
 def isSafeDefinition (env : Environment) (declName : Name) : Bool :=
   match env.findAsync? declName with
   | some { kind := .defn, constInfo, .. } => (constInfo.get matches .defnInfo { safety := .safe, .. })
   | _ => false
 
+/--
+Forces lazily merged parts of the imported views; see `ImportedConsts.forceExpanded`. Intended for
+environments about to be compacted, e.g. by `--incr-header-save`.
+-/
+@[noinline]
+def forceLazyImportedViews (env : Environment) : Environment :=
+  let kenv := env.checked.get
+  let pub := env.base.public
+  let all := kenv.allImportedConstsRaw.forceExpanded
+  let extras := kenv.importedExtraConsts.forceExpanded
+  -- Views are shared between the fields of both kernel environments; substitute a single forced
+  -- tree for each shared view so that compaction stores it only once.
+  let force (t : ImportedConsts ConstantInfo) :=
+    if unsafe ptrEq t kenv.allImportedConstsRaw then all else t.forceExpanded
+  let env := env.setCheckedSync { kenv with
+    constants.map₁ := force kenv.constants.map₁, allImportedConstsRaw := all
+    importedExtraConsts := extras }
+  { env with base.public := { pub with
+    constants.map₁ := force pub.constants.map₁, allImportedConstsRaw := force pub.allImportedConstsRaw
+    importedExtraConsts :=
+      if unsafe ptrEq pub.importedExtraConsts kenv.importedExtraConsts then extras
+      else pub.importedExtraConsts.forceExpanded } }
+
+/--
+Empties the lookup caches of the imported views in place (see `ImportedConsts.dropCache`), which is
+required before compacting `env` or any environment sharing its views.
+-/
+def dropImportedLookupCaches (env : Environment) : BaseIO Unit := do
+  for kenv in [env.checked.get, env.base.private, env.base.public] do
+    kenv.constants.map₁.dropCache
+    kenv.allImportedConstsRaw.dropCache
+
+/-- The handle of the imported module `moduleName`, if the closure has it. Records a `module` question for it
+(`noteModuleMember`), whose answer is the module's whole effective import in the closure, or its absence. -/
+@[noinline]
+def getModuleHandle? (env : Environment) (moduleName : Name) : Option ModuleHandle :=
+  -- usage selector: closure; class: exact
+  noteModuleMember moduleName (env.header.moduleIdxRaw? moduleName)
+
+/-- The position of the imported module `moduleName`, as a number (r25's API): `getModuleHandle?`, whose read records
+the module's membership, then the handle's position, which records a `moduleIdx` question for the module. -/
 def getModuleIdx? (env : Environment) (moduleName : Name) : Option ModuleIdx :=
-  env.header.moduleName2Idx[moduleName]?
+  (env.getModuleHandle? moduleName).map (·.toNat)
 
 end Environment
 
@@ -1519,6 +2148,131 @@ def takeNewEntriesRev (newEntries oldEntries : List α) : List α :=
 def takeNewEntries (newEntries oldEntries : List α) : List α :=
   takeNewEntriesRev newEntries oldEntries |>.reverse
 
+/-- Imported-read coverage derived by extension registration helpers. New generic extensions
+conservatively expose imported sigma and module entries. -/
+structure ImportReadPolicy where
+  /-- A read of declaration key `n` may depend only on entries keyed by `n` (`entryKey?`), using
+  `find?`, `findRev?`, `filter` or `contains`. Its record covers all of them. -/
+  declKeyed : Bool := false
+  /-- A read of namespace key `n` may depend only on entries keyed by `n` (`entryKey?`), using
+  `find?`, `findRev?`, `filter` or `contains`. Its record covers all of them in each import. -/
+  namespaceKeyed : Bool := false
+  «scoped» : Bool := false
+  stateImports : Bool := true
+  /-- Whether the extension's module arrays need records of their own: each module writes a row of them
+  (`ModuleUsage.ownReadDigests`), and `ModuleData.entries` and `activateScoped` record them. False only for a whole
+  cross-module table, which the `tables` question covers for every reader, and for the usage writers' own tables, a
+  function of the module data that `EnvironmentHeader.moduleData` records. The generic accessors (`getModuleEntries`,
+  `EnvExtension.getState`) record a read whatever this says; the contribution record answers such a read of one of
+  those tables with the unvouched marker, which never holds. -/
+  moduleEntries : Bool := true
+  /-- Whether the extension's import callback (its `addImportedFn`, and a scoped extension's `ofOLeanEntry` and
+  `finalizeImport`) only builds the extension's own state from its entries and from the toolchain's own tables: it
+  neither throws, nor reads other imported data, nor writes anywhere else, so what it derives from the entries is
+  observable only through that state, whose readers record their reads. Any other callback can reach the importer
+  whatever the importer reads (an import that fails, say), so the import records a read of the extension's imported
+  entries when the callback runs (`finalizePersistentExtensions`). `none` leaves it to the registration helper: a
+  generic registration is not pure, a simple one (`registerSimplePersistentEnvExtensionWithPolicy`,
+  `registerSimpleScopedEnvExtensionWithPolicy`) is, and `some false` makes a simple one recorded too. The usage cutoff
+  assumes that a callback declared pure, the simple helpers' folds included, is total and writes no output: a `panic!`
+  or `dbgTrace` there is a bug in that extension, which a kept module need not reproduce. That holds only for the
+  toolchain's code: a registration of its registrant's own callback loses this flag (`fixPersistentRegistration`). -/
+  pureImport : Option Bool := none
+  /-- Whether the extension's `replay?` function, which a realization (`Environment.realizeConst`) or
+  `Environment.replayConsts` runs to carry entries from one environment branch to another, ignores the extension's
+  imported data: its state holds none (its import callback ignores its entries), or the function reads only the new
+  constants. Any other replay receives the imported state and can decide from it which entries the module keeps and
+  exports, so running it records a read of the extension's imported entries (`replayConsts.replayKernel`). -/
+  pureReplay : Bool := false
+  /-- Whether each entry is stored with its key (`KeyedEntry`), which a command computed when it added the entry, and
+  every read is by key (`KeyedEntriesExtension.findEntries`): a read of key `k` depends only on the closure modules'
+  entries stored under `k`, from any module (PC-S3-entries). -/
+  keyedEntries : Bool := false
+  deriving Inhabited
+
+/--
+Evidence that the toolchain's own startup runs (`mintToolchainMark`). It authorizes nothing: a registration function
+reads none, since whoever holds a mark can hold functions of its own, and the `mark?` arguments are kept for their
+callers' sources alone.
+
+A registration keeps relaxed read-policy flags (`declKeyed`, `namespaceKeyed`, `stateImports := false`,
+`moduleEntries := false`, `pureImport`, `pureReplay` and `exportStateImports := false`) only when it was fixed in that
+startup (`fixPersistentRegistration`): one the toolchain makes then, or a reviewed helper's, of which the toolchain's
+own code builds the entry key, the replay and every function an import runs; an exporter may be the registrant's. Any
+other gets the strict policy (`ImportReadPolicy.strict`), so that the import records a read of its imported entries,
+whatever its callback does with them (LINUX-2693).
+
+The private constructor is in the sealed-reader census's set S (every private declaration whose type ends in a mark), so
+a compile that names it is marked by its sealed reads (`Lean.sealedDataReaders`) and kept by no importer.
+-/
+structure ToolchainMark where private mk ::
+
+/-- The toolchain's mark (`ToolchainMark`): `some` only while the toolchain's own linked initializers run
+(`toolchainStartup`). A module's `initialize`, which an import runs, a precompiled workspace library's initializer,
+which runs at the import too, and every plugin's, a command-line one's included, get `none`. Not inlined: its body
+builds a mark, which a copy in other code would do too. -/
+@[noinline]
+def mintToolchainMark : IO (Option ToolchainMark) := do
+  if (← toolchainStartup) then return some ⟨⟩ else return none
+
+/-- The policy of a registration that does not keep its relaxed flags (`fixPersistentRegistration`): every flag at its
+strict default, so that its readers and its import record the module arrays and the state; only `scoped` stays, which
+says how the extension keys its own scoped entries, and the import callback is not pure. -/
+def ImportReadPolicy.strict (p : ImportReadPolicy) : ImportReadPolicy :=
+  { «scoped» := p.«scoped», pureImport := some false }
+
+/-- Registration metadata is separate from extension values shared with stage0 native code. -/
+private structure ImportReadMetadata where
+  /-- The name the extension was registered under. Slots are never removed, so two of one name show that a second
+  extension took the name of a first (`PersistentEnvExtension.isSoleSortedMap`). -/
+  name : Name
+  usagePolicy : ImportReadPolicy
+  entryKey? : Option (EnvExtensionEntry → Name)
+  privateEntriesOf? : Option (Environment → EnvExtensionState → Name → Array EnvExtensionEntry) := none
+  /-- The registrant asked for one array of entries per closure module (`registerPersistentEnvExtensionWithAllArrays`):
+  its import callback and its `replay?` can depend on the closure's module list, so running them records it. Any other
+  callback not declared pure gets the non-empty arrays alone (`PersistentEnvExtension.importCallbackInput`). -/
+  allArrays : Bool := false
+  /-- The registrar itself sorts every array the extension exports by its entries' first component, for a registration
+  fixed while the toolchain initialized (`ExportLayout.sortedMap`, `fixPersistentRegistration`). -/
+  sortedMap : Bool := false
+
+private builtin_initialize importReadMetadataRef : IO.Ref (Array (Option ImportReadMetadata)) ←
+  IO.mkRef #[]
+
+-- Registration is initialization-only and publishes each immutable slot before returning the
+-- extension. Ref.get retains its snapshot atomically, including during later import initialization.
+@[noinline] private unsafe def importReadMetadataUnsafe (idx : Nat) : Option ImportReadMetadata :=
+  if Internal.isStage0 () then none else unsafeBaseIO do
+    let metadata ← importReadMetadataRef.get
+    return if h : idx < metadata.size then metadata[idx] else none
+
+@[implemented_by importReadMetadataUnsafe]
+private opaque importReadMetadata? (idx : Nat) : Option ImportReadMetadata
+
+@[noinline] private unsafe def registrationsUnderUnsafe (name : Name) : Nat :=
+  if Internal.isStage0 () then 0 else unsafeBaseIO do
+    return (← importReadMetadataRef.get).foldl (init := 0) fun n m? => if m?.any (·.name == name) then n + 1 else n
+
+/-- How many persistent extensions this process ever registered under `name`, those since taken out of
+`persistentEnvExtensionsRef` included. -/
+@[implemented_by registrationsUnderUnsafe]
+private opaque registrationsUnder (name : Name) : Nat
+
+/-- Records the closure's module list (`noteModuleList`) when `idx` is a persistent extension, whose state wrapper holds
+one array of imported entries per closure module, at the module's position: whatever reaches the wrapper or those arrays
+also reaches the closure's module order and size, which the extension's `whole` answer (the modules with entries only)
+does not give. With `callbackOnly`, for an import callback or a `replay?`, only a registration that asked for every
+array records it (`ImportReadMetadata.allArrays`): any other callback not declared pure gets the non-empty arrays alone
+(`PersistentEnvExtension.importCallbackInput`), and its `replay?` the state that callback built. An extension that is
+not persistent has no imported entries and no metadata. Every state read comes here, so it asks natively
+(`usageModuleListOpen`), with no lookup of the metadata. -/
+@[inline] private def noteWrapperModules {α : Type} (idx : Nat) (x : α) (callbackOnly := false) : α :=
+  if (if callbackOnly then (importReadMetadata? idx).any (·.allArrays) else usageModuleListOpen idx) then
+    -- usage selector: closure; class: wholeRead
+    noteModuleList x
+  else x
+
 /--
 Environment extension, can only be generated by `registerEnvExtension` that allocates a unique index
 for this extension into each environment's extension state's array.
@@ -1558,6 +2312,40 @@ def isGenTracked (ext : EnvExtension σ) : Bool :=
 
 private builtin_initialize envExtensionsRef : IO.Ref (Array (EnvExtension EnvExtensionState)) ← IO.mkRef #[]
 private builtin_initialize numTrackedExtsRef : IO.Ref Nat ← IO.mkRef 0
+
+/--
+Registers `d`, the descriptor object that registration made for state index `idx`, under its kind: 0 an
+`EnvExtension` (`registerEnvExtension`), 1 a `PersistentEnvExtension` (`registerPersistentEnvExtensionWithPolicy`), 2 a
+`ScopedEnvExtension` (`registerScopedEnvExtensionWithPolicy`). The first registration of a slot holds. Private, and a
+member of the sealed set S (`Lean.sealedDataReaders`): a compile that names it, by `open private` say, is never kept.
+-/
+@[extern "lean_usage_register_descriptor"]
+private def registerUsageDescriptorNative {α : Type} (idx : @& Nat) (kind : UInt8) (d : @& α) : BaseIO Unit := pure ()
+
+/--
+A reader's refusal of a descriptor that is not the registered descriptor object of its state index (`refused`): a
+panic, `fallback` for the read, and a record of the refusal (`noteUsageRefused`), which the usage writer puts in the
+record's `sealedReads`, so that no compile that was refused a read is kept (LINUX-2693).
+-/
+@[noinline] def refuseDescriptor {α : Type} (name : Name) (fallback : α) : α :=
+  have : Inhabited α := ⟨fallback⟩
+  noteUsageRefused name <| panic! s!"environment extension descriptor '{name}' is not the descriptor registered for its \
+    state index (a copy of it, or one built with a constructor): its use is refused"
+
+/--
+Whether a reader refuses `ext`: its guard is on (a full recording, or the offer level, `usageGuardEnabled`), and `ext`
+is not the descriptor object that registration made for its state index (`usageRegisteredDescriptor`). A copy
+(`{ ext with name := n }`, a replaced `mkInitial`, or one built with the private constructor) would have a reader read
+the state at the index under the copy's name, or run the copy's functions on it, and record what the copy says, which
+the usage cutoff would compare instead (LINUX-2693). Each public function that takes a descriptor and records a read of
+the state it indexes, reads or writes that state, or runs one of the descriptor's functions on it, refuses such a
+descriptor before it records or reads anything: the persistent and scoped kinds have their own `refused`
+(`PersistentEnvExtension.refused`, `ScopedEnvExtension.refused`), and the sealed-data census checks that every such
+function refuses first (its check 7), but for the export of a module's own entries, which records the refusal and stores
+them (`PersistentEnvExtension.exportedEntriesForOutput`).
+-/
+@[inline] def refused {σ : Type} (ext : EnvExtension σ) : Bool :=
+  usageGuardEnabled usageGuardEnv && !usageRegisteredDescriptor ext.idx 0 ext
 
 /-- Pads `gens` with initial generations for the generation-tracked extensions registered since. -/
 private def ensureGensArraySize (gens : Array Nat) : IO (Array Nat) := do
@@ -1604,11 +2392,22 @@ private unsafe def modifyStateImpl {σ : Type} (ext : EnvExtension σ) (exts : A
     have : Inhabited (Array EnvExtensionState) := ⟨exts⟩
     panic! invalidExtMsg
 
+/-- `modifyStateImpl` for safe code (`modifyStateCore`): a declaration of its own, not an inline `unsafe` term. The
+sealed lists (`Lean.sealedDataReaders`) would have to name such a term's generated `unsafe_N`, whose number moves when a
+declaration above reuses or stops providing one of its caller's matchers (the module's matcher cache). -/
+@[implemented_by modifyStateImpl]
+private opaque modifyStateExts {σ : Type} (ext : EnvExtension σ) (exts : Array EnvExtensionState) (f : σ → σ) :
+    Array EnvExtensionState
+
 private unsafe def getStateImpl {σ} [Inhabited σ] (ext : EnvExtension σ) (exts : Array EnvExtensionState) : σ :=
   if h : ext.idx < exts.size then
     unsafeCast exts[ext.idx]
   else
     panic! invalidExtMsg
+
+/-- `getStateImpl` for safe code (`replayConsts`), a declaration of its own for the reason `modifyStateExts` gives. -/
+@[implemented_by getStateImpl]
+private opaque getStateExts {σ} [Inhabited σ] (ext : EnvExtension σ) (exts : Array EnvExtensionState) : σ
 
 /-- Panics about a read of `ext` that `Environment.isRecordingDeps` forbids. -/
 -- Out of line with a borrowed `ext`, so that `getStateImpl` stays small enough to be inlined.
@@ -1625,6 +2424,7 @@ def mkInitialExtStates : IO (Array EnvExtensionState) := do
 Checks whether `modifyState (asyncDecl := declName)` may be called on an async environment
 extension; see `AsyncMode.async` for details.
 -/
+@[noinline]
 def asyncMayModify (ext : EnvExtension σ) (env : Environment) (asyncDecl : Name)
     (asyncMode := ext.asyncMode) : Bool :=
   env.asyncCtx?.all fun ctx =>
@@ -1668,9 +2468,9 @@ private def modifyStateCore {σ : Type} (ext : EnvExtension σ) (env : Environme
   | .mainOnly =>
     if let some asyncCtx := env.asyncCtx? then
       return panic! s!"environment extension is marked as `mainOnly` but used in {asyncCtx.descr}"
-    return { env with base.private.extensions := unsafe ext.modifyStateImpl env.base.private.extensions f }
+    return { env with base.private.extensions := ext.modifyStateExts env.base.private.extensions f }
   | .local =>
-    return { env with base.private.extensions := unsafe ext.modifyStateImpl env.base.private.extensions f }
+    return { env with base.private.extensions := ext.modifyStateExts env.base.private.extensions f }
   | _ =>
     if asyncMode matches .async _ then
       if asyncDecl.isAnonymous then
@@ -1685,12 +2485,31 @@ private def modifyStateCore {σ : Type} (ext : EnvExtension σ) (env : Environme
         return panic! s!"environment extension must set `replay?` field to be \
           used in realization context '{n}'"
     env.modifyCheckedAsync fun env =>
-      { env with extensions := unsafe ext.modifyStateImpl env.extensions f }
+      { env with extensions := ext.modifyStateExts env.extensions f }
 
 private def panicUnloggedWrite (ext : EnvExtension σ) (env : Environment) : Environment :=
   have : Inhabited Environment := ⟨env⟩
   panic! s!"environment extension `{ext.name}` logs writes, so a write must name its declaration \
     (`log := .decl`) or be marked `.unlogged`"
+
+/--
+Applies the given function to the extension state, recording no read: for a transformer whose `f` sees no imported
+entries, such as a persistent extension's writers, whose callbacks receive its `σ` alone, and `setState`, which reads
+nothing. See `modifyState`.
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: none outside this file. A public `f` here could copy a
+persistent extension's imported entries into a state whose `getState` records nothing.
+-/
+-- inlined so that `log` is a known constructor at the call site and never allocated
+@[inline] private def modifyStateRaw {σ : Type} (ext : EnvExtension σ) (env : Environment) (f : σ → σ)
+    (asyncMode := ext.asyncMode) (asyncDecl : Name := .anonymous)
+    (bumpGen := true) (log : WriteLog := .missing) : Environment :=
+  let env := match log with
+    | .decl declName => if ext.logWrites then env.logDeclChange declName else env
+    | .unlogged => env
+    | .missing => if ext.logWrites then panicUnloggedWrite ext env else env
+  modifyStateCore ext env f asyncMode asyncDecl bumpGen
 
 /--
 Applies the given function to the extension state. See `AsyncMode` for details on how modifications
@@ -1702,27 +2521,40 @@ declaration the write is about, which logs it, or state `.unlogged`; otherwise t
 
 Note that in modes `sync` and `async`, `f` will be called twice, on the local and on the `checked`
 state.
+
+For a persistent extension, `f` receives the whole `PersistentEnvExtensionState`, imported entries included, and
+can keep data derived from them in a state whose `getState` records nothing, so the usage data records a read of
+the extension's imported state here (`usageStateWrapper`), and of the closure's module list, as the entries come one
+array per closure module (`noteWrapperModules`).
+
+Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
+interpreter runs for reports it.
 -/
--- inlined so that `log` is a known constructor at the call site and never allocated
-@[inline] def modifyState {σ : Type} (ext : EnvExtension σ) (env : Environment) (f : σ → σ)
+@[noinline, nospecialize] def modifyState {σ : Type} (ext : EnvExtension σ) (env : Environment) (f : σ → σ)
     (asyncMode := ext.asyncMode) (asyncDecl : Name := .anonymous)
     (bumpGen := true) (log : WriteLog := .missing) : Environment :=
-  let env := match log with
-    | .decl declName => if ext.logWrites then env.logDeclChange declName else env
-    | .unlogged => env
-    | .missing => if ext.logWrites then panicUnloggedWrite ext env else env
-  modifyStateCore ext env f asyncMode asyncDecl bumpGen
+  if ext.refused then refuseDescriptor ext.name env else
+  -- usage selector: loaded; class: wholeRead
+  let env := if usageReadsEnabled () then noteUsageState ext.idx ext.name usageStateWrapper env else env
+  let env := if usageReadsEnabled () then noteWrapperModules ext.idx env else env
+  ext.modifyStateRaw env f asyncMode asyncDecl bumpGen log
 
 /--
 Sets the extension state to the given value. See `AsyncMode` for details on how modifications from
 different environment branches are reconciled.
+
+Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
+interpreter runs for reports it.
 -/
-@[inline] def setState {σ : Type} (ext : EnvExtension σ) (env : Environment) (s : σ)
+@[noinline, nospecialize] def setState {σ : Type} (ext : EnvExtension σ) (env : Environment) (s : σ)
     (asyncMode := ext.asyncMode) (log : WriteLog := .missing) : Environment :=
-  modifyState (asyncMode := asyncMode) (log := log) ext env fun _ => s
+  if ext.refused then refuseDescriptor ext.name env else
+  modifyStateRaw (asyncMode := asyncMode) (log := log) ext env fun _ => s
 
 -- `unsafe` fails to infer `Nonempty` here
-private unsafe def getStateUnsafe {σ : Type} [Inhabited σ] (ext : EnvExtension σ)
+private unsafe def getStateRawUnsafe {σ : Type} [Inhabited σ] (ext : EnvExtension σ)
     (env : Environment) (asyncMode := ext.asyncMode) (asyncDecl : Name := .anonymous)
     (genRecorded := false) : σ := Id.run do
   if env.isRecordingDeps && (if ext.isGenTracked then !genRecorded else !ext.logWrites) then
@@ -1780,6 +2612,27 @@ private unsafe def getStateUnsafe {σ : Type} [Inhabited σ] (ext : EnvExtension
   | _         => ext.getStateImpl env.base.private.extensions
 
 /--
+`getState` without its record of a read of a persistent extension's imported state (`usageStateWrapper`).
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `leanir`'s import of IR entries (`LeanIR.lean`), which records no
+usage.
+-/
+@[implemented_by getStateRawUnsafe]
+private opaque getStateRaw {σ : Type} [Inhabited σ] (ext : EnvExtension σ) (env : Environment)
+  (asyncMode := ext.asyncMode) (asyncDecl : Name := .anonymous) (genRecorded := false) : σ
+
+-- `getState`'s implementation: an opaque like upstream's, so that its declaration does not change with this fork
+@[noinline]
+private unsafe def getStateUnsafe {σ : Type} [Inhabited σ] (ext : EnvExtension σ) (env : Environment)
+    (asyncMode := ext.asyncMode) (asyncDecl : Name := .anonymous) (genRecorded := false) : σ :=
+  if ext.refused then refuseDescriptor ext.name default else
+  -- usage selector: loaded; class: wholeRead
+  let env := if usageReadsEnabled () then noteUsageState ext.idx ext.name usageStateWrapper env else env
+  let env := if usageReadsEnabled () then noteWrapperModules ext.idx env else env
+  getStateRawUnsafe ext env asyncMode asyncDecl genRecorded
+
+/--
 Returns the current extension state. See `AsyncMode` for details on how modifications from
 different environment branches are reconciled.
 
@@ -1789,6 +2642,10 @@ only for important optimizations.
 `genRecorded` asserts that the caller recorded the extension's generation in the current recording
 computation (`Lean.recordExtGenAccess`), which reading a generation-tracked extension while
 `Environment.isRecordingDeps` is set requires.
+
+For a persistent extension, the state holds its imported entries, one array per closure module, so the usage data
+records a read of the extension's imported state (`usageStateWrapper`) and of the closure's module list
+(`noteWrapperModules`), even when its `σ` drops them.
 -/
 @[implemented_by getStateUnsafe]
 opaque getState {σ : Type} [Inhabited σ] (ext : EnvExtension σ) (env : Environment)
@@ -1810,6 +2667,29 @@ def getGen (ext : EnvExtension σ) (env : Environment) : Nat :=
 
 end EnvExtension
 
+/-- The module whose initializers `runInitAttrs` is running, while it runs them (LINUX-2693): the registrar of an
+extension registered meanwhile (`extensionRegistrar?`). -/
+private builtin_initialize initializingModuleRef : IO.Ref (Option Name) ← IO.mkRef none
+
+/-- Each extension's registrar, by the extension's name (`extensionRegistrar?`). -/
+private builtin_initialize extensionRegistrarsRef : IO.Ref (NameMap Name) ← IO.mkRef {}
+
+/-- Runs `x`, module `mod`'s initializers: an extension registered meanwhile is `mod`'s (`extensionRegistrar?`). -/
+def withInitializingModule {α : Type} (mod : Name) (x : IO α) : IO α := do
+  let prev ← initializingModuleRef.swap (some mod)
+  try x finally initializingModuleRef.set prev
+
+/-- Whether an imported module's initializers run (`withInitializingModule`). The environment of that import exists
+already, so what they add to the state that extensions start with is not in it. -/
+def inModuleInitializer : BaseIO Bool :=
+  return (← initializingModuleRef.get).isSome
+
+/-- The registrar of the extension named `extName`: the module whose initializers registered it
+(`withInitializingModule`), or `Name.anonymous` when it registered in the toolchain's own startup (`toolchainStartup`);
+`none` for one registered at any other time, as a command-line plugin's is, or not at all. Strict mode's `whole` check. -/
+def extensionRegistrar? (extName : Name) : BaseIO (Option Name) :=
+  return (← extensionRegistrarsRef.get).find? extName
+
 /-- Environment extensions can only be registered during initialization.
    Reasons:
    1- Our implementation assumes the number of extensions does not change after an environment object is created.
@@ -1820,6 +2700,7 @@ end EnvExtension
 
    `trackGen` makes the extension generation-tracked; see
    `PersistentEnvExtensionDescrCore.trackGen`. -/
+@[noinline]
 def registerEnvExtension {σ : Type} (mkInitial : IO σ)
     (replay? : Option (ReplayFn σ) := none)
     (asyncMode : EnvExtension.AsyncMode := .mainOnly)
@@ -1841,19 +2722,105 @@ def registerEnvExtension {σ : Type} (mkInitial : IO σ)
     { idx, mkInitial, asyncMode, replay?, name, genIdx?, logWrites }
   -- safety: `EnvExtensionState` is opaque, so we can upcast to it
   EnvExtension.envExtensionsRef.modify fun exts => exts.push (unsafe unsafeCast ext)
+  unless Internal.isStage0 () do EnvExtension.registerUsageDescriptorNative idx 0 ext
+  if let some mod ← initializingModuleRef.get then extensionRegistrarsRef.modify (·.insert name mod)
+  else if (← toolchainStartup) then extensionRegistrarsRef.modify (·.insert name .anonymous)
   pure ext
 
 private def mkInitialExtensionStates : IO (Array EnvExtensionState) := EnvExtension.mkInitialExtStates
 
+/-- The imported kernel constants that several modules declare, each with the positions of those modules in import
+order: of the names looked up so far, since the first lookup of such a name chooses the copy the import keeps from all
+of theirs (`resolveImportedEntry`) and notes them here (`noteDeclarers`). A search of all imported names for those that
+several modules declare would cost every compile that writes usage records several milliseconds. -/
+private abbrev DeclarersRef := IO.Ref (PersistentHashMap Name (Array Nat))
+
+/-- The import's `DeclarersRef`. Set by `finalizeImport`. -/
+private builtin_initialize kernelDeclarersExt : EnvExtension (Option DeclarersRef) ←
+  registerEnvExtension (pure none) (asyncMode := .local)
+
+/-- `noteDeclarers`, run. The entries come back through the write, so that no pass can leave it out. -/
+@[noinline]
+private unsafe def noteDeclarersImpl (seen : DeclarersRef) (entries : Array (ConstantInfo × Nat)) :
+    Array (ConstantInfo × Nat) :=
+  if h : 1 < entries.size then
+    unsafeBaseIO do
+      seen.modify (·.insert entries[0].1.name (entries.map (·.2)))
+      return entries
+  else entries
+
+/-- `entries`, the declarations of one name by the modules at the positions beside them, noted in `seen` when there are
+several. The merged view of the imported constants calls it when a lookup first forces the name's entry, and the lookup
+returns only after it. -/
+@[implemented_by noteDeclarersImpl]
+private def noteDeclarers (_seen : DeclarersRef) (entries : Array (ConstantInfo × Nat)) : Array (ConstantInfo × Nat) :=
+  entries
+
+@[noinline]
+private unsafe def notedDeclarersImpl (seen : DeclarersRef) (declName : Name) (_first : Nat) : Option (Array Nat) :=
+  unsafeBaseIO do return (← seen.get).find? declName
+
+/-- What `noteDeclarers` noted for `declName`, whose first declarer a lookup in the merged view found to be `first`: so
+that lookup, which notes them, ran before. -/
+@[implemented_by notedDeclarersImpl]
+private opaque notedDeclarers (seen : DeclarersRef) (declName : Name) (first : Nat) : Option (Array Nat)
+
+/-- For each imported `module` file whose private part the compile loaded (`import all`), its exported part's data
+(`ImportedModule.publicModule?`), from which the public constant lookups are built; `none` for every other module. Set
+by `finalizeImport`, by reference (the part's region is in the header's `regions`). An extension's state, not a header
+field: stage 0's native code builds the header that stage 1's interpreted code reads, so the header's layout stays. -/
+private builtin_initialize publicModuleDataExt : EnvExtension (Array (Option ModuleData)) ←
+  registerEnvExtension (pure #[]) (asyncMode := .local)
+
+/-- The modules that declare the imported kernel constant `declName`, in import order, when that is not just
+`resolved`, the caller's `getModuleHandleFor? declName`: the `ConstantInfo` that `find?` and the kernel read is one of
+their copies, chosen from all of them. A single declarer is listed when an earlier module provides the name as a
+compiled declaration only, so that `resolved` names that module.
+
+It records only that `declName` was resolved (`noteResolved`), whose answer names the first declarer, so a change of
+another one would go unseen: only the usage writers, which `import all` this file, may call it. -/
+@[noinline]
+private def Environment.getKernelDeclarersIfOther? (env : Environment) (declName : Name) (resolved : Option ModuleHandle) :
+    Option (Array ModuleHandle) :=
+  -- usage selector: provider; class: exact
+  noteResolved declName <|
+  -- the lookup first: it notes the declarers of a name that several modules declare
+  match env.base.private.allImportedConstsRaw.findEntryCachedRaw? declName with
+  | none => none
+  | some (_, i₀) =>
+    -- safety: `kernelDeclarersExt` is private and its state is of type `σ`; what it holds of a name is fixed at import,
+    -- so its reads need no dependency recording
+    match (unsafe kernelDeclarersExt.getStateImpl env.base.private.extensions).bind (notedDeclarers · declName i₀) with
+    | some ks => some (ks.map env.header.moduleIdxAt!)
+    | none => if resolved.any (·.idx == i₀) then none else some #[env.header.moduleIdxAt! i₀]
+
+/--
+For each imported `module` file whose private part the compile loaded (`import all`), its exported part's data; `none`
+for every other module (`publicModuleDataExt`).
+
+A read through this records nothing. Only the usage writers, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: the trace writer (`ModuleUsage.writeTrace`), for the exported view
+of such a module of the toolchain, which a `publicConst` read sees.
+-/
+private def Environment.importedPublicModuleDataRaw (env : Environment) : Array (Option ModuleData) :=
+  -- safety: `publicModuleDataExt` is private and its state is of its type; it is fixed at import, so its reads need no
+  -- dependency recording
+  unsafe publicModuleDataExt.getStateImpl env.base.private.extensions
+
+/-- The kernel data of the imported constant `n` with the first module declaring it. Despite its name, the read
+records `n` as found through the private base's view (`noteFoundIn`, selector `privateConst`). -/
+@[noinline]
+def Environment.findImportedRaw? (env : Environment) (n : Name) : Option (ConstantInfo × ModuleHandle) :=
+  (env.base.private.allImportedConstsRaw.findEntryCached? n).map fun (c, i) => (c, env.header.moduleIdxAt! i)
+
+@[noinline]
 def mkEmptyEnvironment (trustLevel : UInt32 := 0) : IO Environment := do
   let initializing ← IO.initializing
   if initializing then throw (IO.userError "environment objects cannot be created during initialization")
   let exts ← mkInitialExtensionStates
   return {
     base := .const {
-      const2ModIdx    := {}
-      -- Make sure we return a sharing-friendly map set to stage 2, like in `finalizeImport`.
-      constants       := SMap.empty.switch
+      constants       := {}
       header          := { trustLevel }
       extensions      := exts
       irBaseExts      := exts
@@ -1863,8 +2830,13 @@ def mkEmptyEnvironment (trustLevel : UInt32 := 0) : IO Environment := do
   }
 
 structure PersistentEnvExtensionState (α : Type) (σ : Type) where
-  importedEntries : Array (Array α)  -- entries per imported module
+  importedEntriesRaw : Array (Array α)  -- entries per imported module
   state : σ
+
+/-- The wrapper's public getter records its imported entries and the closure's module list before returning this
+projection. -/
+def PersistentEnvExtensionState.importedEntries (self : PersistentEnvExtensionState α σ) :
+    Array (Array α) := self.importedEntriesRaw
 
 structure ImportM.Context where
   env  : Environment
@@ -1925,12 +2897,17 @@ runs at the beginning of elaboration for every module, so it's usually better fo
 query the array of imported modules directly, because only a fraction of imported entries is usually
 queried during elaboration of a module.
 
+`addImportedFn` gets only the arrays that hold entries, in import order, so its argument does not tell how many modules
+are imported or which module an array comes from. (A callback that the toolchain itself declares pure gets them all.)
+A callback that needs one array per imported module, each at its module's index, is registered with
+`registerPersistentEnvExtensionWithAllArrays`.
+
 The most typical pattern for using `PersistentEnvExtension` is to set `σ` to a datatype such as
 `NameMap` that efficiently tracks data for the current module. Then, in `exportEntriesFn`, this type
 is converted to an array of pairs, sorted by the key. Given `ext : PersistentEnvExtension α β σ` and
 `env : Environment`, the complete array of imported entries sorted by module index can be obtained
 using `(ext.toEnvExtension.getState env).importedEntries`. To query the extension for some constant
-name `n`, first use `env.getModuleIdxFor? n`. If it returns `none`, look up `n` in the current
+name `n`, first use `env.getModuleHandleFor? n`. If it returns `none`, look up `n` in the current
 module's state (the `NameMap`). If it returns `some idx`, use `ext.getModuleEntries env idx` to get
 the array of entries for `n`'s defining module, and query it using `Array.binSearch`. This pattern
 imposes a constraint that the extension can only track metadata that is declared in the same module
@@ -1967,7 +2944,7 @@ structure PersistentEnvExtension (α : Type) (β : Type) (σ : Type) where
   statsFn         : σ → Format
 
 instance {α σ} [Inhabited σ] : Inhabited (PersistentEnvExtensionState α σ) :=
-  ⟨{importedEntries := #[], state := default }⟩
+  ⟨{importedEntriesRaw := #[], state := default }⟩
 
 instance {α β σ} [Inhabited σ] : Inhabited (PersistentEnvExtension α β σ) where
   default := {
@@ -1981,56 +2958,348 @@ instance {α β σ} [Inhabited σ] : Inhabited (PersistentEnvExtension α β σ)
 
 namespace PersistentEnvExtension
 
+/-- Imported-read coverage supplied by the extension's registration helper. -/
+def usagePolicy (ext : PersistentEnvExtension α β σ) : ImportReadPolicy :=
+  ((importReadMetadata? ext.toEnvExtension.idx).map (·.usagePolicy)).getD {}
+
+/--
+Whether a precise declaration reader (`TagDeclarationExtension.isTagged`, `MapDeclarationExtension.find?`,
+`TagAttribute.hasTag`, ...) may read the local part of `ext`'s state raw, for a declaration no import declares: its
+guard is off (no full recording and no offer level, `usageGuardEnabled`), or `ext`'s registration keeps `declKeyed`
+(`usageDeclKeyedMember`), which only a registration the toolchain built every function of keeps, so that the state
+holds the module's own entries alone. Any other extension of
+the reader's type, a workspace's whose import callback puts imported entries in that state, is read through the
+recording `getState` instead (LINUX-2693). It allocates nothing.
+-/
+@[inline] def localStatePrecise (ext : PersistentEnvExtension α β σ) : Bool :=
+  !usageGuardEnabled usageGuardPrecise || usageDeclKeyed ext.toEnvExtension.idx
+
+/-- The registration's entry-key extractor (declaration keys for `declKeyed`, namespace keys for
+`namespaceKeyed`), with the entry type restored. -/
+def entryKey? (ext : PersistentEnvExtension α β σ) : Option (α → Name) :=
+  -- Only registration writes this slot, using this extension's exported entry type.
+  unsafe unsafeCast ((importReadMetadata? ext.toEnvExtension.idx).bind (·.entryKey?))
+
+/-- The registration's keyed reader of its own entries (`registerPersistentEnvExtensionWithPolicy`), with the types
+restored: for an environment `env`, the extension's state `s` in it (as `exportEntriesFn` takes it) and a key `k`,
+exactly the entries of `(ext.exportEntriesFn env s).private` whose key (`entryKey?`) is `k`, in that order, read
+without exporting the others. -/
+def privateEntriesOf? (ext : PersistentEnvExtension α β σ) : Option (Environment → σ → Name → Array α) :=
+  -- Only registration writes this slot, using this extension's entry and state types.
+  unsafe unsafeCast ((importReadMetadata? ext.toEnvExtension.idx).bind (·.privateEntriesOf?))
+
 /--
 Returns the data saved by `ext.exportEntriesFn` when `m` was elaborated. See docs on the function for
 details. When using the module system, `level` can be used to select the level of data to retrieve,
 but is limited to the maximum level actually imported: `exported` on the cmdline and `server` in the
 language server. Higher levels will return the data of the maximum imported level.
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `TagAttribute.hasTag`, `ParametricAttribute.getParamFromExt?`,
+`EnumAttributes.getValue`, `TagDeclarationExtension.isTagged`, `MapDeclarationExtension.find?` and `.contains`,
+`getReducibilityStatusCore`, `getStructureInfo?`, `isDeclMeta`, `declMetaEntriesRaw`, `IR.findInterpDecl` and
+`IR.findInterpDeclBoxed`, `Compiler.LCNF.findExtEntryByName?`, `Compiler.LCNF.Specialize.specCacheEntries`,
+`Environment.getModulePackageByIdxRaw?`, the init-attribute runner (`runInitAttrForMod`,
+`getRegularInitAttrModIdxsRaw`), the usage writers (`ModuleUsage.importedOwnProvides`, `.importedExportedProvides?`,
+`.tableRecord?`, `.TableEntries.ofModule`), `leanir`'s import of IR entries (`LeanIR.lean`), and the import of a scoped
+extension with summaries (`fixScopedRegistrationWithSummariesUnsafe`).
 -/
-def getModuleEntries {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ)
-    (env : Environment) (m : ModuleIdx) (level := OLeanLevel.exported) : Array α :=
+private def getModuleEntriesRaw {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ)
+    (env : Environment) (m : ModuleHandle) (level := OLeanLevel.exported) : Array α :=
   let exts := match level with
     | .exported => env.base.private.extensions
     | _         => env.serverBaseExts
   -- safety: as in `getStateUnsafe`
-  unsafe (ext.toEnvExtension.getStateImpl exts).importedEntries[m]!
+  unsafe (ext.toEnvExtension.getStateImpl exts).importedEntriesRaw[m.idx]!
 
-/-- Retrieves additional IR extension state for the interpreter. -/
-def getModuleIREntries {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ)
-    (env : Environment) (m : ModuleIdx) : Array α :=
+/--
+Retrieves additional IR extension state for the interpreter.
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `IR.findInterpDecl` and `IR.findInterpDeclBoxed`,
+`Compiler.LCNF.findExtEntryByName?`, and the init-attribute runner (`runInitAttrForMod`, `getRegularInitAttrModIdxsRaw`).
+-/
+private def getModuleIREntriesRaw {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ)
+    (env : Environment) (m : ModuleHandle) : Array α :=
   -- safety: as in `getStateUnsafe`
   -- `importedEntries` is empty for extensions without any IR entries
-  unsafe (ext.toEnvExtension.getStateImpl env.base.private.irBaseExts).importedEntries[m]?.getD #[]
+  unsafe (ext.toEnvExtension.getStateImpl env.base.private.irBaseExts).importedEntriesRaw[m.idx]?.getD #[]
 
-@[inline] def addEntry {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment)
+/-- Whether a reader refuses `ext`: its guard is on (`usageGuardEnabled`), and `ext` is not the persistent descriptor
+object registration made for its state index (`EnvExtension.refused`). A copy that keeps the registered name and
+replaces a function (`{ ext with exportEntriesFn := f }`) is refused too: it is another object. -/
+@[inline] def refused {α β σ : Type} (ext : PersistentEnvExtension α β σ) : Bool :=
+  usageGuardEnabled usageGuardPersistent && !usageRegisteredDescriptor ext.toEnvExtension.idx 1 ext
+
+/-- Whether `ext` is certified as a sorted map: the registrar sorts what it exports by first component, for a
+registration fixed while the toolchain initialized (`ExportLayout.sortedMap`), and `ext` is the object registered for
+its slot, asked by address and whether or not reads are recorded. So a wrapper of that object is one
+(`EnumAttributes.ext` of a map's descriptor), and a copy, or any other extension of a map's type, is not. It allocates
+nothing. -/
+def isSortedMap {α β σ : Type} (ext : PersistentEnvExtension α β σ) : Bool :=
+  usageRegisteredDescriptor ext.toEnvExtension.idx 1 ext &&
+    (importReadMetadata? ext.toEnvExtension.idx).any (·.sortedMap)
+
+/-- `isSortedMap` for a writer, which finds an extension by name: also the only one this process ever registered under
+its name, so that the array an import filled by name, the one a reader searched and the one the writer reads are of one
+slot. -/
+def isSoleSortedMap {α β σ : Type} (ext : PersistentEnvExtension α β σ) : Bool :=
+  ext.isSortedMap && registrationsUnder ext.name == 1
+
+/-- Records that a binary search of `ext`'s array of module `m` for `n` returned `x`. A certified sorted map records the
+search. Any other extension of the reader's type, whose arrays nothing says are in order, records a read of the whole
+array, on which any search of it depends. -/
+@[inline] def noteMapFind {α β σ δ : Type} (ext : PersistentEnvExtension α β σ) (m : ModuleHandle) (n : Name) (x : δ) : δ :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name x
+  else if !usageReadsEnabled () then x
+  -- usage selector: loaded; class: exact
+  else if ext.isSortedMap then noteUsageMapFind ext.name n x
+  -- usage selector: loaded; class: exact
+  else noteUsageModule ext.name m.module x
+
+/-- `noteMapFind` for a search that says only whether the array holds `n`. -/
+@[inline] def noteMapContains {α β σ δ : Type} (ext : PersistentEnvExtension α β σ) (m : ModuleHandle) (n : Name)
+    (x : δ) : δ :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name x
+  else if !usageReadsEnabled () then x
+  -- usage selector: loaded; class: exact
+  else if ext.isSortedMap then noteUsageMapContains ext.name n x
+  -- usage selector: loaded; class: exact
+  else noteUsageModule ext.name m.module x
+
+/-- The per-module arrays `ext`'s import callback gets, from the closure's `ess` (one per closure module, at its
+position). A callback not declared pure, whoever registers it, gets only the non-empty ones, in import order: that
+ordered list is exactly what the extension's `whole` answers for, so no property of the callback or of its helpers has
+to be reviewed for what positions or counts it could see. Two kinds of callback get them all: a pure one, which only
+the toolchain registers, and which only builds its state (sealed where it keeps the arrays, `ExportedAxiomsState`), and
+one whose registrant asked for them (`registerPersistentEnvExtensionWithAllArrays`), which records the closure's module
+list (`noteWrapperModules`). A descriptor that is not the object registered for its slot
+(`usageRegisteredDescriptor`) gets them all too, as nothing vouches for its functions; the check does not ask whether
+reads are recorded, so that recording changes no callback's input. Every caller of `addImportedFn` passes this, so that
+a callback never sees two inputs depending on its caller. -/
+def importCallbackInput {α β σ : Type} (ext : PersistentEnvExtension α β σ) (ess : Array (Array α)) :
+    Array (Array α) :=
+  if usageRegisteredDescriptor ext.toEnvExtension.idx 1 ext &&
+      (importReadMetadata? ext.toEnvExtension.idx).any fun m => !m.allArrays && m.usagePolicy.pureImport != some true then
+    ess.filter (!·.isEmpty)
+  else ess
+
+/--
+The entries of `ext` that imported module `m` exports, at `level` (see `getModuleEntriesRaw`). Records a read of `m`'s
+array (`noteUsageModule`) whatever the registration's read policy says: `ImportReadPolicy.moduleEntries` decides only
+whether `ModuleData.entries`, which records more beside it, needs that record. The contribution record answers a read
+of one of the usage writers' own tables with the unvouched marker, as no module row describes them.
+-/
+@[noinline, nospecialize]
+def getModuleEntries {α β σ : Type} [Inhabited σ] {μ : Type} [ModuleRef μ] (ext : PersistentEnvExtension α β σ)
+    (env : Environment) (m : μ) (level := OLeanLevel.exported) : Array α :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name #[] else
+  match ModuleRef.handle? env.header m with
+  | none => #[]
+  | some m =>
+    -- usage selector: loaded; class: exact
+    let env := if usageReadsEnabled () then noteUsageModule ext.name m.module env else env
+    ext.getModuleEntriesRaw env m level
+
+/-- The interpreter's entries of `ext` that imported module `m` exports (`getModuleIREntriesRaw`), recording a read of
+`m`'s IR array (`noteUsageModuleIR`). -/
+@[noinline, nospecialize]
+def getModuleIREntries {α β σ : Type} [Inhabited σ] {μ : Type} [ModuleRef μ] (ext : PersistentEnvExtension α β σ)
+    (env : Environment) (m : μ) : Array α :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name #[] else
+  match ModuleRef.handle? env.header m with
+  | none => #[]
+  | some m =>
+    -- usage selector: ir; class: exact
+    let env := if usageReadsEnabled () then noteUsageModuleIR ext.name m.module env else env
+    ext.getModuleIREntriesRaw env m
+
+/--
+The entries of `ext` that imported module `m` exports with key `key`, in their order. While usage reads are recorded,
+an entry's key is the registration's (`PersistentEnvExtension.entryKey?`), so that no `entryKey` can read one key's
+entries while recording another. The read records the entries of `key` (`noteUsageDecl`) rather than `m`'s whole
+array only when the registration is declaration-keyed and `m` declares `key` (`getModuleHandleFor?`): that record names
+no module, and the usage writer takes the declaring module of `key` for it. For any other key (a namespace, or a
+declaration of another module) and for an extension registered without a key, `entryKey` serving then, it records
+`m`'s whole array (`noteUsageModule`). `entryKey` must be the registration's key, which also serves while nothing is
+recorded. `m` resolves by its module's name (`EnvironmentHeader.ownHandle?`): a module the closure does not have has no
+entries.
+-/
+@[noinline]
+def findModuleEntries {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ) (env : Environment)
+    (m : ModuleHandle) (key : Name) (entryKey : α → Name) : Array α :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name #[] else
+  match env.header.ownHandle? m with
+  | none => #[]
+  | some m =>
+    let entries := ext.getModuleEntriesRaw env m
+    -- the registration's key whenever the guard is on, the offer level's compile too, so that it finds what a full
+    -- recording finds; the notes, and the lookups they need, only with reads on, so that the offer level's read
+    -- allocates what a read with nothing recorded allocates
+    if usageGuardEnabled usageGuardModuleEntries then
+      match ext.entryKey? with
+      | some k =>
+        let found := entries.filter (k · == key)
+        if !usageReadsEnabled () then found else
+        -- `Option.any`, not `== some m`, which would allocate the `some` on every recorded read
+        if ext.usagePolicy.declKeyed && (env.getModuleHandleFor? key).any (· == m) then
+          -- usage selector: loaded; class: exact
+          noteUsageDecl ext.name key found
+        else
+          -- usage selector: loaded; class: exact
+          noteUsageModule ext.name m.module found
+      | none =>
+        let found := entries.filter (entryKey · == key)
+        -- usage selector: loaded; class: exact
+        if !usageReadsEnabled () then found else noteUsageModule ext.name m.module found
+    else
+      entries.filter (entryKey · == key)
+
+@[inline] def recordStateRead {α β σ : Type} (ext : PersistentEnvExtension α β σ)
+    (env : Environment) (forOutput := false) : Environment :=
+  if usageReadsEnabled () then
+    -- usage selector: loaded; class: wholeRead
+    noteUsageState ext.toEnvExtension.idx ext.name (if forOutput then usageStateExporter else usageStatePublic) env
+  else env
+
+/--
+Adds the entry `b` to the extension's local state through its registered `addEntryFn`. Refuses a copy of the
+descriptor (`refused`), whose `addEntryFn` could pass the state's imported data on where no reader records it.
+
+Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
+interpreter runs for reports it.
+-/
+@[noinline, nospecialize] def addEntry {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment)
     (b : β) (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := .anonymous)
     (log : EnvExtension.WriteLog := .missing) : Environment :=
-  ext.toEnvExtension.modifyState (asyncMode := asyncMode) (asyncDecl := asyncDecl) (log := log) env
+  if ext.refused then EnvExtension.refuseDescriptor ext.name env else
+  ext.toEnvExtension.modifyStateRaw (asyncMode := asyncMode) (asyncDecl := asyncDecl) (log := log) env
     fun s =>
     let state   := ext.addEntryFn s.state b;
     { s with state := state }
 
 /--
-Get the current state of the given extension in the given environment. For `genRecorded`, see
-`EnvExtension.getState`.
+`getState` without its record of a read of the extension's imported state (`recordStateRead`).
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `TagAttribute.hasTag`, `ParametricAttribute.getParamFromExt?`,
+`EnumAttributes.getValue`, `isClass`, `getOutParamPositions?`, `getOutLevelParamPositions?`,
+`SimplePersistentEnvExtension.getEntries`, `TagDeclarationExtension.tag` and `.isTagged`, `MapDeclarationExtension.insert`,
+`.find?` and `.contains`, `Environment.registerNamespace`, `Environment.isNamespace`, `getReducibilityStatusCore`,
+`structureState` (`Structure.lean`), `isDeclMeta`, `declMetaEntries`, `declMetaEntriesRaw`,
+`Environment.getModulePackage?`, `IR.exportIREntries`, `IR.findInterpDecl` and `IR.findInterpDeclBoxed`,
+`Compiler.LCNF.findExtEntryByName?`, `Compiler.LCNF.Specialize.findSpecCache?`, `exportedAxiomsState` (`CollectAxioms.lean`),
+`Meta.Match.Extension.getMatcherInfo?`, `ScopedEnvExtension.popScope`, `.activateScoped` and its private `getStateRaw`,
+`indirectModUseIdxs` (`ExtraModUses.lean`), and the usage writers (`ModuleUsage.state`, `.TableEntries.ofModule`;
+`ModuleUsage.LocalCompiled.ofEnv`, `.attrsEnc`, `.compiledNames`, `.entriesEnc`).
 -/
+private def getStateRaw {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ) (env : Environment)
+    (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := .anonymous)
+    (genRecorded := false) : σ :=
+  (ext.toEnvExtension.getStateRaw (asyncMode := asyncMode) (asyncDecl := asyncDecl)
+    (genRecorded := genRecorded) env).state
+
+/-- The refusal of `getState` on a keyed-entries extension (`ImportReadPolicy.keyedEntries`): such an extension's
+entries are read only by key (`KeyedEntriesExtension.findEntries`), and a read of the whole state would be recorded as
+no question describes it. A panic, `fallback` for the read, and a record of the refusal (`noteUsageRefused`), so that no
+compile that was refused a read is kept (PC-S3-entries). -/
+@[noinline] def refuseKeyedState {α : Type} (name : Name) (fallback : α) : α :=
+  have : Inhabited α := ⟨fallback⟩
+  noteUsageRefused name <| panic! s!"environment extension '{name}' holds keyed entries: read them by key \
+    (`KeyedEntriesExtension.findEntries`); `getState` is refused"
+
+/--
+Get the current state of the given extension in the given environment. For `genRecorded`, see
+`EnvExtension.getState`. Records a read of the extension's imported state (`recordStateRead`) when its registration
+says that the state holds imported data. While its guard is on (a full recording, or the offer level), refused for a
+keyed-entries extension (`refuseKeyedState`): its registration's bit (`usageKeyedEntries`), looked up only then and
+without allocating, so that the check leaves a command's heartbeats as they are with nothing recorded.
+-/
+@[noinline]
 def getState {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ) (env : Environment)
     (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := .anonymous)
     (genRecorded := false) : σ :=
-  (ext.toEnvExtension.getState (asyncMode := asyncMode) (asyncDecl := asyncDecl)
-    (genRecorded := genRecorded) env).state
+  if ext.refused then EnvExtension.refuseDescriptor ext.name default else
+  if usageGuardEnabled usageGuardKeyed && usageKeyedEntries ext.toEnvExtension.idx then
+    refuseKeyedState ext.name default else
+  ext.getStateRaw (ext.recordStateRead env) asyncMode asyncDecl genRecorded
 
-/-- Set the current state of the given extension in the given environment. -/
-@[inline] def setState {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment)
+/--
+The arrays of entries that the closure's modules export for `ext`, without the empty ones, in import order. Records a read
+of the extension's imported state (`usageStateWrapper`), whose `whole` answer is this list; the modules' positions and
+the number of modules without entries are not in it, so no read of the closure's module list is recorded.
+
+Not inlined and not specialized (LINUX-2693): its body names a private state primitive, which a copy in other code would
+name too.
+-/
+@[noinline, nospecialize]
+def nonEmptyImportedEntries {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ) (env : Environment) :
+    Array (Array α) :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name #[] else
+  -- usage selector: loaded; class: wholeRead
+  let env := if usageReadsEnabled () then noteUsageState ext.toEnvExtension.idx ext.name usageStateWrapper env else env
+  (ext.toEnvExtension.getStateRaw env).importedEntriesRaw.filter (!·.isEmpty)
+
+/--
+The local part of `ext`'s state for a precise declaration reader that looks up a declaration no import declares
+(`TagDeclarationExtension.isTagged` and `tag`, `MapDeclarationExtension.find?`, `contains` and `insert`,
+`TagAttribute.hasTag`, `ParametricAttribute.getParamFromExt?`, `EnumAttributes.getValue`): read raw when the
+registration keeps the state to the module's own entries (`localStatePrecise`), and otherwise through the recording
+`getState`, which records a read of the extension's imported state (LINUX-2693). Not inlined and not specialized: it
+is an allowed reader of the sealed set (its raw branch), which no compile may copy, and the module-usage census's
+read-site inventory stops its walk here only while this value names the guard and both reads.
+-/
+@[noinline, nospecialize]
+def getLocalState {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ) (env : Environment)
+    (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := .anonymous) : σ :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name default else
+  if ext.localStatePrecise then ext.getStateRaw env (asyncMode := asyncMode) (asyncDecl := asyncDecl)
+  else ext.getState env (asyncMode := asyncMode) (asyncDecl := asyncDecl)
+
+/--
+Set the current state of the given extension in the given environment.
+
+Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
+interpreter runs for reports it.
+-/
+@[noinline, nospecialize] def setState {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment)
     (s : σ) (log : EnvExtension.WriteLog := .missing) : Environment :=
-  ext.toEnvExtension.modifyState (log := log) env fun ps => { ps with state := s }
+  if ext.refused then EnvExtension.refuseDescriptor ext.name env else
+  ext.toEnvExtension.modifyStateRaw (log := log) env fun ps => { ps with state := s }
 
-/-- Modify the state of the given extension in the given environment by applying the given function. -/
-@[inline] def modifyState {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment) (f : σ → σ)
-    (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := Name.anonymous)
+/--
+`modifyState` without its record of a read of the extension's imported state (`recordStateRead`), for an `f` that is
+no caller's code and passes no imported data on.
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `SimplePersistentEnvExtension.setState`, which replaces the state,
+and `ScopedEnvExtension.modifyScopes` and `.addLocalEntry`, whose `f` moves the scope stack or adds an entry through
+the extension's own `addEntry`.
+-/
+@[inline] private def modifyStateRaw {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment)
+    (f : σ → σ) (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := Name.anonymous)
     (bumpGen := true) (log : EnvExtension.WriteLog := .missing) : Environment :=
-  ext.toEnvExtension.modifyState (asyncMode := asyncMode) (asyncDecl := asyncDecl)
+  ext.toEnvExtension.modifyStateRaw (asyncMode := asyncMode) (asyncDecl := asyncDecl)
     (bumpGen := bumpGen) (log := log) env fun ps => { ps with state := f (ps.state) }
+
+/--
+Modify the state of the given extension in the given environment by applying the given function. `f` receives the
+current state, which holds imported data when the registration says so, and can pass that data on where no getter
+records it, for instance into the local entries that a `SimplePersistentEnvExtension` exports; so this records a read
+of the extension's imported state (`recordStateRead`), as `getState` does.
+
+Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
+interpreter runs for reports it.
+-/
+@[noinline, nospecialize] def modifyState {α β σ : Type} (ext : PersistentEnvExtension α β σ) (env : Environment)
+    (f : σ → σ) (asyncMode := ext.toEnvExtension.asyncMode) (asyncDecl : Name := Name.anonymous)
+    (bumpGen := true) (log : EnvExtension.WriteLog := .missing) : Environment :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name env else
+  ext.modifyStateRaw (ext.recordStateRead env) f (asyncMode := asyncMode) (asyncDecl := asyncDecl)
+    (bumpGen := bumpGen) (log := log)
 
 end PersistentEnvExtension
 
@@ -2082,50 +3351,243 @@ structure PersistentEnvExtensionDescr (α β σ : Type) extends PersistentEnvExt
   exportEntriesFn : σ → Array α := useDefaultIfOtherFieldGiven (fun _ => #[]) exportEntriesFnEx
   exportEntriesFnEx := fun _ s => .uniform (exportEntriesFn s)
 
-unsafe def registerPersistentEnvExtensionUnsafe {α β σ : Type} [Inhabited σ] (descr : PersistentEnvExtensionDescr α β σ) : IO (PersistentEnvExtension α β σ) := do
-  let pExts ← persistentEnvExtensionsRef.get
-  if pExts.any (fun ext => ext.name == descr.name) then throw (IO.userError s!"invalid environment extension, '{descr.name}' has already been used")
-  let replay? := descr.replay?.map fun replay =>
-    fun oldState newState newConsts s => { s with state := replay oldState.state newState.state newConsts s.state }
-  let ext ← registerEnvExtension (asyncMode := descr.asyncMode) (replay? := replay?)
-      (name := descr.name) (trackGen := descr.trackGen)
-      (logWrites := descr.logWrites) do
-    let initial ← descr.mkInitial
-    let s : PersistentEnvExtensionState α σ := {
-      importedEntries := #[],
-      state           := initial
-    }
-    pure s
-  let pExt : PersistentEnvExtension α β σ := {
-    toEnvExtension  := ext,
-    name            := descr.name,
-    addImportedFn   := descr.addImportedFn,
-    addEntryFn      := descr.addEntryFn,
-    exportEntriesFn := descr.exportEntriesFnEx,
-    statsFn         := descr.statsFn
-  }
-  persistentEnvExtensionsRef.modify fun pExts => pExts.push (unsafeCast pExt)
-  return pExt
+/-- Registers persistent extension `idx`'s read policy as the set of `noteUsageState` kinds that record
+(`usageStateWrapper`, `usageStatePublic`, `usageStateExporter`), or-ed together with `usageEntriesMember` when
+`ModuleData.entries` records the extension. The native side overwrites the policy of `idx`, so this stays private to
+extension registration, which runs only during initialization: public, it would switch recording off for any
+extension. -/
+@[extern "lean_usage_register_extension"]
+private def registerUsageExtensionNative (idx : @& Nat) (name : @& Name) (policy : UInt8) : BaseIO Unit := pure ()
 
+/-- What one persistent registration fixes: its descriptor, the read policy it asks for, and the functions that policy
+relies on beside the descriptor's. Building one grants nothing: what decides whether the policy holds is when the
+registration was fixed (`fixPersistentRegistration`). -/
+structure PersistentEnvExtensionRegistration (α β σ : Type) where
+  descr              : PersistentEnvExtensionDescr α β σ
+  usagePolicy        : ImportReadPolicy := {}
+  entryKey?          : Option (α → Name) := none
+  exportStateImports : Bool := true
+  privateEntriesOf?  : Option (Environment → σ → Name → Array α) := none
+  /-- Whether the import callback gets one array of entries per closure module, at the module's position, and not only the
+  arrays that hold entries (`PersistentEnvExtension.importCallbackInput`). Any registration may ask: its callback sees
+  more, and its importers record the closure's module list for it. -/
+  allArrays          : Bool := false
+
+/-- What the registrar does to the arrays an extension exports. It says nothing of who asks: a registration fixed after
+the toolchain's start gets the sort, and no certificate (`fixPersistentRegistration`). -/
+inductive ExportLayout : Type → Type → Type 1 where
+  /-- Nothing. -/
+  | asGiven {α β : Type} : ExportLayout α β
+  /-- For an extension of pairs whose readers binary-search a module's array by first component: the registrar sorts
+  each view by it, in `Name.quickLt` order, after the exporter ran, and makes it the entry key. -/
+  | sortedMap {γ : Type} : ExportLayout (Name × γ) (Name × γ)
+
+/-- `r` as the registrar installs it, and whether the registrar sorts its exports. Under `sortedMap` nothing runs on a
+view after the sort, and a key that `r` names is dropped for the one the sort uses. -/
+private def ExportLayout.install {α β σ : Type} : ExportLayout α β → PersistentEnvExtensionRegistration α β σ →
+    PersistentEnvExtensionRegistration α β σ × Bool
+  | .asGiven, r => (r, false)
+  | .sortedMap, r =>
+    let exportEntries := r.descr.exportEntriesFnEx
+    let sort := fun a => Array.qsort a fun a b => Name.quickLt a.1 b.1
+    let descr := { r.descr with
+      exportEntriesFnEx := fun env s =>
+        let e := exportEntries env s
+        { exported := sort e.exported, server := sort e.server, «private» := sort e.«private» } }
+    ({ r with descr, entryKey? := some Prod.fst }, true)
+
+/-- A registration that `fixPersistentRegistration` fixed: `register k` registers its extension for `k`. It vouches for
+nothing, and no function takes one: whether the read policy holds is in the function. A structure, since the compiler
+gives an initialized constant whose type is an arrow parameters and no value (`Compiler.LCNF.toDecl`). -/
+structure FixedRegistration (κ ρ : Type) where
+  register : κ → IO ρ
+
+instance {κ ρ : Type} : Inhabited (FixedRegistration κ ρ) := ⟨⟨fun _ => default⟩⟩
+
+/-- `fixPersistentRegistration`'s code, and the only code that registers a persistent extension. No argument of it, and
+no input of the registration it returns, says whose code the registration is; `layout k` asks for work that this
+function does itself. -/
+@[noinline, nospecialize]
+unsafe def fixPersistentRegistrationUnsafe {κ α β σ ρ : Type} [Inhabited σ]
+    (build : κ → IO (PersistentEnvExtensionRegistration α β σ × (PersistentEnvExtension α β σ → IO ρ)))
+    (layout : κ → ExportLayout α β := fun _ => .asGiven) :
+    IO (FixedRegistration κ ρ) := do
+  -- decided when the registration is fixed, after everything it will run but `k` is supplied, and never again
+  let honoured := (← mintToolchainMark).isSome
+  return FixedRegistration.mk fun k => do
+    let (registration, finish) ← build k
+    let (registration, sorted) := (layout k).install registration
+    let descr := registration.descr
+    let usagePolicy := registration.usagePolicy
+    let pExts ← persistentEnvExtensionsRef.get
+    if pExts.any (fun ext => ext.name == descr.name) then throw (IO.userError s!"invalid environment extension, '{descr.name}' has already been used")
+    -- Both policies key a row by namespace (`extScopes`), and a row is read once per key: one extension cannot have both.
+    if usagePolicy.namespaceKeyed && usagePolicy.scoped then
+      throw (IO.userError s!"invalid environment extension '{descr.name}': its usage policy cannot be both \
+        namespace-keyed and scoped")
+    let (usagePolicy, entryKey?, exportStateImports, privateEntriesOf?) :=
+      if honoured then
+        (usagePolicy, registration.entryKey?, registration.exportStateImports, registration.privateEntriesOf?)
+      else (usagePolicy.strict, none, true, none)
+    let replay? := descr.replay?.map fun replay =>
+      fun oldState newState newConsts s => { s with state := replay oldState.state newState.state newConsts s.state }
+    let ext ← registerEnvExtension (asyncMode := descr.asyncMode) (replay? := replay?)
+        (name := descr.name) (trackGen := descr.trackGen)
+        (logWrites := descr.logWrites) do
+      let initial ← descr.mkInitial
+      let s : PersistentEnvExtensionState α σ := {
+        importedEntriesRaw := #[],
+        state           := initial
+      }
+      pure s
+    let pExt : PersistentEnvExtension α β σ := {
+      toEnvExtension  := ext,
+      name            := descr.name,
+      addImportedFn   := descr.addImportedFn,
+      addEntryFn      := descr.addEntryFn,
+      exportEntriesFn := descr.exportEntriesFnEx,
+      statsFn         := descr.statsFn
+    }
+    unless Internal.isStage0 () do
+      importReadMetadataRef.modify fun metadata =>
+        (metadata ++ .replicate (ext.idx - metadata.size) none).push (some {
+          name := descr.name, usagePolicy, entryKey? := unsafeCast entryKey?
+          privateEntriesOf? := unsafeCast privateEntriesOf?, allArrays := registration.allArrays
+          sortedMap := honoured && sorted })
+    let readsState := usagePolicy.moduleEntries && usagePolicy.stateImports
+    -- The wrapper hands out every module's entries whatever the policy, so its reads always record.
+    unless Internal.isStage0 () do registerUsageExtensionNative ext.idx descr.name <|
+      usageStateWrapper ||| (if usagePolicy.moduleEntries then usageEntriesMember else 0) |||
+        (if readsState then usageStatePublic else 0) ||| (if readsState && exportStateImports then usageStateExporter else 0) |||
+        (if usagePolicy.declKeyed then usageDeclKeyedMember else 0) |||
+        (if usagePolicy.keyedEntries then usageKeyedEntriesMember else 0)
+    persistentEnvExtensionsRef.modify fun pExts => pExts.push (unsafeCast pExt)
+    unless Internal.isStage0 () do EnvExtension.registerUsageDescriptorNative ext.idx 1 pExt
+    finish pExt
+
+/--
+Fixes a registration: its `register` registers the extension `build` describes for each `k` it is given, and hands it to
+the continuation `build` returns with it.
+
+Whether a read policy's relaxed flags, the entry key, `exportStateImports := false` and the keyed reader hold is decided
+here, once, by when this runs: they hold for a registration fixed while the toolchain itself initializes
+(`mintToolchainMark`), and any other gets the strict policy (`ImportReadPolicy.strict`). So a reviewed helper that a
+workspace may call after that fixes its registration in a `builtin_initialize`, and what a caller of the helper, or
+whoever reaches the stored registration by its private name, can still choose is `k` alone. No function the import runs
+may come from `k` (`tests/elab/sealedDataCensus.lean`, check 9): `k` is the extension's name, a phase, a setting, or a
+function that only its exporter runs, over a state that holds no imported entry (LINUX-2693).
+
+Where `layout k` is `.sortedMap` the registrar sorts every view the extension exports, last, and a registration fixed
+while the toolchain initializes is certified as a sorted map (`PersistentEnvExtension.isSortedMap`); no other is.
+-/
+@[implemented_by fixPersistentRegistrationUnsafe]
+opaque fixPersistentRegistration {κ α β σ ρ : Type} [Inhabited σ]
+    (build : κ → IO (PersistentEnvExtensionRegistration α β σ × (PersistentEnvExtension α β σ → IO ρ)))
+    (layout : κ → ExportLayout α β := fun _ => .asGiven) :
+    IO (FixedRegistration κ ρ)
+
+@[noinline, nospecialize]
+unsafe def registerPersistentEnvExtensionWithPolicyUnsafe {α β σ : Type} [Inhabited σ]
+    (descr : PersistentEnvExtensionDescr α β σ) (usagePolicy : ImportReadPolicy := {})
+    (entryKey? : Option (α → Name) := none) (exportStateImports : Bool := true)
+    (mark? : Option ToolchainMark := none) (privateEntriesOf? : Option (Environment → σ → Name → Array α) := none) :
+    IO (PersistentEnvExtension α β σ) := do
+  -- a mark says nothing about whose functions `descr` holds, so it is accepted, for its callers' sources, and not read
+  let _ := mark?
+  let registration ← fixPersistentRegistrationUnsafe (κ := Unit) (α := α) (β := β) (σ := σ) (ρ := PersistentEnvExtension α β σ)
+    fun _ => return ({ descr, usagePolicy, entryKey?, exportStateImports, privateEntriesOf? }, fun ext => return ext)
+  registration.register ()
+
+/-- Registers a persistent extension with imported-read metadata kept outside its native layout.
+`entryKey?` supplies declaration keys for `usagePolicy.declKeyed` and namespace keys for
+`usagePolicy.namespaceKeyed`. Set `exportStateImports` to false only when the exporter is proved not
+to inspect imported sigma; its own getter calls and deferred computations still record reads. `privateEntriesOf?` is
+the keyed reader `PersistentEnvExtension.privateEntriesOf?` returns: given `env`, a state `s` and a key `k`, exactly
+the entries of `(descr.exportEntriesFnEx env s).private` whose key is `k`, in that order; the usage writer answers a
+command's question about one key with it instead of exporting the whole state. The relaxed flags, the key,
+`exportStateImports := false` and the keyed reader hold only for a call made while the toolchain initializes
+(`fixPersistentRegistration`); `mark?` has no effect. -/
+@[implemented_by registerPersistentEnvExtensionWithPolicyUnsafe]
+opaque registerPersistentEnvExtensionWithPolicy {α β σ : Type} [Inhabited σ]
+  (descr : PersistentEnvExtensionDescr α β σ) (usagePolicy : ImportReadPolicy := {})
+  (entryKey? : Option (α → Name) := none) (exportStateImports : Bool := true)
+  (mark? : Option ToolchainMark := none) (privateEntriesOf? : Option (Environment → σ → Name → Array α) := none) :
+  IO (PersistentEnvExtension α β σ)
+
+unsafe def registerPersistentEnvExtensionUnsafe {α β σ : Type} [Inhabited σ] (descr : PersistentEnvExtensionDescr α β σ) : IO (PersistentEnvExtension α β σ) :=
+  registerPersistentEnvExtensionWithPolicyUnsafe descr
+
+/-- `registerPersistentEnvExtensionWithPolicy` with the default read policy. Its signature is upstream's, so that a
+caller's term does not change with this fork (an added default argument would be elaborated into every caller). -/
 @[implemented_by registerPersistentEnvExtensionUnsafe]
 opaque registerPersistentEnvExtension {α β σ : Type} [Inhabited σ] (descr : PersistentEnvExtensionDescr α β σ) : IO (PersistentEnvExtension α β σ)
+
+@[noinline, nospecialize]
+unsafe def registerPersistentEnvExtensionWithAllArraysUnsafe {α β σ : Type} [Inhabited σ]
+    (descr : PersistentEnvExtensionDescr α β σ) : IO (PersistentEnvExtension α β σ) := do
+  let registration ← fixPersistentRegistrationUnsafe (κ := Unit) (α := α) (β := β) (σ := σ) (ρ := PersistentEnvExtension α β σ)
+    fun _ => return ({ descr, allArrays := true }, fun ext => return ext)
+  registration.register ()
+
+/-- `registerPersistentEnvExtension` for an import callback (`addImportedFn`) that depends on where the modules of the
+import closure stand or on how many there are: it gets one array of entries per module, at the module's position, where
+any other callback gets only the arrays that hold entries. A module that imports the extension is then compiled again
+whenever a module joins, leaves or moves in its import closure. -/
+@[implemented_by registerPersistentEnvExtensionWithAllArraysUnsafe]
+opaque registerPersistentEnvExtensionWithAllArrays {α β σ : Type} [Inhabited σ] (descr : PersistentEnvExtensionDescr α β σ) : IO (PersistentEnvExtension α β σ)
+
+/--
+Fills the `ModuleData` prefix tree fields from the corresponding arrays, the one over the extra
+constants only if `extraTrie`. Done centrally just before saving so that no `ModuleData` producer
+can leave them inconsistent.
+-/
+private def ModuleData.setupTries (data : ModuleData) (extraTrie : Bool) : ModuleData :=
+  { data with
+    constTrie      := .ofArrays data.constNames data.constants
+    extraConstTrie := if extraTrie then .ofNames data.extraConstNames else default }
+
+private unsafe def saveModuleDataRegionUnsafe (fname : System.FilePath) (mod : Name) (data : ModuleData)
+    (prev : Option Compactor) : IO Compactor :=
+  CompactedRegion.save fname mod data #[] prev
+
+/-- `CompactedRegion.save` of a module data part, a declaration of its own for the reason `modifyStateExts` gives. -/
+@[implemented_by saveModuleDataRegionUnsafe]
+private opaque saveModuleDataRegion (fname : System.FilePath) (mod : Name) (data : ModuleData)
+    (prev : Option Compactor) : IO Compactor
+
+private unsafe def readModuleDataRegionUnsafe (fname : System.FilePath) (depRegions : Array CompactedRegion) :
+    IO (ModuleData × CompactedRegion) :=
+  CompactedRegion.read fname depRegions
+
+/-- `CompactedRegion.read` of a module data part, a declaration of its own for the reason `modifyStateExts` gives. -/
+@[implemented_by readModuleDataRegionUnsafe]
+private opaque readModuleDataRegion (fname : System.FilePath) (depRegions : Array CompactedRegion) :
+    IO (ModuleData × CompactedRegion)
 
 /--
 Stores each given module data in the respective file name. Objects shared with prior parts are not
 duplicated. Thus the data cannot be loaded with individual `readModuleData` calls but must loaded by
 passing (a prefix of) the file names to `readModuleDataParts`. `mod` is used to determine an
-arbitrary but deterministic base address for `mmap`.
+arbitrary but deterministic base address for `mmap`. Unless `extraTries`, the parts carry no prefix
+tree over their extra constants.
 -/
-def saveModuleDataParts (mod : Name) (parts : Array (System.FilePath × ModuleData)) : IO Unit := do
+@[noinline]
+def saveModuleDataParts (mod : Name) (parts : Array (System.FilePath × ModuleData))
+    (extraTries := true) : IO Unit := do
+  /- The tries must be added to all parts before the first save: the chained compactor tracks
+     already-compacted objects by address, so objects reachable from earlier parts must stay alive
+     until the last save lest reused addresses alias stale compactor entries. -/
+  let parts := parts.map fun (fname, data) => (fname, data.setupTries extraTries)
   let mut cs : Option Compactor := none
   for h : i in [:parts.size] do
     let (fname, data) := parts[i]
-    cs := some (← unsafe CompactedRegion.save fname mod data #[] cs)
+    cs := some (← saveModuleDataRegion fname mod data cs)
 
 /--
 Loads the module data from the given file names. The files must be (a prefix of) the result of a
 `saveModuleDataParts` call.
 -/
+@[noinline]
 def readModuleDataParts (fnames : Array System.FilePath) :
     IO (Array (ModuleData × CompactedRegion)) := do
   let mut depRegions : Array CompactedRegion := #[]
@@ -2136,9 +3598,11 @@ def readModuleDataParts (fnames : Array System.FilePath) :
     depRegions := depRegions.push part.2
   return result
 
+@[noinline]
 def saveModuleData (fname : System.FilePath) (mod : Name) (data : ModuleData) : IO Unit := do
-  let _ ← unsafe CompactedRegion.save fname mod data #[] none
+  let _ ← unsafe CompactedRegion.save fname mod (data.setupTries (extraTrie := true)) #[] none
 
+@[noinline]
 def readModuleData (fname : @& System.FilePath) : IO (ModuleData × CompactedRegion) :=
   unsafe CompactedRegion.read fname #[]
 
@@ -2174,19 +3638,56 @@ set_option compiler.ignoreBorrowAnnotation true in
 private opaque getIRExtraConstNames (env : Environment) (level : OLeanLevel) (includeDecls := false) : Array Name
 
 /--
+The entries of `ext` that the current module's `.olean` files export at each level (`writeModule`).
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: `declMetaExportedEntries` and the usage writer's export probes
+(`ModuleUsage.TableEntries.ofExports`, `ModuleUsage.ownReadDigests`).
+-/
+private def PersistentEnvExtension.exportedEntriesRaw {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension α β σ)
+    (env : Environment) : OLeanEntries (Array α) :=
+  let asyncMode := match ext.toEnvExtension.asyncMode with
+    | .async _ => .sync
+    | m => m
+  ext.exportEntriesFn env (ext.getStateRaw (asyncMode := asyncMode) env)
+
+/-- Public exporters can inspect imported sigma just like any other state callback. -/
+@[noinline]
+def PersistentEnvExtension.exportedEntries {α β σ : Type} [Inhabited σ]
+    (ext : PersistentEnvExtension α β σ) (env : Environment) : OLeanEntries (Array α) :=
+  if ext.refused then EnvExtension.refuseDescriptor ext.name default else
+  ext.exportedEntriesRaw (ext.recordStateRead env)
+
+/-- Only registrations whose exporter consumes local entries may omit the sigma observation.
+User code inside the exporter still runs with all recorders active.
+
+A copy in the table of registered extensions is refused in the record alone, so that neither the module nor an importer
+is ever kept: the copy's exporter runs, and the module's files hold the entries that they hold when nothing is recorded
+(LINUX-2693). It raises no panic (`EnvExtension.refuseDescriptor`), as nothing is lost. -/
+@[noinline]
+def PersistentEnvExtension.exportedEntriesForOutput {α β σ : Type} [Inhabited σ]
+    (ext : PersistentEnvExtension α β σ) (env : Environment) : OLeanEntries (Array α) :=
+  if ext.refused then noteUsageRefused ext.name <| ext.exportedEntriesRaw env else
+  ext.exportedEntriesRaw (ext.recordStateRead (forOutput := true) env)
+
+/-- An extension's registered object, with the arrays it exported already. -/
+private abbrev DoneExport :=
+  PersistentEnvExtension EnvExtensionEntry EnvExtensionEntry EnvExtensionState × OLeanEntries (Array EnvExtensionEntry)
+
+/--
 Compute extension entries for all levels at once by calling `exportEntriesFn` once per extension.
 Returns an `OLeanEntries` of arrays mapping extension names to their exported data.
+
+An extension in `exports` is not exported again: an exporter can return another array the second time, and the usage
+records describe the first (LINUX-2693). It is found by the address of its object: a copy has the same name and slot.
 -/
-private def computeExtEntries (env : Environment) :
+private def computeExtEntries (env : Environment) (exports : Array DoneExport := #[]) :
     IO (OLeanEntries (Array (Name × Array EnvExtensionEntry))) := do
   let pExts ← persistentEnvExtensionsRef.get
-  let allEntries := pExts.map fun pExt =>
-    let asyncMode := match pExt.toEnvExtension.asyncMode with
-      | .async _ => .sync
-      | m => m
-    let state := pExt.getState (asyncMode := asyncMode) env
-    let oe := pExt.exportEntriesFn env state
-    (pExt.name, oe)
+  let allEntries := pExts.map fun pExt => (pExt.name,
+    match exports.find? fun (x : DoneExport) => unsafe ptrEq x.1 pExt with
+    | some (_, entries) => entries
+    | none => pExt.exportedEntriesForOutput env)
   let filterNonEmpty (level : OLeanLevel) :=
     allEntries.filterMap fun (name, oe) => do
       let ents := oe.get level
@@ -2223,7 +3724,7 @@ def mkModuleData (env : Environment) (level : OLeanLevel := .private)
   let constNames := constants.map (·.name)
   return { env.header with
     extraConstNames := getIRExtraConstNames env level
-    constNames, constants, entries
+    constNames, constants, entriesSealed := .mk entries
   }
 
 set_option compiler.ignoreBorrowAnnotation true in
@@ -2233,19 +3734,26 @@ private opaque exportIREntries (env : Environment) : Array (Name × Array EnvExt
 private def mkIRData (env : Environment) : ModuleData :=
   -- TODO: should we use a more specific/efficient data format for IR?
   { env.header with
-    entries := exportIREntries env
+    entriesSealed := .mk (exportIREntries env)
     constants := default
     constNames := default
     -- make sure to include all names in case only `.ir` is loaded
     extraConstNames := getIRExtraConstNames env .private (includeDecls := true)
   }
 
-def writeModule (env : Environment) (fname : System.FilePath) (writeIR := true) : IO Unit := do
+/-- `writeModule`, with the arrays that `computeExtEntries` takes. Not inlined and not specialized, as `writeModule`. -/
+@[noinline, nospecialize]
+private def writeModuleWith (env : Environment) (fname : System.FilePath) (writeIR : Bool) (exports : Array DoneExport) :
+    IO Unit := do
+  let extEntries ← computeExtEntries env exports
   if env.header.isModule then
-    let extEntries ← computeExtEntries env
     let mkPart (level : OLeanLevel) :=
       return (level.adjustFileName fname, (← mkModuleData env level extEntries))
-    saveModuleDataParts env.mainModule #[
+    -- Importers take the extra constants of a `module` from its IR parts; one that lacks them
+    -- builds the prefix tree from the part's `extraConstNames` (see `ImportedModule.irData?`). A
+    -- stored tree would lie between a part's constant tree and its root object, which every import
+    -- reads, and so cost a page fault per imported module.
+    saveModuleDataParts env.mainModule (extraTries := false) #[
       (← mkPart .exported),
       (← mkPart .server),
       (← mkPart .private)]
@@ -2256,7 +3764,14 @@ def writeModule (env : Environment) (fname : System.FilePath) (writeIR := true) 
         (fname.withExtension "ir.sig", default),  -- to be filled by leanir instead
         (fname.withExtension "ir", irData)]
   else
-    saveModuleData fname env.mainModule (← mkModuleData env)
+    saveModuleData fname env.mainModule (← mkModuleData env (extEntries? := some extEntries))
+
+/-- Writes the module's `.olean` files. Not inlined and not specialized (LINUX-2693): its body calls `mkIRData`, which
+reads the IR entries through a private native alias of a member of the sealed-reader set
+(`Lean.sealedDataReaders`), and a copy of it in other code would name that reader. -/
+@[noinline, nospecialize]
+def writeModule (env : Environment) (fname : System.FilePath) (writeIR := true) : IO Unit :=
+  writeModuleWith env fname writeIR #[]
 
 /--
 Construct a mapping from persistent extension name to extension index at the array of persistent extensions.
@@ -2278,16 +3793,16 @@ private def setImportedEntries (states : Array EnvExtensionState) (mods : Array 
   for extDescr in extDescrs[startingAt...*] do
     -- safety: as in `modifyState`
     states := unsafe extDescr.toEnvExtension.modifyStateImpl states fun s =>
-      { s with importedEntries := .replicate mods.size #[] }
+      { s with importedEntriesRaw := .replicate mods.size #[] }
   /- For each module `mod`, and `mod.entries`, if the extension name is one of the extensions after `startingAt`, set `entries` -/
   let extNameIdx ← mkExtNameMap startingAt
   for h : modIdx in *...mods.size do
     let mod := mods[modIdx]
-    for (extName, entries) in mod.entries do
+    for (extName, entries) in mod.entriesRaw do
       if let some entryIdx := extNameIdx[extName]? then
         -- safety: as in `modifyState`
         states := unsafe extDescrs[entryIdx]!.toEnvExtension.modifyStateImpl states fun s =>
-          { s with importedEntries := s.importedEntries.set! modIdx entries }
+          { s with importedEntriesRaw := s.importedEntriesRaw.set! modIdx entries }
   return states
 
 /--
@@ -2301,13 +3816,13 @@ private def setImportedIREntries (states : Array EnvExtensionState) (mods : Arra
   let extNameIdx ← mkExtNameMap 0
   for h : modIdx in *...mods.size do
     let mod := mods[modIdx]
-    for (extName, entries) in mod.entries do
+    for (extName, entries) in mod.entriesRaw do
       if let some entryIdx := extNameIdx[extName]? then
         -- safety: as in `modifyState`
         states := unsafe extDescrs[entryIdx]!.toEnvExtension.modifyStateImpl states fun s =>
           let importedEntries :=
-            if s.importedEntries.isEmpty then .replicate mods.size #[] else s.importedEntries
-          { s with importedEntries := importedEntries.set! modIdx entries }
+            if s.importedEntriesRaw.isEmpty then .replicate mods.size #[] else s.importedEntriesRaw
+          { s with importedEntriesRaw := importedEntries.set! modIdx entries }
   return states
 
 set_option compiler.ignoreBorrowAnnotation true in
@@ -2345,10 +3860,34 @@ where
       let extDescr := pExtDescrs[i]
       -- Use `sync` to avoid `async` checks; there is only one environment branch at this point
       -- anyway.
-      let s := extDescr.toEnvExtension.getState (asyncMode := .sync) env
+      let s := extDescr.toEnvExtension.getStateRaw (asyncMode := .sync) env
       let prevSize := (← persistentEnvExtensionsRef.get).size
       let prevAttrSize ← getNumBuiltinAttributes
-      let newState ← extDescr.addImportedFn s.importedEntries { env := env, opts := opts }
+      -- A callback that is not declared pure (`ImportReadPolicy.pureImport`) can reach the importer whatever the
+      -- importer reads, by throwing, say, on an entry: the import records a read of the extension's imported entries
+      -- (imported-read recording is on, `Elab.processHeaderCore`). It gets the non-empty arrays alone
+      -- (`importCallbackInput`), which that read answers for; one whose registrant asked for an array per closure module
+      -- also records the closure's module list (`noteWrapperModules`). A whole cross-module table (`moduleEntries`
+      -- false) needs none: the closure digest covers it for every reader.
+      -- The slot's policy holds for the registered object alone. A copy put in its place (`persistentEnvExtensionsRef`
+      -- is public) runs functions of its own and may put the original back before the module is saved, so the import
+      -- records the refusal before it runs one, which keeps no compile of the module, and reads the list and the state,
+      -- under the name registered for the slot (LINUX-2693).
+      -- the refusal whenever its guard is on, the offer level's compile too; the notes record only with reads on
+      let cbEnv ← if !usageGuardEnabled usageGuardImportCallback then pure env else if extDescr.refused then do
+          let name := (((← EnvExtension.envExtensionsRef.get)[extDescr.toEnvExtension.idx]?).map (·.name)).getD extDescr.name
+          -- usage selector: closure; class: wholeRead
+          pure <| noteModuleList <| noteUsageRefused name <|
+            -- usage selector: loaded; class: wholeRead
+            noteUsageState extDescr.toEnvExtension.idx name usageStateWrapper env
+        else if !usageReadsEnabled () then pure env
+        else pure <| if !(importReadMetadata? extDescr.toEnvExtension.idx).any fun m =>
+            m.usagePolicy.pureImport == some true || !m.usagePolicy.moduleEntries then
+          noteWrapperModules (callbackOnly := true) extDescr.toEnvExtension.idx <|
+            -- usage selector: loaded; class: wholeRead
+            noteUsageState extDescr.toEnvExtension.idx extDescr.name usageStateWrapper env else env
+      let newState ←
+        extDescr.addImportedFn (extDescr.importCallbackInput s.importedEntriesRaw) { env := cbEnv, opts := opts }
       -- unlogged: nothing has been recorded against this environment yet
       let mut env := extDescr.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env
         { s with state := newState }
@@ -2356,7 +3895,16 @@ where
         -- Run `[init]` attributes now. We do this after `setState` so `runInitAttrs` can access
         -- `getModule(IR)Entries` but we should also do it before attempting to run user-defined
         -- extensions further down in `pExtDescrs` so they can access initialized declarations.
-        runInitAttrs env opts
+        -- `runInitAttrs` picks the initializers to run from every imported module's entries of this extension, its
+        -- loaded and its IR arrays, read unrecorded, and what they do reaches every importer: so the module records a
+        -- read of all those entries, as of this extension's whole state through each kind of array
+        -- (imported-read recording is on, `Elab.processHeaderCore`).
+        let initEnv := if usageReadsEnabled () then
+          -- usage selector: loaded; class: wholeRead
+          noteUsageState extDescr.toEnvExtension.idx extDescr.name usageStateWrapper
+            -- usage selector: ir; class: wholeRead
+            (noteUsageStateIR extDescr.name env) else env
+        runInitAttrs initEnv opts
       env ← ensureExtensionsArraySize env
       if (← persistentEnvExtensionsRef.get).size > prevSize || (← getNumBuiltinAttributes) > prevAttrSize then
         -- This branch is executed when `pExtDescrs[i]` is the extension associated with the `init` attribute, and
@@ -2409,7 +3957,10 @@ The module data that should be used for accessing IR for interpretation (lean) o
 (leanir; loadIRSig = true). -/
 private def ImportedModule.irData? (self : ImportedModule) (loadIRSig : Bool := false) : Option ModuleData :=
   if self.irParts.isEmpty || !self.mainModule?.any (·.isModule) then
-    self.mainModule?
+    -- the `.olean` parts of a `module` carry no prefix tree over their extra constants (see
+    -- `writeModule`)
+    self.mainModule?.map fun data =>
+      if data.isModule then { data with extraConstTrie := .ofNames data.extraConstNames } else data
   else
     -- leanir: for `import all` modules, use `.ir`; otherwise prefer `.ir.sig`
     if !loadIRSig || self.importAll then
@@ -2420,6 +3971,9 @@ private def ImportedModule.irData? (self : ImportedModule) (loadIRSig : Bool := 
 structure ImportState where
   private moduleNameMap : Std.HashMap Name ImportedModule := {}
   private moduleNames   : Array Name := #[]
+  /-- Each module whose files the walk found through the search path (`findOLean`) because `importArts` named no
+  files of it, in the order it did. -/
+  searchLoads : Array Name := #[]
 deriving Inhabited
 
 /-- Bumps all modules' `isExported` flag to true, intended for use in `shake` only. -/
@@ -2430,9 +3984,9 @@ def ImportState.markAllExported (self : ImportState) : ImportState := Id.run do
       self := { self with moduleNameMap := self.moduleNameMap.insert k { v with isExported := true } }
   return self
 
-def throwAlreadyImported (s : ImportState) (const2ModIdx : Std.HashMap Name ModuleIdx) (modIdx : Nat) (cname : Name) : IO α := do
+def throwAlreadyImported (s : ImportState) (prevModIdx modIdx : Nat) (cname : Name) : IO α := do
   let modName := s.moduleNames[modIdx]!
-  let constModName := s.moduleNames[const2ModIdx[cname]!.toNat]!
+  let constModName := s.moduleNames[prevModIdx]!
   throw <| IO.userError s!"import {modName} failed, environment already contains '{cname}' from {constModName}"
 
 abbrev ImportStateM := StateRefT ImportState IO
@@ -2440,48 +3994,106 @@ abbrev ImportStateM := StateRefT ImportState IO
 @[inline] nonrec def ImportStateM.run (x : ImportStateM α) (s : ImportState := default) : IO (α × ImportState) :=
   x.run s
 
-private def readModuleDataPartsOfMod (mod : Name) : IO (Array (ModuleData × CompactedRegion)) := do
-  let mFile ← findOLean mod
-  unless (← mFile.pathExists) do
-    throw <| IO.userError s!"object file '{mFile}' of module {mod} does not exist"
-  let main ← unsafe CompactedRegion.read (α := ModuleData) mFile #[]
+/--
+Loads every `.olean` part of the module whose `.olean` is `mFile`, as an import does: for a `module` file, also its
+`.olean.server` and `.olean.private`.
+-/
+@[noinline]
+def readModuleDataPartsOfFile (mFile : System.FilePath) : IO (Array (ModuleData × CompactedRegion)) := do
+  let main ← readModuleDataRegion mFile #[]
   if !main.1.isModule then
     return #[main]
   -- Opportunistically load all available parts.
   -- Necessary because the import level may be upgraded a later import.
   let sFile := OLeanLevel.server.adjustFileName mFile
-  let server ← unsafe CompactedRegion.read (α := ModuleData) sFile #[main.2]
+  let server ← readModuleDataRegion sFile #[main.2]
   let pFile := OLeanLevel.private.adjustFileName mFile
-  let priv ← unsafe CompactedRegion.read (α := ModuleData) pFile #[main.2, server.2]
+  let priv ← readModuleDataRegion pFile #[main.2, server.2]
   return #[main, server, priv]
 
-private def readIRPartsOfMod (mod : Name) : IO (Array (ModuleData × CompactedRegion)) := do
+private def readModuleDataPartsOfMod (mod : Name) : IO (Array (ModuleData × CompactedRegion)) := do
   let mFile ← findOLean mod
+  try
+    readModuleDataPartsOfFile mFile
+  catch e =>
+    -- Asked only after a failure: a look at each file before it is opened costs an import of thousands of modules.
+    unless (← mFile.pathExists) do
+      throw <| IO.userError s!"object file '{mFile}' of module {mod} does not exist"
+    throw e
+
+/-- The IR parts of the module whose `.olean` is `mFile`: its `.ir.sig` and `.ir`, or none where it has no `.ir.sig`. -/
+private def readIRPartsOfFile (mFile : System.FilePath) : IO (Array (ModuleData × CompactedRegion)) := do
   let irSigFile := mFile.withExtension "ir.sig"
   -- TODO: we don't (necessarily) know whether the module is a `module` or not, but file existence
   -- checks are not great in the face of module-ness changes
-  unless (← irSigFile.pathExists) do
-    return #[]
-  let irSig ← unsafe CompactedRegion.read (α := ModuleData) irSigFile #[]
+  let irSig ← try
+      readModuleDataRegion irSigFile #[]
+    catch e =>
+      unless (← irSigFile.pathExists) do
+        return #[]
+      throw e
   -- Opportunistically load all available parts.
   -- Necessary because the import level may be upgraded a later import.
   let irFile := mFile.withExtension "ir"
-  let ir ← unsafe CompactedRegion.read (α := ModuleData) irFile #[irSig.2]
+  let ir ← readModuleDataRegion irFile #[irSig.2]
   return #[irSig, ir]
+
+private def readIRPartsOfMod (mod : Name) : IO (Array (ModuleData × CompactedRegion)) := do
+  readIRPartsOfFile (← findOLean mod)
+
+/--
+The `.olean` of the toolchain module `mod` under `libDir`, the `lib/lean` of the `lean` that runs, by its name
+(`ModuleSetup.toolchainByName?`): no search path is looked at, so no library directory of a build can shadow it.
+-/
+private def toolchainOLean (libDir : System.FilePath) (mod : Name) : System.FilePath :=
+  modToFilePath libDir mod "olean"
+
+/-- The error of a module that the setup does not name and the toolchain's `lib/lean` has no `.olean` of. -/
+private def notInToolchain (mod : Name) (libDir : System.FilePath) (e : IO.Error) : IO.Error :=
+  IO.userError s!"module {mod} is not in the setup's importArts, which names every workspace module the compile \
+    loads, and the toolchain's {libDir} has no .olean of it that loads: {e}"
+
+/-- The search loads of the header phase (`headerSearchLoads?`): `none` until the process's first `importModules`. -/
+private builtin_initialize headerSearchLoadsRef : IO.Ref (Option (Array Name)) ← IO.mkRef none
+
+/--
+Each module whose `.olean` or IR parts the header phase's import loader (the process's first `importModules`, which
+imports the module's header) found through the search path (`findOLean`) because `importArts` named no files of it, in
+the order it did; `none` if the process ran no import. A module the setup's `importArts` names never appears: its files
+come from there. A later `importModules`, by compile-time code, is not the header phase: its file reads are the read
+record's to observe.
+-/
+def headerSearchLoads? : BaseIO (Option (Array Name)) := headerSearchLoadsRef.get
+
+/--
+The error of a load the setup forbids: under `ModuleSetup.importArtsComplete`, `importArts` names every module the
+compile loads, so a module it does not name is never looked for on the search path.
+-/
+private def notInImportArts (mod : Name) : IO.Error :=
+  IO.userError s!"module {mod} is not in the setup's importArts, which names every module the compile loads \
+    (importArtsComplete): it is not looked for on the search path"
 
 partial def importModulesCore
     (imports : Array Import) (globalLevel : OLeanLevel := .private)
     (arts : NameMap ImportArtifacts := {}) (isExported : Bool := globalLevel < .private)
     -- leanir: ensure (at least) `.ir.sig` is loaded for every module with data; also ignore `meta`
     -- on imports
-    (loadIRSig : Bool := false) :
+    (loadIRSig : Bool := false)
+    -- `ModuleSetup.importArtsComplete`: every module the walk loads must be in `arts`
+    (artsComplete : Bool := false)
+    -- `ModuleSetup.toolchainByName?`, with `artsComplete`: a module `arts` does not name is the toolchain's, loaded by
+    -- its name from this `lib/lean`
+    (toolchainLibDir? : Option System.FilePath := none) :
     ImportStateM Unit := do
   go imports (importAll := true) (isExported := isExported) (needsData := true) (needsIRTrans := false)
-  if globalLevel < .private then
-    for i in imports do
-      if let some mod := (← get).moduleNameMap[i.module]?.bind (·.mainModule?) then
-        if !mod.isModule then
-          throw <| IO.userError s!"cannot import non-`module` {i.module} from `module`"
+  -- Every root reads each direct import's header kind: a `module` root rejects a plain one here, and
+  -- `checkImportConflicts` counts a plain one as having imported everything privately (`privGlobal`)
+  for i in imports do
+    if let some mod := (← get).moduleNameMap[i.module]?.bind (·.mainModule?) then
+      -- usage selector: closure; class: exact
+      let isModule := noteModuleHeaderKind i.module mod.isModule
+      if !isModule && globalLevel < .private then
+        throw <| IO.userError s!"cannot import non-`module` {i.module} from `module`"
 /-
 When the module system is disabled for the root, we import all transitively referenced modules and
 ignore any module system annotations on the way.
@@ -2599,7 +4211,13 @@ where
       -- Producer (e.g., Lake) should limit parts to the proper import level.
       let fnames := arts.oleanParts (inServer := globalLevel ≥ .server)
       readModuleDataParts fnames
+    else if artsComplete then
+      -- Only with `toolchainByName?`: the toolchain's module, by its name, never through the search path
+      let some libDir := toolchainLibDir? | throw (notInImportArts i.module)
+      try readModuleDataPartsOfFile (toolchainOLean libDir i.module)
+      catch e => throw (notInToolchain i.module libDir e)
     else
+      modify fun s => { s with searchLoads := s.searchLoads.push i.module }
       readModuleDataPartsOfMod i.module
   -- .ir.sig + .ir (optional)
   loadIR i := do
@@ -2607,7 +4225,12 @@ where
       -- Opportunistically load all available parts.
       -- Producer (e.g., Lake) should limit parts to the proper import level.
       readModuleDataParts arts.irParts
+    else if artsComplete then
+      let some libDir := toolchainLibDir? | throw (notInImportArts i.module)
+      try readIRPartsOfFile (toolchainOLean libDir i.module)
+      catch e => throw (notInToolchain i.module libDir e)
     else
+      modify fun s => { s with searchLoads := s.searchLoads.push i.module }
       readIRPartsOfMod i.module
 
 /--
@@ -2630,7 +4253,7 @@ and theorems are (mostly) opaque in Lean. For `Acc.rec`, we may unfold theorems
 during type-checking, but we are assuming this is not an issue in practice,
 and we are planning to address this issue in the future.
 -/
-private def subsumesInfo (constMap : Std.HashMap Name ConstantInfo) (cinfo₁ cinfo₂ : ConstantInfo) : Bool :=
+private def subsumesInfo (find? : Name → Option ConstantInfo) (cinfo₁ cinfo₂ : ConstantInfo) : Bool :=
   cinfo₁.name == cinfo₂.name &&
     cinfo₁.type == cinfo₂.type &&
     cinfo₁.levelParams == cinfo₂.levelParams &&
@@ -2657,7 +4280,7 @@ where
       let .forallE (body := body) .. := ty | return false
       ty := body
     let .const n .. := ty.getAppFn | return false
-    let some decl := constMap[n]? | return false
+    let some decl := find? n | return false
     let mut p := decl.type
     for _ in 0...ty.getAppNumArgs do
       let .forallE (body := body) .. := p | return false
@@ -2665,10 +4288,107 @@ where
     p.isProp
 
 /--
+Picks the entry stored for a name declared by several modules from the candidate entries, given in
+module order: a later declaration replaces the first one if it subsumes it. Conflicts have been ruled out by `checkImportConflicts` before.
+-/
+private def resolveImportedEntry (find? : Name → Option ConstantInfo)
+    (entries : Array (ConstantInfo × Nat)) : Option (ConstantInfo × Nat) := Id.run do
+  let some (c₀, i₀) := entries[0]? | return none
+  let mut winner := c₀
+  for (c, _) in entries[1:] do
+    if subsumesInfo find? c winner then
+      winner := c
+  return some (winner, i₀)
+
+/--
+Checks for conflicting declarations of the same name across imported modules (private view only,
+which contains every name occurring in the public view). A pair of modules is exempt if one of the current
+import's direct imports loaded both modules' data, at least at the current import's levels, at its
+own compile: that compile ran this very check on the same (or a larger) name universe, which
+recursively certifies every pair inside its closure down to the pair's first co-importer. The
+duplicate sweep skips covered subtrees, making the check nearly free for common patterns such as
+importing a single aggregator module; level escalations such as `import all` of a module whose
+certifying compile loaded it publicly are conservatively re-checked.
+
+Of several conflicts, the one reported is the first one met when visiting the modules in order and
+each module's constants in `constNames` order. The module named as the earlier declaration's is the
+first one declaring the name or, according to `irData`, generating it as an auxiliary constant, as
+in `Environment.getModuleHandleFor?`.
+-/
+private def checkImportConflicts (s : ImportState) (imports : Array Import)
+    (modules : Array ImportedModule) (moduleData irData : Array ModuleData) : IO Unit := do
+  let n := moduleData.size
+  let mut idxOf : Std.HashMap Name Nat := {}
+  for h : i in *...modules.size do
+    idxOf := idxOf.insert modules[i].module i
+  -- For each of the (first 64) direct imports, replay `importModulesFrom.go`'s level propagation
+  -- from its compile's perspective, bit-parallel over one reverse pass of the topologically
+  -- sorted module list: whether it loaded each module's data at all (`needsData`) and whether at
+  -- the `importAll` level (`allOf`). The direct import's own row is seeded as its compile's root
+  -- state; its own declarations were fully known to it, so the seed also covers them.
+  let mut needsData : Array UInt64 := .replicate n 0
+  let mut allOf : Array UInt64 := .replicate n 0
+  -- bits of direct imports compiled without the module system: they imported everything at `all`
+  let mut privGlobal : UInt64 := 0
+  for h : k in *...imports.size do
+    if k < 64 then
+      if let some i := idxOf[imports[k].module]? then
+        let bit := (1 : UInt64) <<< UInt64.ofNat k
+        needsData := needsData.modify i (· ||| bit)
+        allOf := allOf.modify i (· ||| bit)
+        if !moduleData[i]!.isModule then
+          privGlobal := privGlobal ||| bit
+  for x' in *...n do
+    let x := n - 1 - x'
+    let nd := needsData[x]!
+    if nd != 0 then
+      let ao := allOf[x]!
+      for i in moduleData[x]!.imports do
+        if let some d := idxOf[i.module]? then
+          -- `needsData_B = needsData_A && (i.isExported || importAll_A)`
+          let contrib := nd &&& (if i.isExported then 0xFFFFFFFFFFFFFFFF else ao)
+          if contrib != 0 then
+            needsData := needsData.modify d (· ||| contrib)
+          -- `importAll_B = globalLevel == .private || importAll_A && i.importAll`
+          let aoContrib := (contrib &&& privGlobal) ||| (if i.importAll then ao else 0)
+          if aoContrib != 0 then
+            allOf := allOf.modify d (· ||| aoContrib)
+  -- a certificate covers a module if it loaded its data, at `importAll` level if the current
+  -- import does
+  let mut covered : Array UInt64 := .replicate n 0
+  for x in *...n do
+    covered := covered.set! x
+      (if modules[x]?.any (·.importAll) then needsData[x]! &&& allOf[x]! else needsData[x]!)
+  let dups := ImportedConsts.collectDuplicates
+    (moduleData.mapIdx fun modIdx data => (modIdx, data.constTrie)) covered
+  unless dups.isEmpty do
+    let firstDecls := ImportedConsts.mergeModuleTreesLazy
+      (moduleData.mapIdx fun modIdx data => (modIdx, data.constTrie))
+    -- no record: `importConflicts`, which every compile asks, answers for what this comparison reads of a constant
+    let find? := firstDecls.findRaw?
+    -- the first conflict as (module index, index in its `constNames`, name, first declaring module)
+    let mut first? : Option (Nat × Nat × Name × Nat) := none
+    for dup in dups do
+      let some (c₀, i₀) := dup.entries[0]? | continue
+      let mut winner := c₀
+      for (c, i) in dup.entries[1:] do
+        if subsumesInfo find? c winner then
+          winner := c
+        else if !subsumesInfo find? winner c then
+          let pos := moduleData[i]!.constNames.idxOf dup.name
+          if first?.all fun (i', pos', _) => i < i' || i == i' && pos < pos' then
+            first? := some (i, pos, dup.name, i₀)
+          break
+    if let some (i, _, name, i₀) := first? then
+      let generator? := irData.findIdx? fun data => (data.extraConstTrie.find? name).isSome
+      throwAlreadyImported s (generator?.elim i₀ (min i₀)) i name
+
+/--
 Constructs environment from `importModulesCore` results.
 
 See also `importModules` for parameter documentation.
 -/
+@[noinline]
 def finalizeImport (s : ImportState) (imports : Array Import) (opts : Options) (trustLevel : UInt32 := 0)
     (leakEnv loadExts : Bool) (level := OLeanLevel.private) (isModule := level != .private)
     -- If true, prefer loading `.ir.sig` over `.ir` unless `import all`ed; used by leanir
@@ -2683,62 +4403,58 @@ def finalizeImport (s : ImportState) (imports : Array Import) (opts : Options) (
     let some data := mod.irData? loadIRSig |
       throw <| IO.userError s!"missing IR data file for module {mod.module}"
     return data
-  let numPrivateConsts := moduleData.foldl (init := 0) fun numPrivateConsts data =>
-    numPrivateConsts + data.constants.size
-  let numExtraConsts := irData.foldl (init := 0) fun numExtraConsts data =>
-    numExtraConsts + data.extraConstNames.size
-  let numPublicConsts := modules.foldl (init := 0) fun numPublicConsts mod => Id.run do
-    if !mod.isExported then numPublicConsts else
-      let some data := mod.publicModule? | numPublicConsts
-      numPublicConsts + data.constants.size
-  let mut const2ModIdx : Std.HashMap Name ModuleIdx := Std.HashMap.emptyWithCapacity (capacity := numPrivateConsts + numExtraConsts)
-  let mut privateConstantMap : Std.HashMap Name ConstantInfo := Std.HashMap.emptyWithCapacity (capacity := numPrivateConsts)
-  let mut publicConstantMap : Std.HashMap Name ConstantInfo := Std.HashMap.emptyWithCapacity (capacity := numPublicConsts)
-  for h : modIdx in *...moduleData.size do
-    let data := moduleData[modIdx]
-    for cname in data.constNames, cinfo in data.constants do
-      match privateConstantMap.getThenInsertIfNew? cname cinfo with
-      | (cinfoPrev?, constantMap') =>
-        privateConstantMap := constantMap'
-        if let some cinfoPrev := cinfoPrev? then
-          -- Recall that the map has not been modified when `cinfoPrev? = some _`.
-          if subsumesInfo privateConstantMap cinfo cinfoPrev then
-            privateConstantMap := privateConstantMap.insert cname cinfo
-          else if !subsumesInfo privateConstantMap cinfoPrev cinfo then
-            throwAlreadyImported s const2ModIdx modIdx cname
-      const2ModIdx := const2ModIdx.insertIfNew cname modIdx
-    if let some data := irData[modIdx]? then
-      for cname in data.extraConstNames do
-        const2ModIdx := const2ModIdx.insertIfNew cname modIdx
-
+  -- Merge the region-resident per-module prefix trees lazily; only name prefixes shared between
+  -- modules get fresh nodes, on first access. Conflicts are checked separately up front, so entry
+  -- resolution cannot fail.
+  checkImportConflicts s imports modules moduleData irData
+  let privTrees := moduleData.mapIdx fun modIdx data => (modIdx, data.constTrie)
+  -- the first declaration of each name in module order, for resolving heads of declarations
+  let privFind? := (ImportedConsts.mergeModuleTreesLazy privTrees).findRaw?
+  -- Views of an environment that may be freed own their lookup caches, which are thus freed
+  -- together with the import set; leaked environments use the cheaper global cache.
+  let withCache {α : Type} (t : ImportedConsts α) : BaseIO (ImportedConsts α) :=
+    if leakEnv then pure t else ImportedConsts.withCache t
+  -- the usage records need every module that declares a name (`getKernelDeclarersIfOther?`)
+  let declarers : DeclarersRef ← IO.mkRef {}
+  let privImported ← withCache <|
+    ImportedConsts.mergeModuleTreesLazy privTrees fun entries =>
+      resolveImportedEntry privFind? (noteDeclarers declarers entries)
+  -- no cache of its own: `getModuleHandleFor?` memoizes its lookups in the constants view's cache
+  let importedExtraConsts :=
+    ImportedConsts.mergeModuleTreesLazy <| irData.mapIdx fun modIdx data => (modIdx, data.extraConstTrie)
+  let mut publicTrees := #[]
   if isModule then
-    for mod in modules.filter (·.isExported) do
-      let some data := mod.publicModule? | continue
-      for cname in data.constNames, cinfo in data.constants do
-        match publicConstantMap.getThenInsertIfNew? cname cinfo with
-        | (cinfoPrev?, constantMap') =>
-          publicConstantMap := constantMap'
-          if let some cinfoPrev := cinfoPrev? then
-            if subsumesInfo publicConstantMap cinfo cinfoPrev then
-              publicConstantMap := publicConstantMap.insert cname cinfo
-            -- no need to check for duplicates again, `privateConstMap` should be a superset
+    for h : modIdx in *...modules.size do
+      let mod := modules[modIdx]
+      if mod.isExported then
+        if let some data := mod.publicModule? then
+          publicTrees := publicTrees.push (modIdx, data.constTrie)
+  let publicFind? := (ImportedConsts.mergeModuleTreesLazy publicTrees).findRaw?
+  let publicImported ← withCache <|
+    ImportedConsts.mergeModuleTreesLazy publicTrees (resolveImportedEntry publicFind?)
+  noteConstViews privImported publicImported
 
   let exts ← mkInitialExtensionStates
-  let privateConstants : ConstMap := SMap.fromHashMap privateConstantMap false
+  -- safety: as in `modifyState`
+  let exts := unsafe kernelDeclarersExt.setStateImpl exts (some declarers)
+  -- safety: as in `modifyState`
+  let exts := unsafe publicModuleDataExt.setStateImpl exts <| modules.map fun m =>
+    if m.hasData && m.importAll && m.publicModule?.any (·.isModule) then m.publicModule? else none
   let privateBase : Kernel.Environment := {
-    const2ModIdx, constants := privateConstants
+    constants := { map₁ := privImported }
+    allImportedConstsRaw := privImported
+    importedExtraConsts
     quotInit        := !imports.isEmpty -- We assume `Init.Prelude` initializes quotient module
     extensions      := exts
     irBaseExts      := exts
     extGens         := ← EnvExtension.ensureGensArraySize #[]
     header     := {
-      trustLevel, imports, moduleData, isModule
-      modules      := modules.map (·.toEffectiveImport)
+      trustLevel, imports, moduleDataSealed := .mk moduleData, isModule
+      modulesRaw   := modules.map fun m => { m.toEffectiveImport with hasIR := !m.irParts.isEmpty }
       regions      := modules.flatMap (·.parts.map (·.2)) ++ modules.flatMap (·.irParts.map (·.2))
     }
   }
-  let publicConstants : ConstMap := SMap.fromHashMap publicConstantMap false
-  let publicBase := { privateBase with constants := publicConstants, header.regions := #[] }
+  let publicBase := { privateBase with constants := { map₁ := publicImported }, header.regions := #[] }
   let extensions ← setImportedEntries privateBase.extensions moduleData
   -- fall back to basic data when not in server
   let serverData := modules.mapIdx (fun idx mod => mod.serverData? level |>.getD moduleData[idx]!)
@@ -2805,16 +4521,35 @@ system and imports will be restricted accordingly. If it is `server`, the data f
 `getModuleEntries (includeServer := true)` is loaded as well. If it is `private`, all data is loaded
 as if no `module` annotations were present in the imports.
 -/
+@[extern "lean_io_read_record_header_begin"] private opaque beginReadRecordHeader : IO Unit
+@[extern "lean_io_read_record_header_end"] private opaque endReadRecordHeader : IO Unit
+
 def importModules (imports : Array Import) (opts : Options) (trustLevel : UInt32 := 0)
     (plugins : Array Plugin := #[]) (leakEnv := false) (loadExts := false)
     (level := OLeanLevel.private) (arts : NameMap ImportArtifacts := {})
+    -- `ModuleSetup.importArtsComplete`: `arts` names every module, and nothing is found through the search path
+    (artsComplete := false)
+    -- `ModuleSetup.toolchainByName?`: with `artsComplete`, a module `arts` does not name comes from this `lib/lean`
+    (toolchainLibDir? : Option System.FilePath := none)
     : IO Environment := profileitIO "import" opts do
   for imp in imports do
     if imp.module matches .anonymous then
       throw <| IO.userError "import failed, trying to import module with anonymous name"
   withImporting do
     plugins.forM fun {path, initFn?} => Lean.loadPlugin path initFn?
-    let (_, s) ← importModulesCore (globalLevel := level) imports arts |>.run
+    -- The read record's header phase (`lean --reads`, `Lean.ReadRecord`): the loader's own search and loads of the
+    -- imports, tagged as the header's, in which Lean's search-path probes go unrecorded (`withoutReadRecord`). It
+    -- happens once per process and ends here, before any imported code runs (initializers and extensions' import
+    -- functions, in `finalizeImport`), which the record observes as it does compile-time code.
+    beginReadRecordHeader
+    -- the header phase is this process's first import, also when it fails (`headerSearchLoads?`)
+    let header ← headerSearchLoadsRef.modifyGet fun r => (r.isNone, r <|> some #[])
+    -- the call starts on its own line: a continuation line must be right of where the `try` block's first item starts
+    let (_, s) ← try
+        importModulesCore (globalLevel := level) (artsComplete := artsComplete)
+          (toolchainLibDir? := toolchainLibDir?) imports arts |>.run
+      finally endReadRecordHeader
+    if header then headerSearchLoadsRef.set (some s.searchLoads)
     finalizeImport (leakEnv := leakEnv) (loadExts := loadExts) (level := level)
       s imports opts trustLevel
 
@@ -2851,14 +4586,16 @@ namespace Environment
 private def updateBaseAfterKernelAdd (env : Environment) (kenv : Kernel.Environment) : Environment :=
   { env with checked := .pure kenv }
 
-def displayStats (env : Environment) : IO Unit := do
+/-- Prints statistics of the environment (`lean --stats`, `leanir --stats`). Private, as it prints the imports' regions
+(`EnvironmentHeader.regions`), which no record answers: a compile that names it reads past the seal. -/
+@[noinline]
+private def displayStats (env : Environment) : IO Unit := do
   let pExtDescrs ← persistentEnvExtensionsRef.get
   IO.println ("direct imports:                        " ++ toString env.header.imports);
   IO.println ("number of imported modules:            " ++ toString env.header.regions.size);
   IO.println ("number of memory-mapped modules:       " ++ toString (env.header.regions.filter (·.isMemoryMapped) |>.size));
   IO.println ("number of imported bytes:              " ++ toString (env.header.regions.map (·.size) |>.sum));
   IO.println ("number of imported consts:             " ++ toString env.constants.map₁.size);
-  IO.println ("number of buckets for imported consts: " ++ toString env.constants.numBuckets);
   IO.println ("trust level:                           " ++ toString env.header.trustLevel);
   IO.println ("number of extensions:                  " ++ toString env.base.private.extensions.size);
   pExtDescrs.forM fun extDescr => do
@@ -2904,6 +4641,7 @@ but not `oldEnv` and the environment extension state for extensions defining `re
 `skipExisting` is true, constants that are already in `dest` are not added. If `newEnv` and `dest`
 are not derived from `oldEnv`, the result is undefined.
 -/
+@[noinline]
 def replayConsts (dest : Environment) (oldEnv newEnv : Environment) (skipExisting := false) :
     BaseIO Environment := do
   let numNewPrivateConsts := newEnv.asyncConstsMap.private.size - oldEnv.asyncConstsMap.private.size
@@ -2940,13 +4678,25 @@ where
     -- replay extensions first in case kernel checking needs them (`IR.declMapExt`)
     for ext in exts do
       if let some replay := ext.replay? then
+        -- A replay not declared pure (`ImportReadPolicy.pureReplay`) receives the extension's imported state and can
+        -- choose from it the entries this branch keeps and exports (`SimplePersistentEnvExtension.replayOfFilter`
+        -- filters on the state), so running it records a read of the extension's imported entries, and, where the
+        -- import callback that built the state got one array per closure module, of the closure's module list
+        -- (`noteWrapperModules`). A whole cross-module table (`moduleEntries` false) needs none: the closure digest
+        -- covers it. An extension that is not persistent has no imported entries and no metadata.
+        if usageReadsEnabled () then
+          if let some m := importReadMetadata? ext.idx then
+            unless m.usagePolicy.pureReplay || !m.usagePolicy.moduleEntries do
+              -- usage selector: loaded; class: wholeRead
+              kenv := noteUsageState ext.idx ext.name usageStateWrapper kenv
+              kenv := noteWrapperModules (callbackOnly := true) ext.idx kenv
         kenv := { kenv with
           -- safety: like in `modifyState`, but that one takes an elab env instead of a kernel env
-          extensions := unsafe (ext.modifyStateImpl kenv.extensions <|
+          extensions := ext.modifyStateExts kenv.extensions <|
             replay
-              (ext.getStateImpl oldEnv.extensions)
-              (ext.getStateImpl newEnv.extensions)
-              (consts.map (·.constInfo.name))) }
+              (ext.getStateExts oldEnv.extensions)
+              (ext.getStateExts newEnv.extensions)
+              (consts.map (·.constInfo.name)) }
     for c in consts do
       if skipExisting && (kenv.find? c.constInfo.name).isSome then
         continue
@@ -3001,7 +4751,7 @@ def realizeValue [BEq α] [Hashable α] [TypeName α] (env : Environment) (forCo
     (realize : Environment → Options → BaseIO Dynamic) : IO Dynamic := do
   -- the following code is inherently non-deterministic in number of heartbeats, reset them at the
   -- end
-  let heartbeats ← IO.getNumHeartbeats
+  let heartbeats ← IO.getNumHeartbeatsUnobserved
   -- find `RealizationContext` for `forConst` in `importRealizationCtx?` or `localRealizationCtxMap`
   let ctx ← if env.isImportedConst forConst then
     env.importRealizationCtx?.getDM <|
@@ -3063,6 +4813,7 @@ private structure RealizeConstResult where
 deriving Nonempty, TypeName
 
 /-- Plumbing function for `Lean.Meta.realizeConst`; see documentation there. -/
+@[noinline, nospecialize]
 def realizeConst (env : Environment) (forConst : Name) (constName : Name)
     (realize : Environment → Options → BaseIO (Environment × Dynamic)) :
     IO (Environment × Task (Option Kernel.Exception) × Dynamic) := do
@@ -3270,11 +5021,8 @@ def getMaxHeight (env : Environment) (e : Expr) : UInt32 :=
     match overrides.find? constName with
     | some h => if h > max then h else max
     | none =>
-      match env.findAsync? constName with
-      | some { kind := .defn, constInfo := info, .. } =>
-        match info.get.hints with
-        | ReducibilityHints.regular h => if h > max then h else max
-        | _                           => max
+      match env.findConstSigData constName (some .defn) with
+      | .defn (.regular h) _ _ => if h > max then h else max
       | _ => max
 
 end Lean

@@ -314,10 +314,21 @@ That is, check if the info is newer than `self`.
 /-! ## Lake Build Trace -/
 --------------------------------------------------------------------------------
 
+/-- An input selected by a file or directory target, not a trace caption. -/
+public inductive StagedInput
+  | file (path : FilePath) (executable : Bool)
+  | directory (path : FilePath) (files : Array (FilePath × Bool))
+  deriving Repr
+
 /-- Trace used for common Lake targets. Combines `Hash` and `MTime`. -/
 public structure BuildTrace where
   caption : String := ""
   inputs : Array BuildTrace := #[]
+  stagedInput? : Option StagedInput := none
+  /-- Whether `hash` is a mix (`BuildTrace.mix`), also where the trace has dropped its inputs. -/
+  mixed : Bool := false
+  /-- For a mixed trace that has a file's path as its caption: the file's content hash, if the trace's maker gave it. -/
+  fileHash? : Option Hash := none
   hash : Hash
   mtime : MTime
   deriving Repr
@@ -366,10 +377,44 @@ public instance
 public def mix (t1 t2 : BuildTrace) : BuildTrace where
   caption := t1.caption
   inputs := t1.inputs.push t2
+  stagedInput? := t1.stagedInput?
+  mixed := true
   hash := Hash.mix t1.hash t2.hash
   mtime := max t1.mtime t2.mtime
 
 public instance : MixTrace BuildTrace := ⟨mix⟩
+
+/--
+The content hash of `file`, if `t` is the file's own trace: its caption is the file's path, and it either mixes nothing
+(`Artifact.trace`, `compute`) or says the hash (`fileHash?`, as an `input_file` target's, which mixes the configured path).
+A trace of the file that mixes something else gives none, whether or not it still has its inputs.
+-/
+public def ownHash? (t : BuildTrace) (file : FilePath) : Option Hash :=
+  if t.caption != file.toString then none
+  else if t.mixed then t.fileHash?
+  else some t.hash
+
+/--
+`t`, a mix of its inputs onto a nil trace (`BuildTrace.mix` from `BuildTrace.nil`, as a job's trace and a collection's
+are), mixed again with `inputs` in their place; `none` if `inputs` has another size or `t` is no such mix of its own
+inputs (its inputs were dropped, `BuildTrace.withoutInputs`, or mixed onto another trace).
+-/
+public def withInputs? (t : BuildTrace) (inputs : Array BuildTrace) : Option BuildTrace :=
+  let remix (ins : Array BuildTrace) := ins.foldl (·.mix ·) (BuildTrace.nil t.caption)
+  if inputs.size == t.inputs.size && (remix t.inputs).hash == t.hash then
+    some {remix inputs with stagedInput? := t.stagedInput?}
+  else none
+
+/-- `t` mixed again with `u` in place of its input at `i` (`BuildTrace.withInputs?`). -/
+public def withInput? (t : BuildTrace) (i : Nat) (u : BuildTrace) : Option BuildTrace :=
+  if i < t.inputs.size then t.withInputs? (t.inputs.set! i u) else none
+
+/-- `t` mixed again with each input whose hash `hashes` gives (in order) taking that hash (`BuildTrace.withInputs?`);
+`t` itself when `hashes` gives none. -/
+public def withHashes? (t : BuildTrace) (hashes : Array (Option Hash)) : Option BuildTrace :=
+  if hashes.all (·.isNone) then some t
+  else if t.inputs.size != hashes.size then none
+  else t.withInputs? <| (t.inputs.zip hashes).map fun (u, hash?) => hash?.elim u fun hash => {u with hash}
 
 /--
 Check if the info is up-to-date using a hash.
@@ -387,5 +432,22 @@ That is, check if the info is newer than this input trace's modification time.
   [GetMTime i] (info : i) (self : BuildTrace)
 : BaseIO Bool := do
   self.mtime.checkUpToDate info
+
+public partial def stagedInputs (t : BuildTrace) (out : Array StagedInput := #[]) :
+    Array StagedInput :=
+  let out := if let some input := t.stagedInput? then out.push input else out
+  t.inputs.foldl (fun acc child => child.stagedInputs acc) out
+
+/--
+`t` without its inputs (`withoutInputs`), but with a leaf for each file or directory that they stage for a service
+compile (`stagedInputs`), with no hash and no time of its own, so `t`'s hash and time stay the same. A registered job's
+trace drops its inputs (`JobState.renew`): without the leaves, a custom target that mixes two input jobs would keep
+only the first one's staged file (`BuildTrace.mix` keeps the staged input of its first trace), and a compile that
+reads the other would run on the service without it (`Lake.Module.remoteNeeds`).
+-/
+public def withoutInputsKeepingStaged (t : BuildTrace) : BuildTrace :=
+  {t with inputs := t.inputs.foldl (init := #[]) fun acc child =>
+    child.stagedInputs.foldl (init := acc) fun acc input =>
+      acc.push {caption := "staged", stagedInput? := some input, hash := Hash.nil, mtime := 0}}
 
 end BuildTrace

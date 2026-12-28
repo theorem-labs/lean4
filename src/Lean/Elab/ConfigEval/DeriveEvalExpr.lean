@@ -119,7 +119,7 @@ def deriveEvalExprUsingMetaEval
     let Expr.const typeName [] := type
       | throwErrorAt typeRef "Expecting a constant with no universes, not `{type}`"
     let env ← getEnv
-    let moduleName? := (env.header.moduleNames[·]!) <$> env.getModuleIdxFor? typeName
+    let moduleName? := (·.module) <$> env.getModuleHandleFor? typeName
     let typeId := mkCIdentFrom typeRef typeName
     `($[$vis?:visibility]? $kind:attrKind instance%$cmdRef : EvalExpr @$typeId where
         evalExpr := unsafe evalMetaEval @$typeId $(quote typeName) $(quote moduleName?)

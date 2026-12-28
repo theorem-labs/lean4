@@ -8,12 +8,16 @@ prelude
 public import Init.Data.Range.Polymorphic.Stream
 public import Lean.Meta.DiscrTree.Main
 public import Lean.Meta.CollectMVars
+public import Lean.DeclKeyedMap
+public import Lean.ScopedEnvExtension
 import Lean.Meta.PPBinder
 import Lean.Util.UnusedBinders
 import Lean.Meta.CollectFVars
 import Init.While
 import Lean.OriginalConstKind
 import Lean.ProjFns
+import all Lean.ScopedEnvExtension  -- for the raw state reader of the instance-name readers below
+public import Lean.Util.ModuleUsage.TreeRegistry
 public section
 
 namespace Lean.Meta
@@ -75,7 +79,7 @@ abbrev InstanceTree := DiscrTree InstanceEntry
 
 structure Instances where
   discrTree     : InstanceTree := DiscrTree.empty
-  instanceNames : PHashMap Name InstanceEntry := {}
+  instanceNames : DeclKeyedMap Name InstanceEntry := {}
   erased        : PHashSet Name := {}
   deriving Inhabited
 
@@ -92,8 +96,57 @@ def Instances.erase [Monad m] [MonadError m] (d : Instances) (declName : Name) :
     throwError "`{.ofConstName declName}` does not have [instance] attribute"
   return d.eraseCore declName
 
-builtin_initialize instanceExtension : SimpleScopedEnvExtension InstanceEntry Instances ←
-  registerSimpleScopedEnvExtension {
+/--
+The global instance entries of a module, preprocessed and stored in its olean so that importing them
+does not require adding each entry (see `registerSimpleScopedEnvExtensionWithSummaries`).
+-/
+structure InstanceModuleSummary where
+  roots   : Array (DiscrTree.Key × DiscrTree.Trie InstanceEntry)
+  /--
+  The names and entries of the named entries owned by the module (see
+  `ImportedDeclKeyedMap.sortOwned`).
+  -/
+  owned   : Array Name × Array InstanceEntry
+  /-- The names and entries of the remaining named entries, in order. -/
+  foreign : Array Name × Array InstanceEntry
+  deriving Inhabited
+
+/-- Preprocesses the global instance entries the current module exports. -/
+def InstanceModuleSummary.ofEntries (env : Environment) (es : Array InstanceEntry) :
+    InstanceModuleSummary := Id.run do
+  let mut owned := #[]
+  let mut foreignNames := #[]
+  let mut foreignEntries := #[]
+  for e in es do
+    if let some n := e.globalName? then
+      if ImportedDeclKeyedMap.isOwned env n then
+        owned := owned.push (n, e)
+      else
+        foreignNames := foreignNames.push n
+        foreignEntries := foreignEntries.push e
+  return {
+    roots := DiscrTree.moduleRootsOf (es.map fun e => (e.keys, e))
+    owned := ImportedDeclKeyedMap.sortOwned owned
+    foreign := (foreignNames, foreignEntries) }
+
+/--
+Adds the global entries of all imported modules to the empty instance set `d`, as
+`addImportedInstanceEntry` would.
+-/
+def InstanceModuleSummary.addImported (d : Instances)
+    (mods : Array (Option InstanceModuleSummary × Array (ScopedEnvExtension.Entry InstanceEntry))) :
+    ImportM Instances := do
+  let idxs := mods.filterMap (·.1)
+  return { d with
+    discrTree := DiscrTree.ofModuleRoots (idxs.map (·.roots))
+    instanceNames.imported := ImportedDeclKeyedMap.ofModules (← read).env.toKernelEnv.constants.map₁
+      (mods.map (·.1.map (·.owned) |>.getD (#[], #[]))) (idxs.map (·.foreign)) }
+
+-- Registered as indexed where it is made, from the new extension itself: an initializer that named
+-- `instanceExtension` would be one more reader of its imported state for the read-site census.
+builtin_initialize instanceExtension : SimpleScopedEnvExtension InstanceEntry Instances ← do
+  let ext ← registerSimpleScopedEnvExtensionWithSummaries (build := InstanceModuleSummary.ofEntries)
+      (addImported := InstanceModuleSummary.addImported) {
     initial  := {}
     addEntry := addInstanceEntry
     exportEntry? := fun _ e =>
@@ -101,6 +154,8 @@ builtin_initialize instanceExtension : SimpleScopedEnvExtension InstanceEntry In
       else ⟨none, none, some e⟩
     trackGen := true
   }
+  ModuleUsage.registerIndexedExtension { name := ext.ext.name, classReads := true }
+  return ext
 
 private def mkInstanceKey (e : Expr) : MetaM (Array InstanceKey) := do
   let type ← inferType e
@@ -364,18 +419,27 @@ def getGlobalInstancesIndex : CoreM (DiscrTree InstanceEntry) :=
 def getErasedInstances : CoreM (PHashSet Name) :=
   return Meta.instanceExtension.getState (genRecorded := true) (← getEnv) |>.erased
 
+@[noinline]
 def isInstanceCore (env : Environment) (declName : Name) : Bool :=
-  Meta.instanceExtension.getState (genRecorded := true) env |>.instanceNames.contains declName
+  -- usage selector: privateConst; class: exact
+  noteSigPrivate declName <|
+    Meta.instanceExtension.getStateRaw (genRecorded := true) env |>.instanceNames.contains declName
 
 def isInstance (declName : Name) : CoreM Bool :=
   return isInstanceCore (← getEnv) declName
 
+@[noinline]
 def getInstancePriority? (declName : Name) : CoreM (Option Nat) := do
-  let some entry := Meta.instanceExtension.getState (genRecorded := true) (← getEnv) |>.instanceNames.find? declName | return none
+  -- usage selector: privateConst; class: exact
+  let some entry := noteSigPrivate declName <|
+    Meta.instanceExtension.getStateRaw (genRecorded := true) (← getEnv) |>.instanceNames.find? declName | return none
   return entry.priority
 
+@[noinline]
 def getInstanceAttrKind? (declName : Name) : CoreM (Option AttributeKind) := do
-  let some entry := Meta.instanceExtension.getState (genRecorded := true) (← getEnv) |>.instanceNames.find? declName | return none
+  -- usage selector: privateConst; class: exact
+  let some entry := noteSigPrivate declName <|
+    Meta.instanceExtension.getStateRaw (genRecorded := true) (← getEnv) |>.instanceNames.find? declName | return none
   return entry.attrKind
 
 /-! # Default instance support -/
@@ -399,7 +463,8 @@ def addDefaultInstanceEntry (d : DefaultInstances) (e : DefaultInstanceEntry) : 
   | none       => { d with defaultInstances := d.defaultInstances.insert e.className [(e.instanceName, e.priority)] }
 
 builtin_initialize defaultInstanceExtension : SimplePersistentEnvExtension DefaultInstanceEntry DefaultInstances ←
-  registerSimplePersistentEnvExtension {
+  -- This custom exporter consumes only its separate local-entry list.
+  registerSimplePersistentEnvExtensionWithPolicy (exportStateImports := false) {
     addEntryFn    := addDefaultInstanceEntry
     addImportedFn := fun es => (mkStateFromImportedEntries addDefaultInstanceEntry {} es)
     exportEntriesFnEx? := some fun env _ entries =>

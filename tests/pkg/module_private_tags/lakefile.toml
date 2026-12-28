@@ -1,0 +1,5 @@
+name = "module_private_tags"
+
+[[lean_lib]]
+name = "PrivTags"
+roots = ["PrivTags.Rec", "PrivTags.Sparse"]

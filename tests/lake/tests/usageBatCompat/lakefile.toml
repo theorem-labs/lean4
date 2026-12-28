@@ -1,0 +1,6 @@
+name = "batcompat"
+defaultTargets = ["Batteries"]
+
+[[lean_lib]]
+name = "Batteries"
+globs = ["Batteries.+"]

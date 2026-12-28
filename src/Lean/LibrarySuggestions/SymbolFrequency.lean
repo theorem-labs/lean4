@@ -38,7 +38,7 @@ builtin_initialize symbolFrequencyMapRef : SharedCache (NameMap Nat) ← IO.mkRe
 /-- Exclude index preparation from heartbeat accounting, while retaining cancellation. -/
 def withUncountedHeartbeats (x : CoreM α) : CoreM α := do
   Core.checkSystem "library suggestion initialization"
-  let heartbeats ← IO.getNumHeartbeats
+  let heartbeats ← IO.getNumHeartbeatsUnobserved
   try
     withReader (fun ctx => { ctx with maxHeartbeats := 0 }) x
   finally
@@ -90,7 +90,7 @@ process.
 def importedRelevantConstants : CoreM (Array (Name × Array Name)) :=
   importedRelevantConstantsRef.getOrCompute <| withUncountedHeartbeats do
     let env ← getEnv
-    let names := env.constants.map₁.keysArray.filter fun name =>
+    let names := env.constants.map₁.foldl (fun cs n _ => cs.push n) #[] |>.filter fun name =>
       !isDeniedPremise env name && wasOriginallyTheorem env name
     let cancelTk? := (← readThe Core.Context).cancelTk?
     let visitChunk (chunk : Array Name) : CoreM (Array (Name × Array Name)) :=

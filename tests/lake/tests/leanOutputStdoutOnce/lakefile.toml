@@ -1,0 +1,8 @@
+name = "test"
+defaultTargets = ["B"]
+
+[[lean_lib]]
+name = "A"
+
+[[lean_lib]]
+name = "B"

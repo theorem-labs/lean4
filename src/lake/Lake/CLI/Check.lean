@@ -18,6 +18,7 @@ import Init.Data.String.TakeDrop
 import Init.Data.ToString.Macro
 import Init.System.IO
 import Init.System.Platform
+import Lake.Util.Proc
 import Std.Internal.UV.System
 
 /-!
@@ -128,7 +129,7 @@ def getLegalAxioms : M (Array Lean.Name) := do return (← read).legalAxioms
 /-- Resolves `exe` to an absolute path via `PATH`, or `none` if it is not there. -/
 def whichExe (exe : String) : IO (Option System.FilePath) := do
   let out ←
-    try IO.Process.output { cmd := "which", args := #[exe] }
+    try outputProc { cmd := "which", args := #[exe] }
     catch _ => return none
   if out.exitCode != 0 then
     return none
@@ -227,7 +228,7 @@ partial def runSandBoxedWithStdoutTo (handle : IO.FS.Handle) (spawnArgs : Sandbo
     throw <| .userError s!"Child exited with {exitCode}"
 where
   pipedOutput (args : SpawnArgs) : IO (String × UInt32) := do
-    let child ← spawn { args with stdout := .piped, stderr := .piped, stdin := .null }
+    let child ← spawnProc { args with stdout := .piped, stderr := .piped, stdin := .null }
     let stdout ← IO.asTask (prio := .dedicated) do
       let rec loop : IO Unit := do
         let buf ← child.stdout.read 4096
@@ -244,7 +245,7 @@ where
     return (stderr, exitCode)
 
 def runSandBoxedWithStdout (spawnArgs : SandboxArgs) : M String := do
-  let { stdout, stderr, exitCode } ← IO.Process.output (← sandboxSpawnArgs spawnArgs)
+  let { stdout, stderr, exitCode } ← outputProc (← sandboxSpawnArgs spawnArgs)
   IO.eprint stderr
   if exitCode != 0 then
     throw <| .userError s!"Child exited with {exitCode}"
@@ -252,7 +253,7 @@ def runSandBoxedWithStdout (spawnArgs : SandboxArgs) : M String := do
 
 /-- Runs `spawnArgs` sandboxed, letting its output through, and returns its exit code. -/
 def runSandBoxedExitCode (spawnArgs : SandboxArgs) : M UInt32 := do
-  let proc ← IO.Process.spawn (← sandboxSpawnArgs spawnArgs)
+  let proc ← spawnProc (← sandboxSpawnArgs spawnArgs)
   proc.wait
 
 def runSandBoxed (spawnArgs : SandboxArgs) : M Unit := do
@@ -329,6 +330,18 @@ def safeResolveDeps : M Unit := do
 def forbiddenPaths : Array System.FilePath := #["/run", "/var"]
 
 /--
+`LEAN_ABORT_ON_PANIC` for the `lake` that builds: a panic ends that process, which for `lake check` also writes the
+export. Its compiles get the variable only if the user set it, with the user's value, as in a `lake build` of the user's
+(`panicGuardVar`). On Windows a compile inherits Lake's environment, so there the variable stays in its key.
+-/
+def buildPanicGuard : BaseIO (Array (String × Option String)) := do
+  match ← IO.getEnv "LEAN_ABORT_ON_PANIC" with
+  | some value => return #[("LEAN_ABORT_ON_PANIC", some value), (panicGuardVar, none)]
+  | none =>
+    return #[("LEAN_ABORT_ON_PANIC", some "1"),
+      (panicGuardVar, if System.Platform.isWindows then none else some "1")]
+
+/--
 Builds and exports the project in one sandboxed `lake` process, and returns the export.
 
 `LAKE_CHECK_EXPORT` puts that process into the half of `lake check` that runs inside the sandbox,
@@ -345,8 +358,9 @@ def withSafeCheckExport (f : System.FilePath → M α) : M α := do
       runSandBoxedWithStdoutTo handle {
         cmd := (← read).whichLake.toString,
         args := #["check"],
-        envPass := #["PATH", "HOME", "LEAN_ABORT_ON_PANIC"]
-        envOverride := #[("LEAN_ABORT_ON_PANIC", some "1"), ("LAKE_CHECK_EXPORT", some "1")]
+        envPass := #["PATH", "HOME"]
+        envOverride := (← buildPanicGuard) ++
+          #[("LAKE_CHECK_EXPORT", some "1"), ("LAKE_REMOTE_EXEC_LAZY", some "0")]
         readablePaths := #[projectDir, ← getLeanPrefix, ← getLakeHome]
         writablePaths := #[projectDir / ".lake"]
         tmpfsPaths := forbiddenPaths
@@ -367,8 +381,8 @@ def safeLakeBuild (targets : Array Lean.Name) : M Unit := do
   runSandBoxed {
     cmd := whichLake.toString,
     args := #["build"] ++ targetArgs,
-    envPass := #["PATH", "LEAN_ABORT_ON_PANIC"]
-    envOverride := #[("LEAN_ABORT_ON_PANIC", some "1")]
+    envPass := #["PATH"]
+    envOverride := (← buildPanicGuard).push ("LAKE_REMOTE_EXEC_LAZY", some "0")
     readablePaths := #[projectDir, ← getLeanPrefix, ← getLakeHome]
     writablePaths := #[dotLakeDir]
     tmpfsPaths := forbiddenPaths

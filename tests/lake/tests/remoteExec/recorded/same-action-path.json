@@ -1,0 +1,23 @@
+{
+  "id": 6,
+  "result": {
+    "action": "334bf71d8cfb02cddce34ac71c509f346880d1979ef7b952613274288aa73329/278",
+    "cached": false,
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "",
+    "outputs": null,
+    "metadata": {
+      "queued": "2026-11-20T00:00:00Z",
+      "workerStart": "2026-11-20T00:00:00Z",
+      "inputFetchStart": "2026-11-20T00:00:00Z",
+      "inputFetchCompleted": "2026-11-20T00:00:00Z",
+      "executionStart": "2026-11-20T00:00:00Z",
+      "executionCompleted": "2026-11-20T00:00:00Z",
+      "outputUploadStart": "2026-11-20T00:00:00Z",
+      "outputUploadCompleted": "2026-11-20T00:00:00Z",
+      "workerCompleted": "2026-11-20T00:00:00Z",
+      "worker": "recorded-worker"
+    }
+  }
+}

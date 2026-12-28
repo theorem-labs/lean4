@@ -156,7 +156,8 @@ def addBuiltinUnusedVariablesIgnoreFn (h : IgnoreFunction) : IO Unit :=
 /-- An extension which keeps track of registered `IgnoreFunction`s. -/
 builtin_initialize unusedVariablesIgnoreFnsExt :
   PersistentEnvExtension Name (Name × IgnoreFunction) (List Name × Array IgnoreFunction) ←
-  registerPersistentEnvExtension {
+  -- The exporter reads the separate local-entry list in the first component.
+  registerPersistentEnvExtensionWithPolicy (exportStateImports := false) {
     mkInitial       := return ([], ← builtinUnusedVariablesIgnoreFnsRef.get)
     addImportedFn   := fun as => do
       ([], ·) <$> as.foldlM (init := ← builtinUnusedVariablesIgnoreFnsRef.get) fun s as =>

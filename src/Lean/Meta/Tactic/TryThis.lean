@@ -33,24 +33,26 @@ attribute [builtin_widget_module] Hint.textInsertionWidget
 /-! # Code action -/
 
 /--
-This is a code action provider that looks for `TryThisInfo` nodes and supplies a code action to
-apply the replacement.
+This is a code action provider that reads the eager or deferred "Try this" suggestions of custom
+info nodes with `tryThisInfos` and supplies a code action to apply each replacement.
 -/
 @[builtin_code_action_provider] private def tryThisProvider : CodeActionProvider := fun params snap => do
   let doc ← readDoc
-  pure <| snap.infoTree.foldInfo (init := #[]) fun _ctx info result => Id.run do
-    let .ofCustomInfo { stx, value } := info | result
-    let some { edit, codeActionTitle, .. } :=
-      value.get? TryThisInfo | result
-    let some stxRange := stx.getRange? | result
+  snap.infoTree.foldInfoM (init := #[]) fun _ctx info result => do
+    let .ofCustomInfo { stx, value } := info | return result
+    unless (value.get? TryThisInfo).isSome || (value.get? LazyTryThisInfo).isSome do return result
+    let some stxRange := stx.getRange? | return result
     let stxRange := doc.meta.text.utf8RangeToLspRange stxRange
     unless stxRange.start.line ≤ params.range.end.line do return result
     unless params.range.start.line ≤ stxRange.end.line do return result
-    result.push {
-      eager.title := codeActionTitle
-      eager.kind? := "quickfix"
-      eager.edit? := some <| .ofTextEdit doc.versionedIdentifier edit
-    }
+    let mut result := result
+    for { edit, codeActionTitle, .. } in ← tryThisInfos value do
+      result := result.push {
+        eager.title := codeActionTitle
+        eager.kind? := "quickfix"
+        eager.edit? := some <| .ofTextEdit doc.versionedIdentifier edit
+      }
+    return result
 
 /-! # Formatting -/
 

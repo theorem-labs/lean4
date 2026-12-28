@@ -1,0 +1,12 @@
+after the adds: without a keyed reader #[], keys compared true, differ #[]
+map, added (declaration ranges): export 1, by key 1, same true
+map, replaced (doc string): export 1, by key 1, same true
+map, after removeDocStringCore (the exported state keeps it): export 1, by key 1, same true
+tag declaration, added twice (noncomputable): export 2, by key 2, same true
+tag attribute (never_extract): export 1, by key 1, same true
+enum attribute (inline): export 1, by key 1, same true
+parametric attribute (implemented_by): export 1, by key 1, same true
+parametric attribute in order, added twice (init): export 2, by key 2, same true
+map, a key it does not hold: export 0, by key 0, same true
+after replacing and removing: without a keyed reader #[], keys compared true, differ #[]
+after a command that touches none of them: without a keyed reader #[], keys compared true, differ #[]

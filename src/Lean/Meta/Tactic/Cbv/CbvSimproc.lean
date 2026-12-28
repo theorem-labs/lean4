@@ -108,7 +108,7 @@ structure CbvSimprocDeclExtState where
 
 builtin_initialize cbvSimprocDeclExt :
     PersistentEnvExtension CbvSimprocDecl CbvSimprocDecl CbvSimprocDeclExtState ←
-  registerPersistentEnvExtension {
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, pureImport := some true }) {
     mkInitial       := return { builtin := (← builtinCbvSimprocDeclsRef.get).keys }
     addImportedFn   := fun _ => return { builtin := (← builtinCbvSimprocDeclsRef.get).keys }
     addEntryFn      := fun s d =>
@@ -121,7 +121,7 @@ builtin_initialize cbvSimprocDeclExt :
 
 def getCbvSimprocDeclKeys? (declName : Name) : CoreM (Option (Array DiscrTree.Key)) := do
   let env ← getEnv
-  let keys? ← match env.getModuleIdxFor? declName with
+  let keys? ← match env.getModuleHandleFor? declName with
     | some modIdx => do
       let some decl :=
         (cbvSimprocDeclExt.getModuleEntries env modIdx).binSearch { declName, keys := #[] } CbvSimprocDecl.lt
@@ -141,7 +141,7 @@ def isBuiltinCbvSimproc (declName : Name) : CoreM Bool := do
 
 def registerCbvSimproc (declName : Name) (keys : Array DiscrTree.Key) : CoreM Unit := do
   let env ← getEnv
-  unless (env.getModuleIdxFor? declName).isNone do
+  unless (env.getModuleHandleFor? declName).isNone do
     throwError "Invalid cbv simproc declaration `{.ofConstName declName}`: \
       It is declared in an imported module"
   if (← isCbvSimproc declName) then

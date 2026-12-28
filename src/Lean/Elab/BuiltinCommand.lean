@@ -541,7 +541,7 @@ open Lean.Parser.Command.InternalSyntax in
   match stx with
   | `($doc:docComment add_decl_doc $id) =>
     let declName ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo id
-    unless ((← getEnv).getModuleIdxFor? declName).isNone do
+    unless ((← getEnv).getModuleHandleFor? declName).isNone do
       throwError "invalid 'add_decl_doc', declaration is in an imported module"
     throwIfHasDocString declName
     if let .none ← findDeclarationRangesCore? declName then
@@ -754,13 +754,13 @@ def elabDeprecatedModule : CommandElab
 def elabShowDeprecatedModules : CommandElab := fun _ => do
   let env ← getEnv
   let mut parts : Array String := #["Deprecated modules\n"]
-  for h : idx in [:env.header.moduleNames.size] do
+  for idx in env.header.moduleIdxs do
     if let some entry := env.getDeprecatedModuleByIdx? idx then
-      let modName := env.header.moduleNames[idx]
+      let modName := idx.module
       let msg := match entry.message? with
         | some str => s!"message '{str}'"
         | none => "no message"
-      let replacements := env.header.moduleData[idx]!.imports.filter fun imp =>
+      let replacements := env.header.moduleData[idx.toNat]!.imports.filter fun imp =>
         imp.module != `Init
       parts := parts.push s!"'{modName}' deprecates to\n{replacements.map (·.module)}\nwith {msg}\n"
   -- Also show the current module's deprecation if set.

@@ -25,6 +25,9 @@ test_out "lake" env printenv LEAN_SRC_PATH
 test_out "hello" -d hello env printenv LEAN_SRC_PATH
 test_out "hello" -d hello env printenv PATH
 LAKE_CACHE_DIR= test_out "hello" -d hello env printenv PATH
+# A reader compiles nothing, so it leaves no build directory in a package that was never built: a workspace that requires
+# the package would not fetch its prebuilt archive after that. `runtime.stamps`, which is for compiles, made one
+test_cmd test ! -e hello/.lake/build
 
 # Test other variables are set
 test_eq "false" env printenv LAKE_NO_CACHE

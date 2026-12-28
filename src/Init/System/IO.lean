@@ -421,6 +421,18 @@ to wall clock time.
 @[extern "lean_io_mono_nanos_now"] opaque monoNanosNow : BaseIO Nat
 
 /--
+`monoNanosNow` for the toolchain's own measurements (the profiler's): strict mode (`usage.strict`) does not judge it
+as a clock read of the command that runs it, as it judges a call of `monoNanosNow`.
+-/
+@[extern "lean_io_mono_nanos_now_unobserved"] opaque monoNanosNowUnobserved : BaseIO Nat
+
+/--
+CPU time consumed by the current thread in nanoseconds. Returns `0` where the platform has no current-thread CPU
+clock.
+-/
+@[extern "lean_io_thread_cpu_nanos_now"] opaque threadCpuNanosNow : BaseIO Nat
+
+/--
 Reads bytes from a system entropy source. It is not guaranteed to be cryptographically secure.
 
 If `nBytes` is `0`, returns immediately with an empty buffer.
@@ -594,6 +606,13 @@ Heartbeats used to implement timeouts that are more deterministic across differe
 @[extern "lean_io_get_num_heartbeats"] opaque getNumHeartbeats : BaseIO Nat
 
 /--
+`getNumHeartbeats` for the toolchain's own heartbeat accounting (limits, the counts it saves and restores, the
+profiler): strict mode (`usage.strict`) does not judge it as a heartbeat read of the command that runs it, as it judges
+a call of `getNumHeartbeats`, whose value can steer what a command elaborates.
+-/
+@[extern "lean_io_get_num_heartbeats_unobserved"] opaque getNumHeartbeatsUnobserved : BaseIO Nat
+
+/--
 Sets the heartbeat counter of the current thread to the given amount. This can be used to avoid
 counting heartbeats of code whose execution time is non-deterministic.
 -/
@@ -608,8 +627,28 @@ Heartbeats are a means of implementing “deterministic” timeouts. The heartbe
 of “small” memory allocations performed on the current execution thread.
 -/
 def addHeartbeats (count : Nat) : BaseIO Unit := do
-  let n ← getNumHeartbeats
+  let n ← getNumHeartbeatsUnobserved
   setNumHeartbeats (n + count)
+
+/--
+Reports a read of kind `kind` with its detail to strict mode (`usage.strict`), which attributes it to the command that
+runs: for a read of a value that no runtime primitive observes, such as the generator state `IO.rand` keeps. Does
+nothing unless the compile is strict.
+-/
+@[extern "lean_io_observe_boundary"] opaque observeBoundary (kind detail : @& String) : BaseIO Unit
+
+/-- Begins an exemption from strict mode's observation on the calling thread (`withoutBoundaryObservation`). -/
+@[extern "lean_io_boundary_exempt_begin"] opaque beginBoundaryExemption : BaseIO Unit
+/-- Ends an exemption that `beginBoundaryExemption` began. -/
+@[extern "lean_io_boundary_exempt_end"] opaque endBoundaryExemption : BaseIO Unit
+
+/--
+Runs `x` with none of the calling thread's reads reported to strict mode (`usage.strict`): for the toolchain's own reads
+on a command's behalf that strict mode judges another way, as `include_str` judges the path it reads.
+-/
+@[inline] def withoutBoundaryObservation [Monad m] [MonadFinally m] [MonadLiftT BaseIO m] (x : m α) : m α := do
+  beginBoundaryExemption
+  try x finally endBoundaryExemption
 
 /--
 Whether a file should be opened for reading, writing, creation and writing, or appending.
@@ -813,6 +852,16 @@ works on Unix-like systems but not on Windows.
 Releases any previously-acquired lock on the handle. Succeeds even if no lock has been acquired.
 -/
 @[extern "lean_io_prim_handle_unlock"] opaque unlock (h : @& Handle) : IO Unit
+/--
+Sets whether processes spawned afterwards inherit the handle's underlying file descriptor (or
+Windows handle). Handles are not inherited by default.
+
+On Unix-like systems, where a lock belongs to the open file, a child that inherited a locked
+handle's descriptor keeps the lock after the handle is freed, until the child exits (`unlock`
+still releases it at once).
+-/
+@[extern "lean_io_prim_handle_set_inheritable"]
+opaque setInheritable (h : @& Handle) (inheritable : Bool) : IO Unit
 
 /--
 Returns `true` if a handle refers to a Windows console or a Unix terminal.
@@ -1126,6 +1175,21 @@ structure Metadata where
   type     : FileType
   /-- The number of hard links to the file. -/
   numLinks : UInt64
+  /--
+  The time of the file's last status change (`st_ctime`): a write to it, a change of its size, its
+  access rights, its owner or its number of hard links, a rename, and a change of its modification
+  time. On Unix-like systems no system call sets it to a chosen time; on Windows it is the NTFS
+  change time, which an application can set.
+  -/
+  statusChanged : SystemTime
+  /-- The device that holds the file (the volume serial number on Windows). -/
+  device   : UInt64
+  /--
+  The file's identifier on its device (the inode number on Unix-like systems). Paths with equal
+  `device` and `inode` name the same file on filesystems that give stable identifiers; some (FAT,
+  some network filesystems) do not. On Windows, `symlinkMetadata` follows symbolic links.
+  -/
+  inode    : UInt64
   deriving Repr
 
 end FS
@@ -1156,12 +1220,28 @@ does not exist or the metadata cannot be accessed.
 opaque symlinkMetadata : @& FilePath → IO IO.FS.Metadata
 
 /--
+Returns whether the two paths name the same file: the same device and file identifier (the inode
+on Unix-like systems), following symlinks. Hard links to one file name the same file. Throws an
+exception if either file does not exist or its metadata cannot be accessed.
+-/
+@[extern "lean_io_is_same_file"]
+opaque isSameFile (p₁ p₂ : @& FilePath) : IO Bool
+
+/--
+Whether the indicated path names an object, following symlinks, and its kind: all that `isDir` and `pathExists` ask.
+Throws an exception if it names none or the object cannot be accessed. The read record of a compile
+(`Lean.ReadRecord`) records it as an existence check (`exists`), which observes nothing else of the object.
+-/
+@[extern "lean_io_exists_kind"]
+opaque existsKind : @& FilePath → IO IO.FS.FileType
+
+/--
 Checks whether the indicated path can be read and is a directory. This function will traverse
 symlinks.
 -/
 def isDir (p : FilePath) : BaseIO Bool := do
-  match (← p.metadata.toBaseIO) with
-  | Except.ok m => return m.type == IO.FS.FileType.dir
+  match (← p.existsKind.toBaseIO) with
+  | Except.ok k => return k == IO.FS.FileType.dir
   | Except.error _ => return false
 
 /--
@@ -1169,7 +1249,7 @@ Checks whether the indicated path points to a file that exists. This function wi
 symlinks.
 -/
 def pathExists (p : FilePath) : BaseIO Bool :=
-  return (← p.metadata.toBaseIO).toBool
+  return (← p.existsKind.toBaseIO).toBool
 
 /--
 Traverses a filesystem starting at the path `p` and exploring directories that satisfy `enter`,
@@ -1206,16 +1286,22 @@ namespace IO
 namespace FS
 
 /--
+The size of the file `h` reads, from its open descriptor: only for `readBinFile`'s allocation. A compile's read record
+(`Lean.ReadRecord`) sees it as part of the handle's open, whose key and read digest fix the bytes, so their count.
+-/
+@[extern "lean_io_prim_handle_size"]
+private opaque Handle.size (h : @& Handle) : IO UInt64
+
+/--
 Reads the entire contents of the binary file at the given path as an array of bytes.
 -/
 def readBinFile (fname : FilePath) : IO ByteArray := do
-  -- Requires metadata so defined after metadata
-  let mdata ← fname.metadata
-  let size := mdata.byteSize.toUSize
+  -- The size from the open handle, not from `fname`'s metadata, so that a compile's read record sees one `open`
   let handle ← IO.FS.Handle.mk fname .read
+  let size ← Handle.size handle
   let buf ←
     if size > 0 then
-      handle.read mdata.byteSize.toUSize
+      handle.read size.toUSize
     else
       pure <| ByteArray.emptyWithCapacity 0
   handle.readBinToEndInto buf

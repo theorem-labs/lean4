@@ -179,13 +179,13 @@ Sets the docstring of `declName`, replacing an existing one: metaprograms extend
 (e.g. by appending cross-reference links). Only `add_decl_doc` rejects a second docstring.
 -/
 def addDocStringCore [Monad m] [MonadError m] [MonadEnv m] [MonadLiftT BaseIO m] (declName : Name) (docString : String) : m Unit := do
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError m!"invalid doc string, declaration `{.ofConstName declName}` is in an imported module"
   modifyEnv fun env =>
     docStringExt.insert env declName docString.removeLeadingSpaces (allowOverwrite := true)
 
 def removeDocStringCore [Monad m] [MonadError m] [MonadEnv m] [MonadLiftT BaseIO m] (declName : Name) : m Unit := do
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError m!"invalid doc string removal, declaration `{.ofConstName declName}` is in an imported module"
   modifyEnv fun env => docStringExt.modifyState env (·.erase declName) (asyncMode := .mainOnly)
 
@@ -218,7 +218,7 @@ partial def findInternalDocString? (env : Environment) (declName : Name) (includ
 
 def addInheritedDocString [Monad m] [MonadError m] [MonadEnv m] [MonadLiftT IO m]
     (declName target : Name) : m Unit := do
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError "invalid `[inherit_doc]` attribute, declaration `{.ofConstName declName}` is in an imported module"
   if inheritDocStringExt.find? (level := .server) (← getEnv) declName |>.isSome then
     throwError "invalid `[inherit_doc]` attribute, declaration `{.ofConstName declName}` already has an `[inherit_doc]` attribute"
@@ -241,7 +241,7 @@ structure ModuleDoc where
   declarationRange : DeclarationRange
 
 private builtin_initialize moduleDocExt :
-    SimplePersistentEnvExtension ModuleDoc (PersistentArray ModuleDoc) ← registerSimplePersistentEnvExtension {
+    SimplePersistentEnvExtension ModuleDoc (PersistentArray ModuleDoc) ← registerSimplePersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false }) {
   addImportedFn := fun _ => {}
   addEntryFn    := fun s e => s.push e
   exportEntriesFnEx? := some fun _ _ es =>
@@ -256,7 +256,7 @@ def getMainModuleDoc (env : Environment) : PersistentArray ModuleDoc :=
   moduleDocExt.getState env
 
 def getModuleDoc? (env : Environment) (moduleName : Name) : Option (Array ModuleDoc) :=
-  env.getModuleIdx? moduleName |>.map fun modIdx =>
+  env.getModuleHandle? moduleName |>.map fun modIdx =>
     moduleDocExt.getModuleEntries (level := .server) env modIdx
 
 def getDocStringText [Monad m] [MonadError m] (stx : TSyntax `Lean.Parser.Command.docComment) : m String :=
@@ -432,7 +432,7 @@ def assemble (docs : VersoModuleDocs) : Except String VersoDocString := do
 end VersoModuleDocs
 
 private builtin_initialize versoModuleDocExt :
-    SimplePersistentEnvExtension VersoModuleDocs.Snippet VersoModuleDocs ← registerSimplePersistentEnvExtension {
+    SimplePersistentEnvExtension VersoModuleDocs.Snippet VersoModuleDocs ← registerSimplePersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false }) {
   addImportedFn := fun _ => {}
   addEntryFn    := fun s e => s.add! e
   exportEntriesFnEx? := some fun _ _ es =>
@@ -459,7 +459,7 @@ Returns all snippets of the Verso module docs from the indicated module, if they
 -/
 def getVersoModuleDoc? (env : Environment) (moduleName : Name) :
     Option (Array VersoModuleDocs.Snippet) :=
-  env.getModuleIdx? moduleName |>.map fun modIdx =>
+  env.getModuleHandle? moduleName |>.map fun modIdx =>
     versoModuleDocExt.getModuleEntries (level := .server) env modIdx
 
 def addVersoModuleDocSnippet (env : Environment) (snippet : VersoModuleDocs.Snippet) : Except String Environment :=

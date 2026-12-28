@@ -22,9 +22,14 @@ test_err "archive does not exist and needs to be built" \
 test_out "Built Test:ltar" build +Test:ltar -v
 test_exp -f .lake/build/ir/Test.ltar
 
-# Test that Lake unpacks the archive if the module's artifacts are missing
+# Test that Lake unpacks the archive if the module's artifacts are missing. An unpack writes outputs, so under
+# `--no-build` the module needs a build, and the archive stays packed
 test_cmd rm .lake/build/lib/lean/Test.olean
-test_out "leantar" build +Test --no-build -v
+test_status_out 3 "needs to be rebuilt" build +Test --no-build -v
+no_match_text "leantar" produced.out
+test_exp ! -f .lake/build/lib/lean/Test.olean
+test_out "leantar" build +Test -v
+no_match_text "Built Test" produced.out
 test_exp -f .lake/build/lib/lean/Test.olean
 
 # Test caching and restoring the `ltar`
@@ -34,7 +39,8 @@ rm -rf .lake/build
 test_not_out "leantar" build +Test --no-build -v
 test_exp -f .lake/build/ir/Test.ltar
 
-# Test unpacking the archive from the cache
+# Test unpacking the archive from the cache (every cached artifact but the `.ltar` is removed; `--no-build` makes no
+# decision, so the usage store does not restore the module instead)
 rm -rf .lake/build .lake/cache/artifacts/*.[!l]*
 test_out "leantar" build +Test --no-build -v
 
@@ -70,8 +76,10 @@ match_text olean .lake/cache/outputs/test/*.json
 no_match_text reservoir .lake/cache/outputs/test/*.json
 LAKE_ARTIFACT_CACHE=true test_not_out "leantar" build +Test --no-build -v
 
-# Test that Lake prefers the local trace outputs over the cache
-rm -f .lake/build/lib/lean/*.[!t]*
+# Test that Lake prefers the local trace outputs over the cache. The trace, the read record and the contribution record
+# stay: a module with a trace and no read record compiles (a missing record is not known), and a trace is not used without
+# the contribution record, which says how the compile loaded its imports
+find .lake/build/lib/lean -maxdepth 1 -type f ! -name '*.trace' ! -name '*.reads.json' ! -name '*.qcontrib' -delete
 test_run cache add .lake/outputs.jsonl
 match_text ltar .lake/cache/outputs/test/*.json
 LAKE_ARTIFACT_CACHE=true test_not_out "leantar" build +Test --no-build -v
@@ -97,3 +105,29 @@ test_cmd rm .lake/build/lib/lean/Test.olean .lake/build/lib/lean/Test.trace
 test_fails build +Test --no-build --old -v
 test_not_out "leantar" build +Test --old -v
 test_exp -f .lake/build/lib/lean/Test.olean
+
+# An archive unpacked from the cache over another source's outputs leaves no `.hash` file of those
+# outputs: Lake trusts `.hash` files, so a stale one would change the input hashes of the module's
+# importers. Build the archived source, then another one, then the archived one with a read-only cache.
+if command -v jq > /dev/null; then # skip if no jq found
+  copy_to_work lakefile.toml restoreAll.toml Test.lean
+  cp Test.lean Test.lean.orig
+  test_run -f restoreAll.toml build +Test --wfail -o .lake/outputs.jsonl
+  rm -rf .lake/build
+  test_run cache add .lake/outputs.jsonl --service reservoir --repo 'foo/bar'
+  echo 'def other := 2' >> Test.lean
+  LAKE_ARTIFACT_CACHE=true test_run build +Test
+  cp Test.lean.orig Test.lean
+  test_out "leantar" build +Test -v
+  # The next build writes each output's `.hash` file from its contents
+  test_run build +Test
+  # check_hash FILE KEY: FILE's `.hash` file, if any, is the content hash its trace records at KEY
+  check_hash() {
+    local want; want=$(jq -r "$2" .lake/build/lib/lean/Test.trace)
+    if [ -f "$1.hash" ]; then test_exp "$(cat "$1.hash")" = "${want%.*}"; fi
+  }
+  check_hash .lake/build/lib/lean/Test.olean '.outputs.o[0]'
+  check_hash .lake/build/lib/lean/Test.ilean '.outputs.i'
+  check_hash .lake/build/ir/Test.c '.outputs.c'
+  cd ..
+fi

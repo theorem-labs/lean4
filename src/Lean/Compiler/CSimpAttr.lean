@@ -31,7 +31,9 @@ def State.switch : State → State
   | { map, thmNames } => { map := map.switch, thmNames := thmNames.switch }
 
 builtin_initialize ext : SimpleScopedEnvExtension Entry State ←
-  registerSimpleScopedEnvExtension {
+  -- tableDigestM includes the complete exported csimp table.
+  registerSimpleScopedEnvExtensionWithPolicy
+      (usagePolicy := { «scoped» := true, stateImports := false, moduleEntries := false }) {
     initial        := {}
     addEntry       := fun { map, thmNames } e => { map := map.insert e.fromDeclName e, thmNames := thmNames.insert e.thmName }
     finalizeImport := fun s => s.switch
@@ -85,6 +87,8 @@ def replaceConstant? (env : Environment) (e : Expr) : CoreM (Option Expr) := do
   let .const declName _ := e | return none
   if let some ent := s.map.find? declName then
     withoutExporting <| recordExtraModUseFromDecl (isMeta := false) ent.thmName
+    -- The code may later inline the replacement, so that no name in the compiled code shows it was used.
+    recordUsedName ent.toDeclName
     return some (mkConst ent.toDeclName e.constLevels!)
   else
     return none

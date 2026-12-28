@@ -31,7 +31,7 @@ grind_annotated "invalid-date"
   let env ← getEnv
   -- Use the public API to check if a module is grind-annotated
   -- First we need to get the module index for a theorem from Init.Data.List.Lemmas
-  match env.getModuleIdxFor? `List.eq_nil_of_length_eq_zero with
+  match env.getModuleHandleFor? `List.eq_nil_of_length_eq_zero with
   | none => logInfo "Could not find module"
   | some modIdx =>
     let isAnnotated := Lean.Elab.Tactic.Grind.isGrindAnnotatedModule env modIdx
@@ -60,7 +60,7 @@ example : True := by
     -- Debug: Check if List.eq_nil_of_length_eq_zero exists and get its module
     let theoremName := `List.eq_nil_of_length_eq_zero
 
-    match env.getModuleIdxFor? theoremName with
+    match env.getModuleHandleFor? theoremName with
     | none => logInfo "Theorem has no module index"
     | some modIdx =>
       let _moduleName := env.header.moduleNames[modIdx.toNat]!

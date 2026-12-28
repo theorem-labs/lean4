@@ -1,0 +1,32 @@
+QKind: tags #[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 33] decode to their constructors; the other 232 decode to nothing
+Field: tags #[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13] decode to their constructors; the other 243 decode to nothing
+Selector: tags #[0, 1, 2, 3, 4, 5] decode to their constructors; the other 250 decode to nothing
+View: tags #[0, 1, 2, 3] decode to their constructors; the other 252 decode to nothing
+NsVisibility: tags #[1, 2] decode to their constructors; the other 254 decode to nothing
+Section: tags #[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] decode to their constructors; the other 243 decode to nothing
+MergeKind: tags #[1, 2, 3, 4] decode to their constructors; the other 252 decode to nothing
+TraceFlag: tags #[1, 2, 3, 4, 5, 6, 7, 8] decode to their constructors; the other 248 decode to nothing
+trace: 215 bytes, decodes and encodes back: (some true)
+.qtrace name component tag at byte 47: 254 undefined values refused by name; defined values that decode and encode back: #[1]
+.qtrace option tag (runtime digest) at byte 99: 254 undefined values refused by name; defined values that decode and encode back: #[0]
+.qtrace searchFree at byte 100: 254 undefined values refused by name; defined values that decode and encode back: #[0, 1]
+.qtrace trace flag at byte 103: 248 undefined values refused by name; defined values that decode and encode back: #[1, 2, 3, 4, 5, 6, 7, 8]
+.qtrace question kind at byte 134: 232 undefined values refused by name; defined values that decode and encode back: #[1]
+.qtrace selector at byte 138: 250 undefined values refused by name; defined values that decode and encode back: #[2]
+.qtrace field at byte 139: 243 undefined values refused by name; defined values that decode and encode back: #[1]
+.qtrace precision class tag at byte 157: 253 undefined values refused by name; defined values that decode and encode back: #[0]
+.qtrace pending class kind at byte 158: 232 undefined values refused by name; defined values that decode and encode back: #[1]
+.qtrace pending class field at byte 159: 243 undefined values refused by name; defined values that decode and encode back: #[4]
+.qtrace command flag bits at byte 210: 252 undefined values refused by name; defined values that decode and encode back: #[0, 1, 2, 3]
+contribution: 316 bytes, decodes and encodes back: (some true)
+.qcontrib name component tag at byte 14: 254 undefined values refused by name; defined values that decode and encode back: #[1]
+.qcontrib flag bits (every bit defined) at byte 24: 0 undefined values refused by name; defined values that decode and encode back: #[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255]
+.qcontrib import flag bits at byte 47: 248 undefined values refused by name; defined values that decode and encode back: #[0, 1, 2, 3, 4, 5, 6, 7]
+.qcontrib view (the views listed) at byte 50: 252 undefined values refused by name; defined values that decode and encode back: #[1]
+.qcontrib view (a consts row) at byte 186: 252 undefined values refused by name; defined values that decode and encode back: #[1]
+.qcontrib kinds bits (a consts row) at byte 188: 252 undefined values refused by name; defined values that decode and encode back: #[1]
+.qcontrib merge kind (a consts row) at byte 253: 251 undefined values refused by name; defined values that decode and encode back: #[4]
+.qcontrib visibility at byte 258: 254 undefined values refused by name; defined values that decode and encode back: #[2]
+.qcontrib inits meta flag at byte 305: 254 undefined values refused by name; defined values that decode and encode back: #[0]
+.qcontrib section (a command delta) at byte 310: 243 undefined values refused by name; defined values that decode and encode back: #[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+.qcontrib option tag (a command delta's value) at byte 315: 254 undefined values refused by name; defined values that decode and encode back: #[0]

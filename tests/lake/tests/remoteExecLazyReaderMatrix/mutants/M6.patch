@@ -1,0 +1,12 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -4098,7 +4098,7 @@
+ the fetch itself, such as a failed check of a fetched file, the error keeps its own text before that message. -/
+ def Module.fetchHeldOutputs (mod : Module) (record : RemoteExec.Record) (descrs : ModuleOutputDescrs)
+     (exts : Array String) (arts? : Option ModuleOutputArtifacts) (lost? : Option RemoteExec.Error) : JobM Unit := do
+-  if (← getHeldReader) then
++  if false then
+     let why? ← try mod.fetchHeldForReader record exts descrs arts? lost? catch e =>
+       mod.logReaderMessages record exts arts? "the build service could not supply it (see the error above)"
+       throw e

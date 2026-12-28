@@ -17,6 +17,7 @@ public import Lean.Elab.Tactic.Rwa
 public import Lean.Elab.Tactic.Location
 public import Lean.Elab.Tactic.SimpTrace
 public import Lean.Elab.Tactic.Simp
+public import Lean.Elab.Tactic.SimpByKey
 public import Lean.Elab.Tactic.Simproc
 public import Lean.Elab.Tactic.CbvSimproc
 public import Lean.Elab.Tactic.BuiltinTactic

@@ -167,7 +167,8 @@ def runImportedDecls (importedDeclNames : Array (Array Name)) : CoreM PassManage
   return m
 
 builtin_initialize passManagerExt : PersistentEnvExtension Name (Name × PassManager) (List Name × PassManager) ←
-  registerPersistentEnvExtension {
+  -- The complete exported installer list is in the cross-table closure digest.
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, moduleEntries := false }) {
     mkInitial := return ([], builtinPassManager)
     addImportedFn := fun ns => return ([], ← ImportM.runCoreM <| runImportedDecls ns)
     addEntryFn := fun (installerDeclNames, _) (installerDeclName, managerNew) => (installerDeclName :: installerDeclNames, managerNew)

@@ -509,9 +509,8 @@ public def loadTomlConfig (cfg : LoadConfig) : LogIO LakefileConfig := do
 
 /-! ## System Configuration Loader -/
 
-/-- Load the system Lake configuration from a TOML file. -/
-def loadLakeConfigCore (path : FilePath) (lakeEnv : Lake.Env) : LogIO LoadedLakeConfig := do
-  let input ← IO.FS.readFile path
+/-- Load the system Lake configuration from a TOML file at `path`, whose text is `input`. -/
+def loadLakeConfigCore (path : FilePath) (input : String) (lakeEnv : Lake.Env) : LogIO LoadedLakeConfig := do
   let ictx := mkInputContext input path.toString
   match (← loadToml ictx |>.toBaseIO) with
   | .ok table =>
@@ -533,7 +532,12 @@ def loadLakeConfigCore (path : FilePath) (lakeEnv : Lake.Env) : LogIO LoadedLake
         | .s3 => do
           let artifactEndpoint ← validateUrl cfg.name "artifactEndpoint" cfg.artifactEndpoint
           let revisionEndpoint ← validateUrl cfg.name "revisionEndpoint" cfg.revisionEndpoint
-          let service :=  .downloadService artifactEndpoint revisionEndpoint (some (.ofString cfg.name))
+          let service : CacheService :=
+            .downloadService artifactEndpoint revisionEndpoint (some (.ofString cfg.name))
+          let service ← if cfg.usageEndpoint.isEmpty then pure service else
+            service.withUsageEndpoint <$> validateUrl cfg.name "usageEndpoint" cfg.usageEndpoint
+          let service :=
+            if lakeEnv.cacheTokenService? == some cfg.name then service.withCacheToken else service
           return map.insert (.mkSimple cfg.name) service
         | _ =>
           error s!"cache service `{cfg.name}` is missing field `kind`"
@@ -581,11 +585,16 @@ def LoadedLakeConfig.mkDefault (lakeEnv : Lake.Env) : LoadedLakeConfig :=
 
 /--
 **For internal use only.**
-Load the system Lake configuration from tehe environment-configured TOML file.
+Load the system Lake configuration from the environment-configured TOML file. The configuration of
+Lake's usage-store defaults is parsed from the bytes its trust check read (`Env.lakeConfigBytes?`),
+never read again by path.
 -/
 public def loadLakeConfig (lakeEnv : Lake.Env) : LogIO LoadedLakeConfig := do
   if let some path := lakeEnv.lakeConfig? then
-    if (← path.pathExists) then
-      loadLakeConfigCore path lakeEnv
+    if let some bytes := lakeEnv.lakeConfigBytes? then
+      let some input := String.fromUTF8? bytes | error s!"{path}: not UTF-8"
+      loadLakeConfigCore path input lakeEnv
+    else if (← path.pathExists) then
+      loadLakeConfigCore path (← IO.FS.readFile path) lakeEnv
     else return .mkDefault lakeEnv
   else return .mkDefault lakeEnv

@@ -13,6 +13,7 @@ public import Lean.Exception
 public import Init.While
 public import Init.Data.Range.Polymorphic.RangeIterator
 import Init.Data.Range.Polymorphic.Iterators
+import all Lean.Environment  -- for the raw state reader of `structureState` below
 
 public section
 
@@ -85,13 +86,19 @@ private structure StructureState where
   map : PersistentHashMap Name StructureInfo := {}
   deriving Inhabited
 
-private builtin_initialize structureExt : PersistentEnvExtension StructureInfo StructureInfo (Unit × StructureState) ← registerPersistentEnvExtension {
+-- Imported structures are queried by defining module, never folded into sigma.
+private builtin_initialize structureExt : PersistentEnvExtension StructureInfo StructureInfo (Unit × StructureState) ← registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, pureImport := some true }) {
   logWrites       := true
   mkInitial       := pure ((), {})
   addImportedFn   := fun _ => pure ((), {})
   addEntryFn      := fun (_, s) e => ((), { s with map := s.map.insert e.structName e })
   exportEntriesFn := fun (_, s) => s.map.toArray |>.map (·.snd) |>.qsort StructureInfo.lt
 }
+
+/-- The current module's structures (`structureExt` keeps no imported ones), read unrecorded. Not inlined, so that
+`setStructureParents`, which its callers specialize, reaches no private declaration of another module. -/
+@[noinline] private def structureState (env : Environment) : StructureState :=
+  (structureExt.getStateRaw env).snd
 
 /--
 A descriptor for a structure, for constructing a `StructureInfo` via `Lean.registerStructure`.
@@ -108,11 +115,12 @@ Declares a new structure to the elaborator.
 Every structure created by `structure` or `class` has such an entry.
 This should be followed up with `setStructureParents` and `setStructureResolutionOrder`.
 -/
+@[noinline]
 def registerStructure (env : Environment) (e : StructureDescr) : Environment :=
   have : Inhabited Environment := ⟨env⟩
   -- Write-once, as for `MapDeclarationExtension.insert`, except for `setStructureParents` below
   -- adding the parent info once the parent projections exist.
-  if structureExt.getState env |>.snd.map.contains e.structName then
+  if (structureState env).map.contains e.structName then
     panic! s!"structure `{e.structName}` is already registered"
   else
     structureExt.addEntry (log := .decl e.structName) env {
@@ -125,16 +133,21 @@ def registerStructure (env : Environment) (e : StructureDescr) : Environment :=
 Sets parent projection info for a structure defined in the current module.
 Throws an error if the structure has not already been registered with `Lean.registerStructure`.
 -/
+@[noinline, nospecialize]
 def setStructureParents [Monad m] [MonadEnv m] [MonadError m] (structName : Name) (parentInfo : Array StructureParentInfo) : m Unit := do
-  let some info := structureExt.getState (← getEnv) |>.snd.map.find? structName
+  let some info := (structureState (← getEnv)).map.find? structName
     | throwError "cannot set structure parents for `{structName}`, structure not defined in current module"
   modifyEnv (structureExt.addEntry (log := .decl structName) · { info with parentInfo })
 
 /-- Gets the `StructureInfo` if `structName` has been declared as a structure to the elaborator. -/
+@[noinline]
 def getStructureInfo? (env : Environment) (structName : Name) : Option StructureInfo :=
-  match env.getModuleIdxFor? structName with
-  | some modIdx => structureExt.getModuleEntries env modIdx |>.binSearch { structName } StructureInfo.lt
-  | none        => structureExt.getState env |>.snd.map.find? structName
+  match env.getModuleHandleFor? structName with
+  | some modIdx =>
+    -- usage selector: provider; class: exact
+    noteSigProvider structName <|
+      structureExt.getModuleEntriesRaw env modIdx |>.binSearch { structName } StructureInfo.lt
+  | none        => (structureState env).map.find? structName
 
 /--
 Gets the `StructureInfo` for `structName`, which is assumed to have been declared as a structure to the elaborator.

@@ -17,13 +17,13 @@ if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2> /dev/nul
   echo "SKIPPED: $PYTHON 3.11 or later not found"
   exit 0
 fi
-if ! curl --help all 2> /dev/null | grep -q -- '--aws-sigv4'; then
+if ! grep -q -- '--aws-sigv4' <<< "$(curl --help all 2> /dev/null)"; then
   echo "SKIPPED: curl does not support '--aws-sigv4'"
   exit 0
 fi
 
-# The cache map schema version (see `Lake.CacheMap.schemaVersion`)
-SCHEMA_VER=2026-03-17
+# The cache map schema version (see `Lake.CacheMap.schemaVersion`; the namespace a build's commit writes, PC14 r11)
+SCHEMA_VER=2026-12-24
 
 TEST_DIR="$(norm_path "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)")"
 WORK_DIR="$TEST_DIR/work"
@@ -79,13 +79,16 @@ export RESERVOIR_API_URL="$URL/ok/api/v1"
 export ELAN_TOOLCHAIN=
 
 # The `Test` library transfers one bundle per module, each of which a
-# build unpacks into an olean, an ilean, and a C file
+# build unpacks into an olean, an ilean, a C file, a contribution record
+# (`.qcontrib`) and a read record (the two modules' records are known and
+# empty, one artifact). The record of a compile's questions is no output:
+# the usage store alone has it
 NUM_ARTS=2
-NUM_REPLAY_ARTS=8
+NUM_REPLAY_ARTS=11
 
 # The `dep` package's library has a single module
 NUM_DEP_ARTS=1
-NUM_DEP_REPLAY_ARTS=4
+NUM_DEP_REPLAY_ARTS=6
 
 # Runs a command with the cache endpoints set through the environment,
 # which is the deprecated alternative to a configured service
@@ -198,6 +201,10 @@ export LAKE_CONFIG="$WORK_DIR/services.toml"
 test_run build Test -o outputs.jsonl
 test_exp -s outputs.jsonl
 
+# Record the uploaded hash of an importee's `.olean`: a `cache get` restore must reproduce its
+# bytes exactly (a leantar that rewrites ByteArray headers on unpack breaks this)
+BASIC_OLEAN_HASH="$(cat .lake/build/lib/lean/Test/Basic.olean.hash)"
+
 # Verify artifacts and outputs are uploaded to the default upload service
 test_run cache put outputs.jsonl --scope=test
 REV="$(git rev-parse HEAD)"
@@ -216,6 +223,9 @@ test_out 'downloaded artifact' cache get --scope=test --service=ok
 test_artifacts "$NUM_ARTS"
 test_exp -d "$CACHE_DIR/revisions/test"
 test_run build Test --no-build
+
+# The restored `Basic.olean` has the uploaded hash, so `Test`'s dependency trace still matches
+test_exp "$(cat .lake/build/lib/lean/Test/Basic.olean.hash)" = "$BASIC_OLEAN_HASH"
 
 # Verify cached outputs and artifacts are not fetched again
 test_not_out 'downloading' cache get --scope=test --service=ok

@@ -13,6 +13,8 @@ public import Lake.Util.NativeLib
 import Init.Data.UInt.Lemmas
 import Init.Data.String.Modify
 import Init.System.Platform
+import Lake.Util.Proc
+import Lean.Util.ToolchainDigest
 
 open System Lean.Compiler.FFI
 
@@ -124,6 +126,11 @@ public def initSharedLib : FilePath :=
 public structure LeanInstall where
   sysroot : FilePath
   githash : String := ""
+  /--
+  The toolchain's `compilerDigest` (`lib/lean/compiler-digest`, 64 hex digits), or empty if it has none (a toolchain
+  built without the identity steps): the identity of the compiler, which a change to Lake alone keeps.
+  -/
+  compilerDigest : String := ""
   srcDir := sysroot / "src" / "lean"
   leanLibDir := sysroot / "lib" / "lean"
   includeDir := sysroot / "include"
@@ -230,7 +237,7 @@ Defaults to trying the `lean` in `PATH`.
 -/
 public def findLeanSysroot? (lean := "lean") : BaseIO (Option FilePath) := do
   let act : IO _ := do
-    let out ← IO.Process.output {
+    let out ← outputProc {
       cmd := lean,
       args := #["--print-prefix"]
     }
@@ -277,11 +284,12 @@ public def LeanInstall.get (sysroot : FilePath) (collocated : Bool := false) : B
       -- Remark: This is expensive (at least on Windows), so try to avoid it.
       getGithash
   let ar ← findAr
-  setCc {sysroot, githash, ar}
+  let compilerDigest := (← Lean.Toolchain.readCompilerDigest sysroot |>.toBaseIO).toOption.bind (·.toOption) |>.getD ""
+  setCc {sysroot, githash, compilerDigest, ar}
 where
   getGithash := do
     EIO.catchExceptions (h := fun _ => pure "") do
-      let out ← IO.Process.output {
+      let out ← outputProc {
         cmd := leanExe sysroot |>.toString,
         args := #["--githash"]
       }

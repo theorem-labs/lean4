@@ -316,7 +316,7 @@ builtin_initialize registerBuiltinAttribute {
 /-- Elaborate `register_try?_tactic` command -/
 @[builtin_command_elab registerTryTactic]
 def elabRegisterTryTactic : Command.CommandElab := fun stx => do
-  if `Lean.Elab.Tactic.Try ∉ (← getEnv).header.moduleNames then
+  if ((← getEnv).getModuleHandle? `Lean.Elab.Tactic.Try).isNone then
     logWarning "Add `import Lean.Elab.Tactic.Try` before using the `register_try?_tactic` command."
     return
   -- stx[0]: optional docComment, stx[1]: "register_try?_tactic",
@@ -347,8 +347,8 @@ def elabRegisterTryTactic : Command.CommandElab := fun stx => do
   Command.elabCommand finalCmd
 
 /--
-Evaluates a user-generated tactic and captures any "Try this" suggestions it produces
-by walking the info tree for `TryThisInfo` nodes registered by `TryThis.addSuggestion`.
+Evaluates a user-generated tactic and captures any "Try this" suggestions it produces, reading the
+eager or deferred suggestions in its new info trees with `Meta.Tactic.TryThis.tryThisInfos`.
 
 Returns an array of tactics: the original tactic followed by any extracted suggestions.
 -/
@@ -366,20 +366,22 @@ private def expandUserTactic (tac : TSyntax `tactic) (goal : MVarId) : MetaM (Ar
           evalTactic tac
 
         -- Walk only the info trees added by this tactic and pull out the
-        -- structured suggestions stored in `TryThisInfo` nodes.
+        -- structured suggestions of their eager or deferred "Try this" custom info.
         let trees := (← getInfoState).trees.toArray
         let newTrees := trees.extract initialTreeSize trees.size
         let env ← getEnv
-        let suggestions := newTrees.foldl (init := #[]) fun acc tree =>
-          tree.foldInfo (init := acc) fun _ info acc => Id.run do
-            let .ofCustomInfo { value, .. } := info | acc
-            let some tti := value.get? Meta.Tactic.TryThis.TryThisInfo | acc
-            match tti.suggestion.suggestion with
-            | .tsyntax stx => acc.push ⟨stx.raw⟩
-            | .string s =>
-              match Parser.runParserCategory env `tactic s with
-              | .ok stx => acc.push ⟨stx⟩
-              | .error _ => acc
+        let suggestions ← newTrees.foldlM (init := #[]) fun acc tree =>
+          tree.foldInfoM (init := acc) fun _ info acc => do
+            let .ofCustomInfo { value, .. } := info | return acc
+            let mut acc := acc
+            for tti in ← Meta.Tactic.TryThis.tryThisInfos value do
+              match tti.suggestion.suggestion with
+              | .tsyntax stx => acc := acc.push ⟨stx.raw⟩
+              | .string s =>
+                match Parser.runParserCategory env `tactic s with
+                | .ok stx => acc := acc.push ⟨stx⟩
+                | .error _ => pure ()
+            return acc
 
         pure (some suggestions))
       (fun _ => pure none)

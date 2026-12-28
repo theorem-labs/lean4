@@ -6,6 +6,8 @@ Authors: Leonardo de Moura
 module
 prelude
 public import Lean.ScopedEnvExtension
+import all Lean.Environment  -- for the raw readers of `getReducibilityStatusCore`
+import all Lean.ScopedEnvExtension  -- for the scoped raw state reader of `getReducibilityStatusCore`
 public section
 namespace Lean
 
@@ -49,15 +51,22 @@ def ReducibilityStatus.toAttrString : ReducibilityStatus → String
   | .instanceReducible => "[instance_reducible]"
 
 builtin_initialize reducibilityCoreExt : PersistentEnvExtension (Name × ReducibilityStatus) (Name × ReducibilityStatus) (NameMap ReducibilityStatus) ←
-  registerPersistentEnvExtension {
+  registerPersistentEnvExtensionWithPolicy
+      (usagePolicy := { stateImports := false, pureImport := some true, pureReplay := true }) {
     name            := `reducibilityCore
     logWrites       := true
     mkInitial       := pure {}
     addImportedFn   := fun _ _ => pure {}
     addEntryFn      := fun (s : NameMap ReducibilityStatus) (p : Name × ReducibilityStatus) => s.insert p.1 p.2
-    exportEntriesFn := fun m =>
-      let r : Array (Name × ReducibilityStatus) := m.foldl (fun a n p => a.push (n, p)) #[]
-      r.qsort (fun a b => Name.quickLt a.1 b.1)
+    exportEntriesFnEx := fun env m =>
+      let all : Array (Name × ReducibilityStatus) := m.foldl (fun a n p => a.push (n, p)) #[]
+      let all := all.qsort (fun a b => Name.quickLt a.1 b.1)
+      -- Do not export the status of private declarations at the exported and server levels, as for
+      -- other declaration attributes: an importer at those levels cannot see them, and the private
+      -- matchers of a module's proofs (`mkMatcherAuxDefinition`) would otherwise put each proof's
+      -- matchers into the module's public `.olean`.
+      let exported := all.filter ((env.setExporting true).contains (skipRealize := false) ·.1)
+      { exported, server := exported, «private» := all }
     statsFn         := fun s => "reducibility attribute core extension" ++ Format.line ++ "number of local entries: " ++ format s.size
     -- attribute is set by `addPreDefinitions`
     asyncMode       := .async .mainEnv
@@ -70,7 +79,9 @@ builtin_initialize reducibilityCoreExt : PersistentEnvExtension (Name × Reducib
   }
 
 builtin_initialize reducibilityExtraExt : SimpleScopedEnvExtension (Name × ReducibilityStatus) (SMap Name ReducibilityStatus) ←
-  registerSimpleScopedEnvExtension {
+  -- Every exported entry is already in the cross-table closure digest.
+  registerSimpleScopedEnvExtensionWithPolicy
+      (usagePolicy := { «scoped» := true, stateImports := false, moduleEntries := false }) {
     name := `reducibilityExtra
     logWrites := true
     entryDecl? := some (·.1)
@@ -79,20 +90,24 @@ builtin_initialize reducibilityExtraExt : SimpleScopedEnvExtension (Name × Redu
     finalizeImport := fun d => d.switch
   }
 
+@[noinline]
 def getReducibilityStatusCore (env : Environment) (declName : Name) : ReducibilityStatus :=
-  let m := reducibilityExtraExt.getState env
+  let m := reducibilityExtraExt.getStateRaw env
   if let some status := m.find? declName then
     status
-  else match env.getModuleIdxFor? declName with
+  else match env.getModuleHandleFor? declName with
   | some modIdx =>
-    match (reducibilityCoreExt.getModuleEntries env modIdx).binSearch (declName, .semireducible) (fun a b => Name.quickLt a.1 b.1) with
+    -- the status a declaration's own module gives it is part of its statement (C1 row 1 field `sig`)
+    -- usage selector: provider; class: exact
+    match noteSigProvider declName <|
+        (reducibilityCoreExt.getModuleEntriesRaw env modIdx).binSearch (declName, .semireducible) (fun a b => Name.quickLt a.1 b.1) with
     | some (_, status) => status
     | none => .semireducible
-  | none => (reducibilityCoreExt.getState (asyncDecl := declName) env).find? declName |>.getD .semireducible
+  | none => (reducibilityCoreExt.getStateRaw (asyncDecl := declName) env).find? declName |>.getD .semireducible
 
 private def setReducibilityStatusCore (env : Environment) (declName : Name) (status : ReducibilityStatus) (attrKind : AttributeKind) (currNamespace : Name) : Environment :=
   if attrKind matches .global then
-    match env.getModuleIdxFor? declName with
+    match env.getModuleHandleFor? declName with
     | some _ =>
       -- Trying to set the attribute of a declaration defined in an imported module.
       reducibilityExtraExt.addEntry env (declName, status)
@@ -143,7 +158,7 @@ private def validate (declName : Name) (status : ReducibilityStatus) (attrKind :
     | .scoped =>
       throwError "failed to set reducibility status for `{.ofConstName declName}`, the `scoped` modifier is not recommended for this kind of attribute{suffix}"
     | .global =>
-      if (← getEnv).getModuleIdxFor? declName matches some _ then
+      if (← getEnv).getModuleHandleFor? declName matches some _ then
         throwError "failed to set reducibility status, `{.ofConstName declName}` has not been defined in this file, consider using the `local` modifier{suffix}"
       match status with
       | .reducible =>

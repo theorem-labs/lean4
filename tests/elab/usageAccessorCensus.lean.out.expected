@@ -1,0 +1,183 @@
+Lean/Attributes.lean
+  noteUsageDecl [loaded] exact
+  noteUsageDecl [loaded] exact
+Lean/Class.lean
+  noteSigPrivate [privateConst] exact
+  noteSigPrivate [privateConst] exact
+  noteSigPrivate [privateConst] exact
+Lean/Compiler/IR/CompilerM.lean
+  noteFoundProvider [provider] exact
+  noteFoundProvider [provider] exact
+Lean/Compiler/LCNF/Basic.lean
+  noteFoundProvider [provider] exact
+Lean/Compiler/MetaAttr.lean
+  noteFoundProvider [provider] exact
+Lean/ConstTrie.lean
+  noteFoundIn [publicConst, privateConst] exact
+  noteSigIn [publicConst, privateConst] exact
+  noteResolvedIn [publicConst, privateConst] exact
+  noteFoundIn [publicConst, privateConst] exact
+  noteResolvedIn [publicConst, privateConst] exact
+  noteFoundAll [publicConst, privateConst, provider] wholeRead
+  noteFoundAll [publicConst, privateConst, provider] wholeRead
+Lean/EnvExtension.lean
+  noteUsageDecl [loaded] exact
+  noteUsageDecl [loaded] exact
+  noteUsageDecl [loaded] exact
+  noteUsageDecl [loaded] exact
+  noteUsageDeclProviders [loaded] exact
+Lean/Environment.lean
+  noteModuleIdx [closure] exact
+  noteModuleOrder [closure] exact
+  noteModuleOrder [closure] exact
+  noteModuleEntries [loaded] wholeRead
+  noteModuleList [closure] wholeRead
+  noteModuleList [closure] wholeRead
+  noteModuleList [closure] wholeRead
+  noteModuleMember [closure] exact
+  noteImportAllModules [closure] wholeRead
+  noteUsageHeaders [loaded] wholeRead
+  noteUsageHeaders [loaded] wholeRead
+  noteModulesUnderList [closure] exact
+  noteModulesUnderAnyRuntimeIR [closure] exact
+  noteModuleList [closure] wholeRead
+  noteUsageHeaders [loaded] wholeRead
+  noteFoundAll [loaded] wholeRead
+  noteFoundAll [provider] wholeRead
+  noteResolved [provider] exact
+  noteAllResolved [provider] wholeRead
+  noteModuleList [closure] wholeRead
+  noteFoundProvider [provider] exact
+  noteModuleMember [closure] exact
+  noteModuleMember [closure] exact
+  noteModuleList [closure] wholeRead
+  noteUsageState [loaded] wholeRead
+  noteUsageState [loaded] wholeRead
+  noteResolved [provider] exact
+  noteUsageModule [loaded] exact
+  noteUsageModule [loaded] exact
+  noteUsageModule [loaded] exact
+  noteUsageModuleIR [ir] exact
+  noteUsageDecl [loaded] exact
+  noteUsageModule [loaded] exact
+  noteUsageModule [loaded] exact
+  noteUsageState [loaded] wholeRead
+  noteUsageState [loaded] wholeRead
+  noteModuleList [closure] wholeRead
+  noteUsageState [loaded] wholeRead
+  noteUsageState [loaded] wholeRead
+  noteUsageState [loaded] wholeRead
+  noteUsageStateIR [ir] wholeRead
+  noteModuleHeaderKind [closure] exact
+  noteUsageState [loaded] wholeRead
+Lean/ExtraModUses.lean
+  noteUsageDeclProviders [loaded] exact
+  noteExtraModUseCause [loaded] wholeRead
+  noteExtraModUseCause [loaded] wholeRead
+  noteExtraModUseCause [loaded] exact
+Lean/Meta/GetUnfoldableConst.lean
+  noteBodyRead [publicConst, privateConst] exact
+  noteBodyRead [publicConst, privateConst] exact
+  noteBodyRead [publicConst, privateConst] exact
+Lean/Meta/Instances.lean
+  noteSigPrivate [privateConst] exact
+  noteSigPrivate [privateConst] exact
+  noteSigPrivate [privateConst] exact
+Lean/Meta/Match/MatcherInfo.lean
+  noteSigPrivate [privateConst] exact
+Lean/Meta/SynthInstance.lean
+  noteUsageInstance [loaded] coarsePending(index, S5a)
+  noteTreeKeyed [loaded] coarsePending(index, S5a)
+  noteUsageInstance [loaded] coarsePending(index, S5a)
+  noteUsageInstance [loaded] coarsePending(index, S5a)
+  noteTreeKeyed [loaded] coarsePending(index, S5a)
+  noteUsageInstance [loaded] coarsePending(index, S5a)
+Lean/Meta/Tactic/Grind/KeyedReads.lean
+  noteTreeKeyed [loaded] coarsePending(index, S5a)
+Lean/Meta/Tactic/Simp/KeyedReads.lean
+  noteTreeKeyed [loaded] coarsePending(index, S5a)
+  noteTreeKeyed [loaded] coarsePending(index, S5a)
+Lean/Meta/Tactic/Simp/Types.lean
+  noteTreeWhole [loaded] wholeRead
+Lean/Namespace.lean
+  noteUsageScope [loaded] exact
+Lean/ReducibilityAttrs.lean
+  noteSigProvider [provider] exact
+Lean/ScopedEnvExtension.lean
+  noteUsageScope [loaded] exact
+Lean/Structure.lean
+  noteSigProvider [provider] exact
+Lean/Util/CollectAxioms.lean
+  noteUsageDecl [loaded] exact
+Lean/Util/UsedByChecks.lean
+  noteFound [publicConst, privateConst, provider] exact
+Init/Meta/Defs.lean
+  getGithash [closure] exact
+files read: over 1000: true, call sites: 92
+unannotated: 0
+selectors the writer does not ask: 0
+sites with no class: 0
+classes the recorder does not record: 0
+read kind 1 (noteFound, noteFoundIn): exact
+read kind 2 (noteResolved, noteResolvedIn): exact
+read kind 3 (noteUsageDecl): exact
+read kind 4 (noteUsageModule): exact
+read kind 5 (noteUsageScope): exact
+read kind 6 (noteUsageState, noteModuleEntries, noteTreeWhole): wholeRead
+read kind 7 (noteUsageInstance): coarsePending(index, S5a)
+read kind 8 (noteUsageHeaders): wholeRead
+read kind 9 (noteBodyRead): exact
+read kind 10 (noteFoundAll): wholeRead
+read kind 11 (noteAllResolved): wholeRead
+read kind 12 (noteModuleMember): exact
+read kind 13 (noteModuleList): wholeRead
+read kind 14 (noteModuleIdx): exact
+read kind 15 (noteModuleOrder): exact
+read kind 16 (noteToolchainInfo, getGithash): exact
+read kind 17 (noteModulesUnderAnyRuntimeIR): exact
+read kind 18 (noteFoundIn): exact
+read kind 19 (noteFoundIn): exact
+read kind 20 (noteFoundProvider): exact
+read kind 21 (noteResolvedIn): exact
+read kind 22 (noteResolvedIn): exact
+read kind 23 (noteImportAllModules): wholeRead
+read kind 24 (noteUsageDeclProviders): exact
+read kind 28 (noteTreeKeyed): coarsePending(index, S5a)
+read kind 29 (noteModulesUnderList): exact
+read kind 30 (noteUsageModuleIR): exact
+read kind 31 (noteUsageStateIR): wholeRead
+read kind 33 (noteSigIn): exact
+read kind 34 (noteSigIn, noteSigPrivate): exact
+read kind 35 (noteSigIn): exact
+read kind 36 (noteSigProvider): exact
+read kind 43 (noteModuleHeaderKind): exact
+read kind 44 (native): exact
+read kind 45 (native): exact
+read kind issues: 0
+writer: term mention: const sig exact
+writer: interpreted or output name: const semantic exact
+writer: derived name: resolve exact
+writer: derived name's constant: const semantic exact
+writer: derived name's constant of a term mention: const sig exact
+writer: extra module use: extra wholeRead
+writer: extra module use of a declaration: extra decl exact
+writer: extra module use of a theorem: const sig exact
+writer: compiler code: extra coarsePending(code, S5i)
+writer: imported unification hint: extra coarsePending(tables, S5g)
+writer: specialization lookup: spec exact
+writer: compiler tables: tables coarsePending(tables, S5g)
+writer: initializers: inits coarsePending(inits, S5i)
+writer: import conflicts: importConflicts exact
+writer: githash read before the hook: toolchainInfo exact
+writer: IR array of an import: modEntries coarsePending(code, S5i)
+finer kinds: index S5a, private S5f, privateIn S5f, const sig S5h, const value S5h, extra decl S5k, code S5i, inits S5i, tables S5g
+registered slices: ["S5h","S5k"]
+slice registry issues: 0
+precision issues: 0
+control: a registration whose recorder sites are absent is an issue: true
+control: an unregistered slice's recorder with call sites is an issue: true
+control: S5a registered is an issue at each site pending on it (sites: 2): true
+control: an exact index site with S5a unregistered is an issue: true, with S5a registered it is not: true
+control: a pending index site that names another slice than the table's is an issue: true
+control: a wholeRead site is never an issue: true
+control: an annotation with no class gives none: true

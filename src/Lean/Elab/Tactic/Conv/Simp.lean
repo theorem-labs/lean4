@@ -9,6 +9,7 @@ prelude
 public import Lean.Elab.Tactic.Split
 public import Lean.Elab.Tactic.Conv.Basic
 public import Lean.Elab.Tactic.SimpTrace
+import all Lean.Elab.Tactic.SimpByKey  -- for the by-key context `mkSimpContextByKey`
 
 public section
 
@@ -21,17 +22,17 @@ def applySimpResult (result : Simp.Result) : TacticM Unit := do
   else
     updateLhs result.expr (← result.getProof)
 
-@[builtin_tactic Lean.Parser.Tactic.Conv.simp] def evalSimp : Tactic := fun stx => withMainContext do
-  let { ctx, simprocs, dischargeWrapper, .. } ← mkSimpContext stx (eraseLocal := false)
+@[builtin_tactic Lean.Parser.Tactic.Conv.simp, noinline] def evalSimp : Tactic := fun stx => withMainContext do
+  let { ctx, simprocs, dischargeWrapper, .. } ← mkSimpContextByKey stx (eraseLocal := false)
   let lhs ← getLhs
   let (result, _) ← dischargeWrapper.with fun d? => simp lhs ctx (simprocs := simprocs) (discharge? := d?)
   applySimpResult result
 
-@[builtin_tactic Lean.Parser.Tactic.Conv.simpTrace] def evalSimpTrace : Tactic := fun stx => withMainContext do
+@[builtin_tactic Lean.Parser.Tactic.Conv.simpTrace, noinline] def evalSimpTrace : Tactic := fun stx => withMainContext do
   match stx with
   | `(conv| simp?%$tk $cfg:optConfig $(discharger)? $[only%$o]? $[[$args,*]]?) => do
     let stx ← `(tactic| simp%$tk $cfg:optConfig $[$discharger]? $[only%$o]? $[[$args,*]]?)
-    let { ctx, simprocs, dischargeWrapper, .. } ← mkSimpContext stx (eraseLocal := false)
+    let { ctx, simprocs, dischargeWrapper, .. } ← mkSimpContextByKey stx (eraseLocal := false)
     let lhs ← getLhs
     let (result, stats) ← dischargeWrapper.with fun d? =>
       simp lhs ctx (simprocs := simprocs) (discharge? := d?)
@@ -43,15 +44,15 @@ def applySimpResult (result : Simp.Result) : TacticM Unit := do
 @[builtin_tactic Lean.Parser.Tactic.Conv.simpMatch] def evalSimpMatch : Tactic := fun _ => withMainContext do
   applySimpResult (← Split.simpMatch (← getLhs))
 
-@[builtin_tactic Lean.Parser.Tactic.Conv.dsimp] def evalDSimp : Tactic := fun stx => withMainContext do
-  let { ctx, .. } ← mkSimpContext stx (eraseLocal := false) (kind := .dsimp)
+@[builtin_tactic Lean.Parser.Tactic.Conv.dsimp, noinline] def evalDSimp : Tactic := fun stx => withMainContext do
+  let { ctx, .. } ← mkSimpContextByKey stx (eraseLocal := false) (kind := .dsimp)
   changeLhs (← Lean.Meta.dsimp (← getLhs) ctx).1
 
-@[builtin_tactic Lean.Parser.Tactic.Conv.dsimpTrace] def evalDSimpTrace : Tactic := fun stx => withMainContext do
+@[builtin_tactic Lean.Parser.Tactic.Conv.dsimpTrace, noinline] def evalDSimpTrace : Tactic := fun stx => withMainContext do
   match stx with
   | `(conv| dsimp?%$tk $cfg:optConfig $[only%$o]? $[[$args,*]]?) =>
     let stx ← `(tactic| dsimp%$tk $cfg:optConfig $[only%$o]? $[[$args,*]]?)
-    let { ctx, .. } ← mkSimpContext stx (eraseLocal := false) (kind := .dsimp)
+    let { ctx, .. } ← mkSimpContextByKey stx (eraseLocal := false) (kind := .dsimp)
     let (result, stats) ← Lean.Meta.dsimp (← getLhs) ctx
     changeLhs result
     let stx ← mkSimpCallStx stx stats.usedTheorems

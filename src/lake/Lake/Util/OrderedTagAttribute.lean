@@ -18,7 +18,12 @@ public structure OrderedTagAttribute where
 
 public def registerOrderedTagAttribute (name : Name) (descr : String)
     (validate : Name → AttrM Unit := fun _ => pure ()) (ref : Name := by exact decl_name%) : IO OrderedTagAttribute := do
-  let ext ← registerPersistentEnvExtension {
+  -- Its only callers are Lake's own attributes, registered by its `builtin_initialize`: in `lake`, during the
+  -- toolchain's startup, which keeps the relaxed flags (`fixPersistentRegistration`); in a `lean` that loads Lake's
+  -- library, as a plugin or for one, after it, so that they get the strict policy (LINUX-2693)
+  let ext ← registerPersistentEnvExtensionWithPolicy
+      (usagePolicy := { declKeyed := true, stateImports := false, pureImport := some true })
+      (entryKey? := some id) {
     name            := ref
     mkInitial       := pure {}
     addImportedFn   := fun _ _ => pure {}
@@ -34,7 +39,7 @@ public def registerOrderedTagAttribute (name : Name) (descr : String)
       Attribute.Builtin.ensureNoArgs stx
       unless kind == AttributeKind.global do throwAttrMustBeGlobal name kind
       let env ← getEnv
-      unless (env.getModuleIdxFor? decl).isNone do throwAttrDeclInImportedModule name decl
+      unless (env.getModuleHandleFor? decl).isNone do throwAttrDeclInImportedModule name decl
       validate decl
       modifyEnv fun env => ext.addEntry env decl
   }
@@ -42,8 +47,9 @@ public def registerOrderedTagAttribute (name : Name) (descr : String)
   return { attr := attrImpl, ext }
 
 public def OrderedTagAttribute.hasTag (attr : OrderedTagAttribute) (env : Environment) (decl : Name) : Bool :=
-  match env.getModuleIdxFor? decl with
-  | some modIdx => (attr.ext.getModuleEntries env modIdx).binSearchContains decl Name.quickLt
+  match env.getModuleHandleFor? decl with
+  -- In tagging order (see `exportEntriesFn`), so not sorted for a binary search
+  | some modIdx => !(attr.ext.findModuleEntries env modIdx decl id).isEmpty
   | none        => (attr.ext.getState env).contains decl
 
 /-- Get all tagged declaration names, both those imported and those in the current module. -/

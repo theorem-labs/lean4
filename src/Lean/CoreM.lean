@@ -11,6 +11,7 @@ public import Lean.ResolveName
 public import Lean.Language.Basic
 import Init.While
 import Lean.Compiler.NoncomputableAttr
+import Lean.Util.UsedByChecks
 
 public section
 
@@ -561,10 +562,10 @@ itself after calling `act` as well as by reuse-handling code such as the one sup
     IO.addHeartbeats state.passedHeartbeats
     return (val, state)
 
-  let startHeartbeats ← IO.getNumHeartbeats
+  let startHeartbeats ← IO.getNumHeartbeatsUnobserved
   let a ← act
   let s ← get
-  let stopHeartbeats ← IO.getNumHeartbeats
+  let stopHeartbeats ← IO.getNumHeartbeatsUnobserved
   return (a, { toState := s, passedHeartbeats := stopHeartbeats - startHeartbeats })
 
 /-- Restore backtrackable parts of the state. -/
@@ -599,10 +600,10 @@ def mkFreshUserName (n : Name) : CoreM Name :=
 
 /--
 Run a `CoreM` monad in IO.
-Note that the value of `ctx.initHeartbeats` is ignored and replaced with `IO.getNumHeartbeats`.
+Note that the value of `ctx.initHeartbeats` is ignored and replaced with `IO.getNumHeartbeatsUnobserved`.
 -/
 @[inline] def CoreM.toIO (x : CoreM α) (ctx : Context) (s : State) : IO (α × State) := do
-  match (← (x.run { ctx with initHeartbeats := (← IO.getNumHeartbeats) } s).toIO') with
+  match (← (x.run { ctx with initHeartbeats := (← IO.getNumHeartbeatsUnobserved) } s).toIO') with
   | Except.error (Exception.error _ msg)   => throw <| IO.userError (← msg.toString)
   | Except.error (Exception.internal id _) =>
     let msg ← try
@@ -640,7 +641,49 @@ register_builtin_option debug.moduleNameAtTimeout : Bool := {
   descr    := "include module name in deterministic timeout error messages.\nRemark: we set this option to false to increase the stability of our test suite"
 }
 
+@[extern "lean_note_heartbeat_exhausted"]
+private def noteHeartbeatExhaustedNative : BaseIO Unit := pure ()
+
+@[extern "lean_heartbeat_exhausted"]
+private def heartbeatExhaustedNative : BaseIO Bool := pure false
+
+/-- Whether a heartbeat limit was exceeded in this process, in the kernel or the elaborator, caught or not
+(`src/runtime/interrupt.cpp`). A compile after that may differ from one that stayed within the limits, so the trace
+writer gives its question trace the flag `heartbeats`, which no decision keeps (`ModuleUsage.writeTrace`). In
+stage0 it is always `true`. -/
+@[inline] def heartbeatExhausted : BaseIO Bool :=
+  if Internal.isStage0 () then pure true else heartbeatExhaustedNative
+
+@[extern "lean_heartbeat_report_on"]
+private opaque heartbeatReportOnNative : Unit → Bool
+
+/-- Whether `LEAN_HEARTBEAT_REPORT=1` was set when this process started. Then every heartbeat check and exhaustion is
+also recorded by the position of its syntax (`src/runtime/interrupt.cpp`), and the frontend writes a `.hbreport` next
+to the `.olean`. Recording allocates no Lean object, so heartbeat counts stay those of a run without it. -/
+def heartbeatReportOn : Bool := if Internal.isStage0 () then false else heartbeatReportOnNative ()
+
+@[extern "lean_heartbeat_note_check"]
+private def noteHeartbeatCheckNative (used max : @& Nat) (kind : UInt8) (ref : @& Syntax) : BaseIO Unit := pure ()
+
+@[extern "lean_heartbeat_note_throw"]
+private def noteHeartbeatThrowNative (kind : UInt8) (ref : @& Syntax) : BaseIO Unit := pure ()
+
+/-- The kind a heartbeat check or exception is reported under (`heartbeatReportRows`): 1 for instance synthesis's own
+budget (`synthInstance.maxHeartbeats`), 0 for any other. -/
+private def heartbeatReportKind (optionName : Name) : UInt8 :=
+  if optionName == `synthInstance.maxHeartbeats then 1 else 0
+
+@[extern "lean_heartbeat_report_rows"]
+private def heartbeatReportRowsNative : BaseIO (Array Nat) := pure #[]
+
+/-- What `heartbeatReportOn` recorded, flattened: `pos, kind, used, max, thrown` per syntax position and kind
+(`heartbeatReportKind`: the check with the largest `used / max` there among the checks of that kind, and the exceptions
+of that kind thrown there; `pos` is `2^64 - 1` for none), then this process's elaborator and kernel exhaustion counts. -/
+def heartbeatReportRows : BaseIO (Array Nat) := heartbeatReportRowsNative
+
 def throwMaxHeartbeat (moduleName : Name) (optionName : Name) (max : Nat) : CoreM Unit := do
+  unless Internal.isStage0 () do noteHeartbeatExhaustedNative
+  if heartbeatReportOn then noteHeartbeatThrowNative (heartbeatReportKind optionName) (← getRef)
   -- unrestricted: message rendering only
   let includeModuleName := debug.moduleNameAtTimeout.get (← getOptionsUnrestricted)
   let atModuleName := if includeModuleName then s!" at `{moduleName}`" else ""
@@ -651,8 +694,10 @@ def throwMaxHeartbeat (moduleName : Name) (optionName : Name) (max : Nat) : Core
 
 def checkMaxHeartbeatsCore (moduleName : String) (optionName : Name) (max : Nat) : CoreM Unit := do
   unless max == 0 do
-    let numHeartbeats ← IO.getNumHeartbeats
-    if numHeartbeats - (← read).initHeartbeats > max then
+    let numHeartbeats ← IO.getNumHeartbeatsUnobserved
+    let used := numHeartbeats - (← read).initHeartbeats
+    if heartbeatReportOn then noteHeartbeatCheckNative used max (heartbeatReportKind optionName) (← getRef)
+    if used > max then
       throwMaxHeartbeat (.mkSimple moduleName) optionName max
 
 def checkMaxHeartbeats (moduleName : String) : CoreM Unit := do
@@ -664,7 +709,7 @@ def checkSystem (moduleName : String) : CoreM Unit := do
   checkMaxHeartbeats moduleName
 
 private def withCurrHeartbeatsImp (x : CoreM α) : CoreM α := do
-  let heartbeats ← IO.getNumHeartbeats
+  let heartbeats ← IO.getNumHeartbeatsUnobserved
   withReader (fun ctx => { ctx with initHeartbeats := heartbeats }) x
 
 def withCurrHeartbeats [Monad m] [MonadControlT CoreM m] (x : m α) : m α :=
@@ -736,13 +781,15 @@ def wrapAsync {α : Type} (act : α → CoreM β) (cancelTk? : Option IO.CancelT
   let st := { st with auxDeclNGen := childDeclNGen, ngen := childNGen }
   let ctx ← read
   let ctx := { ctx with cancelTk? }
-  let heartbeats := (← IO.getNumHeartbeats) - ctx.initHeartbeats
-  return fun a => withCurrHeartbeats (do
+  let heartbeats := (← IO.getNumHeartbeatsUnobserved) - ctx.initHeartbeats
+  -- the forked action's reads are its spawner's command's (`usageCommand`)
+  let cmd ← usageCommand
+  return fun a => withUsageCommand cmd <| (withCurrHeartbeats (do
       -- include heartbeats since start of elaboration in new thread as well such that forking off
       -- an action doesn't suddenly allow it to succeed from a lower heartbeat count
       IO.addHeartbeats heartbeats
       act a : CoreM _)
-    |>.run' ctx st
+    |>.run' ctx st)
 
 /-- Option for capturing output to stderr during elaboration. -/
 register_builtin_option stderrAsMessages : Bool := {
@@ -904,8 +951,42 @@ actual implementation of compileDeclsRef.
 builtin_initialize compileDeclsRef : IO.Ref (Array Name → Options → CoreM Unit) ←
   IO.mkRef (fun _ _ => throwError m!"call to compileDecls with uninitialized compileDeclsRef")
 
-private def compileDeclsImpl (declNames : Array Name) : CoreM Unit := do
-  (← compileDeclsRef.get) declNames {}
+/-- The implementation the compiler installs at startup (`setBuiltinCompileDecls`). -/
+private builtin_initialize builtinCompileDeclsRef : IO.Ref (Option (Array Name → Options → CoreM Unit)) ←
+  IO.mkRef none
+
+/-- Installs the compiler's own implementation of `compileDecls` in `compileDeclsRef`. Only the first call, from
+the compiler's `builtin_initialize`, succeeds; `runCompileDecls` compares the ref with that value. -/
+def setBuiltinCompileDecls (f : Array Name → Options → CoreM Unit) : IO Unit := do
+  if (← builtinCompileDeclsRef.get).isSome then
+    throw <| IO.userError "the compiler's implementation of `compileDecls` is already installed"
+  builtinCompileDeclsRef.set (some f)
+  compileDeclsRef.set f
+
+/-- Whether the compile is about to run only the toolchain's own code around and inside `Environment.find?`:
+`f`, what `compileDeclsRef` holds, is the compiler's own implementation (`setBuiltinCompileDecls`), and the
+environment's reserved-name predicates are the array `reservedNamePredicatesRef` holds, which is what an environment
+starts with. Pointer identity decides: a ref or an extension state holds the same object until something replaces it. -/
+private unsafe def isBuiltinCompileUnsafe (f : Array Name → Options → CoreM Unit) (env : Environment) :
+    BaseIO Bool := do
+  let some b ← builtinCompileDeclsRef.get | return false
+  unless ptrAddrUnsafe f == ptrAddrUnsafe b do return false
+  return ptrAddrUnsafe (reservedNamePredicatesExt.getState env) == ptrAddrUnsafe (← reservedNamePredicatesRef.get)
+
+@[implemented_by isBuiltinCompileUnsafe]
+private opaque isBuiltinCompile (f : Array Name → Options → CoreM Unit) (env : Environment) : BaseIO Bool
+
+/-- Calls the implementation of `compileDecls` that `compileDeclsRef` holds. Code other than the toolchain's own
+around the compile (a wrapper an imported `initialize` installs in `compileDeclsRef`) or inside it (a reserved-name
+predicate a module adds to its environment, which `Environment.find?` calls) can read any environment state or change
+the options, so the module's usage data then depends on every import (`recordCompilerCode`). -/
+def runCompileDecls (declNames : Array Name) (baseOpts : Options) : CoreM Unit := do
+  let f ← compileDeclsRef.get
+  unless (← isBuiltinCompile f (← getEnv)) do recordCompilerCode
+  f declNames baseOpts
+
+private def compileDeclsImpl (declNames : Array Name) : CoreM Unit :=
+  runCompileDecls declNames {}
 
 -- `ref?` is used for error reporting if available
 def compileDecls (decls : Array Name) (logErrors := true) : CoreM Unit := do

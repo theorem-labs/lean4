@@ -1,0 +1,10 @@
+diff --git a/src/lake/Lake/Build/Common.lean b/src/lake/Lake/Build/Common.lean
+--- a/src/lake/Lake/Build/Common.lean
++++ b/src/lake/Lake/Build/Common.lean
+@@ -1217,5 +1217,5 @@
+   if let some out := local? then
+     if let some a ← resolve out false then
+       return some a
+-  unless remoteRead do return none
++  unless remoteRead && !(← getNoBuild) do return none
+   -- A local mapping file that exists but cannot be used (it does not parse, or its artifacts are

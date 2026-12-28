@@ -1,0 +1,36 @@
+Lib: exit 0, .olean written: true
+StrictLib (-Dusage.strict=true): exit 0, .olean written: true
+Inits (-Dusage.strict=true): exit 1, .olean written: false
+  Inits.lean:3:0: error: usage.strict: this command declares cache, an initialize whose value holds a mutable cell or whose action makes one (ioRef)
+  Inits.lean:4:0: error: usage.strict: this command declares cachesExt, an initialize that registers a non-persistent environment extension (envExtension)
+  Inits.lean:8:0: error: usage.strict: this command declares wrapped, an initialize whose value holds a mutable cell or whose action makes one (ioRef)
+  Inits.lean:9:0: error: usage.strict: this command declares builtinCache, an initialize whose value holds a mutable cell or whose action makes one (ioRef)
+Inits: exit 0, .olean written: true
+Main (-Dusage.strict=true): exit 1, .olean written: false
+  Main.lean:5:0: error: usage.strict: this command reads the environment variable HOME (getenv)
+  Main.lean:8:0: error: usage.strict: this command reads a clock through IO.monoMsNow (clock)
+  Main.lean:11:0: error: usage.strict: this command reads the heartbeat counter through IO.getNumHeartbeats (heartbeats)
+  Main.lean:14:0: error: usage.strict: this command reads randomness through IO.getRandomBytes (random)
+  Main.lean:15:0: error: usage.strict: this command reads randomness through IO.rand (random)
+  Main.lean:18:0: error: usage.strict: this command accesses the file <pkg>/missing.txt (file)
+  Main.lean:21:0: error: usage.strict: this command runs the program <pkg>/tool.sh (process)
+  Main.lean:24:0: error: usage.strict: this command includes the file ../outside.txt, which is outside the package (includeStr)
+  Main.lean:27:0: error: usage.strict: this command reads every imported constant (allConsts)
+  Main.lean:30:0: error: usage.strict: this command reads the list of every imported module (modules)
+  Main.lean:33:0: error: usage.strict: this command reads the whole state of the extension strictExt, which a strict module registers (whole)
+Main: exit 0, .olean written: true
+FileOnly: exit 1, .olean written: false
+  FileOnly.lean:1:0: error: usage.strict: this module sets usage.strict in its source; strict mode takes it only from the compile's options (-Dusage.strict=true, or Lake's leanOptions)
+Weak (-Dweak.usage.strict=true): exit 1, .olean written: false
+  Weak.lean:1:0: error: usage.strict: this command reads a clock through IO.monoMsNow (clock)
+Unsafe (-Dusage.strict=true): exit 1, .olean written: false
+  Unsafe.lean:3:0: error: usage.strict: this command declares peekImpl (uses unsafeCast), which a strict module may not use (unsafe)
+  Unsafe.lean:4:0: error: usage.strict: this command declares castImpl (uses unsafeCast), which a strict module may not use (unsafe)
+  Unsafe.lean:6:0: error: usage.strict: this command declares gRefImpl (uses unsafeBaseIO), which a strict module may not use (unsafe)
+  Unsafe.lean:9:0: error: usage.strict: this command declares againImpl (uses unsafeCast), which a strict module may not use (unsafe)
+  Unsafe.lean:10:0: error: usage.strict: this command reads a clock through IO.monoNanosNowUnobserved (clock)
+  Unsafe.lean:11:0: error: usage.strict: this command reads the heartbeat counter through IO.getNumHeartbeatsUnobserved (heartbeats)
+  Unsafe.lean:12:0: error: usage.strict: this command declares hideClock (uses IO.withoutBoundaryObservation), which a strict module may not use (unsafe)
+  Unsafe.lean:13:0: error: usage.strict: this command declares recharge (uses Lean.withUsageCommand), which a strict module may not use (unsafe)
+  Unsafe.lean:14:0: error: usage.strict: this command declares forge (uses Lean.withInitializingModule), which a strict module may not use (unsafe)
+Unsafe: exit 0, .olean written: true

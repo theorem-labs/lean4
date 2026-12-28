@@ -355,7 +355,7 @@ def addMarkdownDocString
   if declName.isAnonymous then
     -- This case might happen on partial elaboration; ignore instead of triggering any panics below
     return
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError m!"invalid doc string, declaration `{.ofConstName declName}` is in an imported module"
   validateDocComment docComment
   let docString : String ← getDocStringText docComment
@@ -373,7 +373,7 @@ def addVersoDocStringCore [Monad m] [MonadEnv m] [MonadLiftT BaseIO m] [MonadErr
   -- anonymous, the `MapDeclarationExtension.insert` panics due to not being on the right async
   -- branch. Better to just do nothing.
   if declName.isAnonymous then return
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError s!"invalid doc string, declaration '{declName}' is in an imported module"
   modifyEnv fun env =>
     -- replacing, as for `addMarkdownDocString`
@@ -409,7 +409,7 @@ are available, pass `Syntax.missing` or an empty null node.
 def addVersoDocString
     (declName : Name) (binders : Syntax) (docComment : TSyntax ``docComment) :
     TermElabM Unit := do
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError s!"invalid doc string, declaration '{declName}' is in an imported module"
   let { toVersoDocString, deferredChecks } ← versoDocString declName binders docComment
   addVersoDocStringCore declName toVersoDocString deferredChecks
@@ -420,7 +420,7 @@ features. This should be used for programs that add documentation when there is 
 -/
 def addVersoDocStringFromString (declName : Name) (docComment : String) :
     TermElabM Unit := do
-  unless (← getEnv).getModuleIdxFor? declName |>.isNone do
+  unless (← getEnv).getModuleHandleFor? declName |>.isNone do
     throwError s!"invalid doc string, declaration '{declName}' is in an imported module"
   let { toVersoDocString, deferredChecks } ← versoDocStringFromString declName docComment
   addVersoDocStringCore declName toVersoDocString deferredChecks

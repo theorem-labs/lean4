@@ -31,27 +31,31 @@ public def ExternLib.staticFacetConfig : ExternLibFacetConfig staticFacet :=
 /--
 Build a shared library from a static library using `leanc`
 using the Lean toolchain's linker.
+
+The build holds the library's native lock (`buildArtifactUnlessUpToDate`), as every native build does, and links the bytes
+of the static library whose hash its trace names (`Internal.withStableLinkInputs`).
 -/
 public def buildLeanSharedLibOfStatic
   (staticLibJob : Job FilePath)
   (weakArgs traceArgs : Array String := #[])
 : SpawnM (Job FilePath) :=
   staticLibJob.mapM fun staticLib => do
-    addLeanTrace
-    addPureTrace traceArgs
-    addPlatformTrace -- shared libraries are platform-dependent artifacts
+    let args := weakArgs ++ traceArgs
+    addPureTrace args "linkArgs"
+    Internal.addLeanSharedLibTrace
+    let tools ← Internal.addLeanSharedLibLinkerTrace args
     let dynlib := staticLib.withExtension sharedLibExt
-    buildFileUnlessUpToDate' dynlib do
-      let lean ← getLeanInstall
+    let keys ← Internal.addInputKeys #[staticLib]
+    let art ← buildArtifactUnlessUpToDate dynlib (ext := sharedLibExt) (restore := true)
+        (reuse := ← Internal.nativeReuse tools) do
       let baseArgs :=
         if System.Platform.isOSX then
           #[s!"-Wl,-force_load,{staticLib}"]
         else
           #["-Wl,--whole-archive", staticLib.toString, "-Wl,--no-whole-archive"]
-      let args := baseArgs ++ weakArgs ++ traceArgs ++
-        #["-L", lean.leanLibDir.toString] ++ lean.ccLinkSharedFlags
-      compileSharedLib dynlib args lean.cc
-    return dynlib
+      Internal.withStableLinkInputs #[staticLib] keys (Internal.linkLeanSharedLib dynlib #[] #[] (baseArgs ++ args))
+    noteNative art #[staticLib] args
+    return art.path
 
 def ExternLib.recBuildShared (lib : ExternLib) : FetchM (Job FilePath) :=
   withRegisterJob s!"{lib.staticTargetName.toString}:shared" do

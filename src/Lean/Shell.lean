@@ -15,6 +15,11 @@ import Init.System.Platform
 import Init.Data.String.Lossy
 import Lean.Compiler.Options
 import Std.Async.Process
+import Lean.Util.ReadRecord
+import Lean.Util.ToolchainDigest
+import Lean.Util.RuntimeDigest
+import Lean.Util.UsageSlices
+import Lean.Util.ModuleUsage.Writer
 
 /-  Lean companion to  `shell.cpp` -/
 
@@ -107,8 +112,10 @@ def shortVersionString : String :=
   else
     versionStringCore
 
-/-- The full Lean version header (i.e, what is printed by `lean --version`). -/
-def versionHeader : String := Id.run do
+/-- The full Lean version header (i.e, what is printed by `lean --version`). A function, so that no closed term reads
+the githash at initialization, where no command asked for it. -/
+@[never_extract, noinline]
+def versionHeader (_ : Unit := ()) : String := Id.run do
   let mut ver := shortVersionString
   if Platform.target ≠ "" then
     ver := s!"{ver}, {Platform.target}"
@@ -129,16 +136,44 @@ def featuresString :=
 /-- Print the Lean CLI help message. -/
 def displayHelp (useStderr : Bool) : IO Unit := do
   let out ← if useStderr then IO.getStderr else IO.getStdout
-  out.putStrLn    versionHeader
+  out.putStrLn    (versionHeader ())
   out.putStrLn    "Miscellaneous"
   out.putStrLn    "  -h, --help             display this message"
   out.putStrLn    "      --features         display features compiler provides (eg. LLVM support)"
   out.putStrLn    "  -v, --version          display version information"
   out.putStrLn    "  -V, --short-version    display short version number"
   out.putStrLn    "  -g, --githash          display the git commit hash number used to build this binary"
+  out.putStrLn    "      --compiler-digest  display the compiler digest of this toolchain (lib/lean/compiler-digest)"
+  out.putStrLn    "      --verify-toolchain check every file of this toolchain against its manifest's SHA-256 and"
+  out.putStrLn    "                         record their stamps in lib/lean/compiler-digest.verified"
+  out.putStrLn    "      --runtime-digest   display the digest of the host files this process mapped at startup"
+  out.putStrLn    "      --runtime-stamps-out=file  with the digest: write it and the stamps of its files to file,"
+  out.putStrLn    "                         unless a file changed while it was hashed or in the last two seconds"
+  out.putStrLn    "      --runtime-stamps=file  take the digest that file holds in place of hashing when this"
+  out.putStrLn    "                         process mapped the same files outside the toolchain with the same stamps"
+  out.putStrLn    "      --require-runtime=hex  exit with code 78 before anything else runs unless the digest of the"
+  out.putStrLn    "                         host files this process mapped at startup is hex (64 hex digits), writing"
+  out.putStrLn    "                         the refusal to the file LEAN_RUNTIME_REFUSAL names; give it first"
+  out.putStrLn    "      --usage-slices     display the slices of the usage plan compiled into this binary (JSON array)"
   out.putStrLn    "      --run <file>       call the 'main' definition in the given file with the remaining arguments"
   out.putStrLn    "  -o, --o=oname          create olean file"
   out.putStrLn    "  -i, --i=iname          create ilean file"
+  out.putStrLn    "      --qtrace=file      with -o and --qtrace-identity, write the questions the compile asked of its imports"
+  out.putStrLn    "                         with their answers (the .qtrace record) to file"
+  out.putStrLn    "      --qcontrib=file    with -o, write what the module's outputs answer its importers' questions (the"
+  out.putStrLn    "                         .qcontrib record) to file"
+  out.putStrLn    "      --qkeys=file       with -o and --qtrace-identity, write the keys of those questions, without their"
+  out.putStrLn    "                         answers (the .qkeys record), to file"
+  out.putStrLn    "      --qtimes=file      with -o, write each command's elaboration time (JSON lines) to file"
+  out.putStrLn    "      --qtrace-identity=hex  the compile identity (64 hex digits) the .qtrace and .qkeys records name"
+  out.putStrLn    "      --qcontrib-readback=list  for each line MODULE<TAB>SOURCE<TAB>BASE of list, read the toolchain"
+  out.putStrLn    "                         module's parts BASE.olean... back into its .qcontrib record BASE.qcontrib"
+  out.putStrLn    "      --reads=file       write the paths the compile read through Lean's file functions to file"
+  out.putStrLn    "      --reads-handed     with --reads and --setup, on a build service: leave out the header's loads"
+  out.putStrLn    "                         of the setup's import artifacts, which the action's input digests hold"
+  out.putStrLn    "      --reads-stamps=file with --reads: the objects the import header's loads of handed files are"
+  out.putStrLn    "                         expected to reach (lines path, device, inode, state); a load that reached"
+  out.putStrLn    "                         its object leaves no entry"
   out.putStrLn    "  -c, --c=fname          name of the C output file"
   out.putStrLn    "  -b, --bc=fname         name of the LLVM bitcode file"
   out.putStrLn    "      --stdin            take input from stdin"
@@ -229,6 +264,15 @@ structure ShellOptions where
   rootDir? : Option System.FilePath := none
   setupFileName? : Option System.FilePath := none
   oleanFileName? : Option System.FilePath := none
+  qtraceFileName? : Option System.FilePath := none
+  qcontribFileName? : Option System.FilePath := none
+  qkeysFileName? : Option System.FilePath := none
+  qtimesFileName? : Option System.FilePath := none
+  qtraceIdentity? : Option ByteArray := none
+  qcontribReadback? : Option System.FilePath := none
+  readsFileName? : Option System.FilePath := none
+  readsHanded : Bool := false
+  readsStampsFileName? : Option System.FilePath := none
   ileanFileName? : Option System.FilePath := none
   cFileName? : Option System.FilePath := none
   bcFileName? : Option System.FilePath := none
@@ -260,6 +304,23 @@ def checkOptArg (optName : String) (optArg? : Option String) : IO String := do
     return arg
   else
     throw <| .userError s!"argument missing for option '-{optName}'"
+
+/-- The value of the lowercase hex digit whose ASCII code is `b`. -/
+def hexDigit? (b : UInt8) : Option UInt8 :=
+  if 48 ≤ b && b ≤ 57 then some (b - 48)
+  else if 97 ≤ b && b ≤ 102 then some (b - 87)
+  else none
+
+/-- The `n` bytes that the `2 * n` lowercase hex digits `s` spell, if it is that. -/
+def hexBytes? (s : String) (n : Nat) : Option ByteArray := Id.run do
+  let b := s.toUTF8
+  unless b.size == 2 * n do return none
+  let mut out := ByteArray.emptyWithCapacity n
+  for i in [0:n] do
+    let some hi := hexDigit? b[2 * i]! | return none
+    let some lo := hexDigit? b[2 * i + 1]! | return none
+    out := out.push ((hi <<< 4) ||| lo)
+  return some out
 
 def setConfigOption (opts : Options) (arg : String) : IO Options := do
   let pos := arg.find '='
@@ -299,7 +360,7 @@ def ShellOptions.process (opts : ShellOptions)
     else
       throwTooLarge "j"
   | 'v' => --- `-v, --version`
-    IO.println Lean.versionHeader
+    IO.println (Lean.versionHeader ())
     throw 0
   | 'V' => --- `-V, --short-version`
     IO.println Lean.shortVersionString
@@ -340,6 +401,48 @@ def ShellOptions.process (opts : ShellOptions)
     return {opts with oleanFileName? := ← checkOptArg "o" optArg?}
   | 'i' => -- `--i, ilean=fname`
     return {opts with ileanFileName? := ← checkOptArg "i" optArg?}
+  | 'm' => -- `--qtrace=file`
+    return {opts with qtraceFileName? := ← checkOptArg "qtrace" optArg?}
+  | 'n' => -- `--qcontrib=file`
+    return {opts with qcontribFileName? := ← checkOptArg "qcontrib" optArg?}
+  | '6' => -- `--qkeys=file`
+    return {opts with qkeysFileName? := ← checkOptArg "qkeys" optArg?}
+  | 'z' => -- `--qtimes=file`
+    return {opts with qtimesFileName? := ← checkOptArg "qtimes" optArg?}
+  | 'A' => -- `--qtrace-identity=hex`
+    let arg ← checkOptArg "qtrace-identity" optArg?
+    let some identity := hexBytes? arg 32
+      | do eprint "error: --qtrace-identity takes 64 lowercase hex digits\n"; throw 1
+    return {opts with qtraceIdentity? := some identity}
+  | 'U' => -- `--require-runtime=hex`
+    let arg ← checkOptArg "require-runtime" optArg?
+    let some want := hexBytes? arg 32
+      | do eprint "error: --require-runtime takes 64 lowercase hex digits\n"; throw 1
+    -- Checked as the option is read, so that with it first nothing of the compile runs (no plugin loads) on another
+    -- runtime, and no output is written; the refusal's record (`writeRuntimeRefusal`) is written only here, before any
+    -- code of the compile could run
+    match ← liftIO ModuleUsage.runtimeDigestOrUnmatched with
+    | .ok d =>
+      unless d == want do
+        liftIO <| ModuleUsage.writeRuntimeRefusal arg (some (Toolchain.hex d))
+        eprint s!"error: this process runs under the runtime {Toolchain.hex d}, not the required {arg}\n"
+        throw ModuleUsage.runtimeMismatchExitCode
+    | .error e =>
+      liftIO <| ModuleUsage.writeRuntimeRefusal arg none
+      eprint s!"error: no runtime digest ({e} matches no file at its path), so not the required runtime {arg}\n"
+      throw ModuleUsage.runtimeMismatchExitCode
+    return opts
+  | '5' => -- `--qcontrib-readback=list`
+    return {opts with qcontribReadback? := ← checkOptArg "qcontrib-readback" optArg?}
+  | 'K' => -- `--reads=file`
+    return {opts with readsFileName? := ← checkOptArg "K" optArg?}
+  | 'X' => -- `--reads-handed`
+    return {opts with readsHanded := true}
+  | '7' => -- `--reads-stamps=file`
+    return {opts with readsStampsFileName? := ← checkOptArg "7" optArg?}
+  | '8' | '9' => -- `--runtime-stamps=file`, `--runtime-stamps-out=file`: the runtime took them before startup
+    let _ ← checkOptArg (toString opt) optArg?
+    return opts
   | 'R' => -- `-R, --root=dir`
     let arg ← checkOptArg "R" optArg?
     let forwardedArgs := opts.forwardedArgs.push s!"-R{arg}"
@@ -431,6 +534,31 @@ def ShellOptions.process (opts : ShellOptions)
     return {opts with incrLoadFileName? := ← checkOptArg "Z" optArg?}
   | 'H' => -- `--incr-header-save=file`
     return {opts with incrHeaderSaveFileName? := ← checkOptArg "H" optArg?}
+  | 'F' => -- `--compiler-digest`
+    match ← liftIO do Toolchain.readCompilerDigest (← getBuildDir) with
+    | .ok d =>
+      IO.println d
+      throw 0
+    | .error e =>
+      eprint s!"error: {e}\n"
+      throw 1
+  | 'Q' => -- `--verify-toolchain`
+    match ← liftIO do Toolchain.verify (← getBuildDir) IO.Process.output with
+    | .ok () => throw 0
+    | .error (file, why) =>
+      eprint s!"error: toolchain not verified: {file}: {why}\n"
+      throw 1
+  | 'G' => -- `--runtime-digest`
+    match ← liftIO ModuleUsage.runtimeDigestOrUnmatched with
+    | .ok d =>
+      IO.println (Toolchain.hex d)
+      throw 0
+    | .error e =>
+      eprint s!"error: no runtime digest: {e} matches no file at its path\n"
+      throw 1
+  | 'k' => -- `--usage-slices`
+    IO.println (← liftIO ModuleUsage.usageSlicesJson)
+    throw 0
   | _ =>
     pure ()
   eprint "Unknown command line option\n"
@@ -477,6 +605,15 @@ def shellMain (args : List String) (opts : ShellOptions) : IO UInt32 := do
     return ← Server.Watchdog.watchdogMain opts.forwardedArgs.toList
   | .worker =>
     return ← Server.FileWorker.workerMain opts.leanOpts
+  if let some list := opts.qcontribReadback? then
+    return if (← ModuleUsage.writeReconstructed list) == 0 then 0 else 1
+  if (opts.qtraceFileName?.isSome || opts.qkeysFileName?.isSome || opts.qcontribFileName?.isSome ||
+      opts.qtimesFileName?.isSome) && opts.oleanFileName?.isNone then
+    IO.eprintln "error: --qtrace, --qkeys, --qcontrib and --qtimes require -o"
+    return 1
+  if (opts.qtraceFileName?.isSome || opts.qkeysFileName?.isSome) != opts.qtraceIdentity?.isSome then
+    IO.eprintln "error: --qtrace or --qkeys and --qtrace-identity go together"
+    return 1
   if opts.onlyDeps && opts.depsJson then
     let fns ←
       if opts.useStdin then
@@ -528,7 +665,13 @@ def shellMain (args : List String) (opts : ShellOptions) : IO UInt32 := do
       pure (contents.sliceFrom endLinePos).copy
     else
       pure contents
-  let setup? ← opts.setupFileName?.mapM ModuleSetup.load
+  -- a toolchain entry of the setup's `importArts` names its files under this `lean`'s own `lib/lean`, and a setup with
+  -- `toolchainByName?` has the loader take each module it does not name from there by its name
+  let setupText? ← opts.setupFileName?.mapM fun file => return (file, ← IO.FS.readFile file)
+  let setupLib? ← setupText?.mapM fun (file, text) => do
+    let libDir ← getLibDir (← getBuildDir)
+    return (← IO.ofExcept <| (← ModuleSetup.ofText file text).resolveToolchainArts libDir, libDir)
+  let setup? := setupLib?.map (·.1)
   let mainModuleName ←
     if let some setup := setup? then
       pure setup.name
@@ -540,15 +683,9 @@ def shellMain (args : List String) (opts : ShellOptions) : IO UInt32 := do
           throw e
     else
       pure `_stdin
-  let env? ← Elab.runFrontend contents opts.leanOpts fileName mainModuleName
-    opts.trustLevel opts.oleanFileName? opts.ileanFileName? opts.jsonOutput opts.errorOnKinds
-    #[] opts.printStats setup?
-    (incrSaveFileName? := opts.incrSaveFileName?)
-    (incrLoadFileName? := opts.incrLoadFileName?)
-    (incrHeaderSaveFileName? := opts.incrHeaderSaveFileName?)
-  if let some env := env? then
-    if opts.run then
-      return ← runMain env opts.leanOpts args
+  -- Runs inside `runFrontend`, before the usage data, which records the names emission resolves.
+  let codegen (env : Environment) : IO Unit := do
+    if opts.run then return
     if let some c := opts.cFileName? then
       writeFileAtomically c fun out => do
         profileitIO "C code generation" opts.leanOpts do
@@ -559,6 +696,43 @@ def shellMain (args : List String) (opts : ShellOptions) : IO UInt32 := do
       initLLVM
       profileitIO "LLVM code generation" opts.leanOpts do
         emitLLVM env mainModuleName bc
+  -- The read record (`--reads`, `Lean.ReadRecord`) covers everything the compile reads from here on, imports
+  -- included; it is written after the outputs, as the compile's dependency file. It is started and written here, not
+  -- in `runFrontend`, so that `runFrontend`'s signature and code, which other packages call, stay as they were.
+  -- The record names the setup this compile read, which it reads before it records anything
+  let setupSha? := if opts.readsFileName?.isSome then
+      setupText?.map fun (_, text) => Toolchain.hex (ModuleUsage.sha256 text.toUTF8)
+    else none
+  if opts.readsFileName?.isSome then
+    -- Before the record starts, so that neither the stamps' file nor the toolchain's directory is observed
+    ReadRecord.expect ((opts.readsStampsFileName?.map (·.toString)).getD "") (← getBuildDir).toString
+    ReadRecord.start
+  let env? ← Elab.runFrontend contents opts.leanOpts fileName mainModuleName
+    opts.trustLevel opts.oleanFileName? opts.ileanFileName? opts.jsonOutput opts.errorOnKinds
+    #[] opts.printStats setup?
+    (incrSaveFileName? := opts.incrSaveFileName?)
+    (incrLoadFileName? := opts.incrLoadFileName?)
+    (incrHeaderSaveFileName? := opts.incrHeaderSaveFileName?)
+    (qtraceFileName? := opts.qtraceFileName?)
+    (qcontribFileName? := opts.qcontribFileName?)
+    (qkeysFileName? := opts.qkeysFileName?)
+    (qtimesFileName? := opts.qtimesFileName?)
+    (qtraceIdentity? := opts.qtraceIdentity?)
+    (codegen := codegen)
+    (toolchainLibDir? := setupLib?.map (·.2))
+  if let some readsFileName := opts.readsFileName? then
+    -- The import artifacts the setup names: on a build service (`--reads-handed`), the names the request handed
+    let imports := setup?.map fun setup =>
+      setup.importArts.toList.foldl (fun ps (_, arts) => ps ++ arts.toArrays.flatten) (#[] : Array System.FilePath)
+    -- A compile that failed did not reach `runFrontend`'s mark, and the writer looks things up before it takes the record
+    if env?.isNone then ReadRecord.mark
+    -- A record that cannot be written does not fail the compile: without one, Lake takes the compile's reads as unknown
+    try ReadRecord.write readsFileName (imports.getD #[]) opts.readsHanded setupSha? catch e =>
+      discard <| (IO.FS.removeFile readsFileName).toBaseIO
+      IO.eprintln s!"lean: no read record of this compile is written: {e}"
+  if let some env := env? then
+    if opts.run then
+      return ← runMain env opts.leanOpts args
   displayCumulativeProfilingTimes
   if Internal.hasAddressSanitizer () then
     return if env?.isSome then 0 else 1

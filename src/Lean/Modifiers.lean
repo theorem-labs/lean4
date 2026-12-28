@@ -12,7 +12,9 @@ public section
 
 namespace Lean
 
-builtin_initialize protectedExt : TagDeclarationExtension ← mkTagDeclarationExtension
+-- Exporting private tags: `getAliases` (`ResolveName.lean`) asks `isProtected` about the targets of
+-- imported aliases, which can be private declarations of the importing module's imports
+builtin_initialize protectedExt : TagDeclarationExtension ← mkTagDeclarationExtensionExportingPrivate
 
 def addProtected (env : Environment) (n : Name) : Environment :=
   protectedExt.tag env n

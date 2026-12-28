@@ -276,6 +276,9 @@ typedef struct {
     // If true, task will not be freed until finished
     uint8_t              m_keep_alive;
     uint8_t              m_deleted;
+    /* The command the spawning thread's reads were attributed to (`Lean.usageCommand`), which the task's run takes on
+       (`lean_set_task_command_hooks`), so that a task a command spawns reads for that command (LINUX-2693). */
+    uint64_t             m_usage_command;
 } lean_task_imp;
 
 /* Object of type `Task _`. The lifetime of a `lean_task` object can be represented as a state machine with atomic

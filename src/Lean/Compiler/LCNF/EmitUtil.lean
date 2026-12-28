@@ -51,6 +51,6 @@ where
     | _ => return ()
 
 public def usesModuleFrom (env : Environment) (modulePrefix : Name) : Bool :=
-  env.header.modules.any fun mod => mod.irPhases != .comptime && modulePrefix.isPrefixOf mod.module
+  env.header.anyRuntimeIRUnder modulePrefix
 
 end Lean.Compiler.LCNF

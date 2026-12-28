@@ -16,6 +16,7 @@ public import Lean.Meta.Tactic.Simp.Simproc
 public import Lean.Meta.Tactic.Simp.BuiltinSimprocs
 public import Lean.Meta.Tactic.Simp.RegisterCommand
 public import Lean.Meta.Tactic.Simp.Attr
+public import Lean.Meta.Tactic.Simp.KeyedReads
 public import Lean.Meta.Tactic.Simp.Diagnostics
 public import Lean.Meta.Tactic.Simp.Arith
 

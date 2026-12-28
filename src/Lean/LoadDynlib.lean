@@ -9,6 +9,7 @@ prelude
 public import Init.System.IO
 import Init.Data.String.TakeDrop
 import Init.Data.ToString.Macro
+import Init.System.Platform
 
 public section
 
@@ -71,6 +72,17 @@ def loadDynlib (path : System.FilePath) : IO Unit := do
   let _ ← unsafe Runtime.markPersistent dynlib
 
 /--
+The initializer symbol `loadPlugin` runs for the plugin at `path`: `initFn?`, else `initialize_` and the library's file
+stem without a `lib` prefix and a `_shared` suffix; `none` when `path` has no file stem, which `loadPlugin` refuses.
+-/
+def pluginInitFnName (path : System.FilePath) (initFn? : Option String := none) : Option String := do
+  if let some fn := initFn? then return fn
+  let name ← path.fileStem
+  -- Lean libraries can be prefixed with `lib` or suffixed with `_shared`
+  -- under some configurations. We strip these from the default initializer symbol.
+  return s!"initialize_{name.dropPrefix "lib" |>.dropSuffix "_shared"}"
+
+/--
 Loads a Lean plugin and runs its initializers.
 
 A Lean plugin is a shared library with an initialization function. If
@@ -93,15 +105,16 @@ should be linked and loaded separately.
 -/
 @[export lean_load_plugin]
 def loadPlugin (path : System.FilePath) (initFn? : Option String := none) : IO Unit := do
-  -- We never want to look up plugins using the system library search
-  let path ← IO.FS.realPath path
-  let name ← initFn?.getDM do
-    let some name := path.fileStem
+  -- We never want to look up plugins using the system library search. Not the real path, whose lookup a compile's read
+  -- record (`Lean.ReadRecord`) would see; the load itself is recorded as a `dlopen`. Outside Windows, `dlopen` searches
+  -- only for a bare name, so a path with a directory needs no working directory, whose read the record would observe
+  -- (on the build service, the path Lake hands is relative to the action's input root); Windows searches for any
+  -- relative path, so there an absolute one avoids it
+  let path ← if path.isAbsolute then pure path
+    else if !System.Platform.isWindows then pure (if path.parent.isSome then path else "." / path)
+    else pure ((← IO.currentDir) / path)
+  let some name := pluginInitFnName path initFn?
     | throw <| IO.userError s!"error, plugin has invalid file name '{path}'"
-    -- Lean libraries can be prefixed with `lib` or suffixed with `_shared`
-    -- under some configurations. We strip these from the default initializer symbol.
-    let name := name.dropPrefix "lib" |>.dropSuffix "_shared"
-    return s!"initialize_{name}"
   let dynlib ← Dynlib.load path
   let some sym := dynlib.get? name
     | throw <| IO.userError s!"error loading plugin, initializer not found '{name}'"

@@ -53,7 +53,8 @@ builtin_initialize builtinHandlersRef : IO.Ref (NameMap Handler) ← IO.mkRef {}
 
 builtin_initialize missingDocsExt :
   PersistentEnvExtension (Name × Name) (Name × Name × Handler) (List (Name × Name) × NameMap Handler) ←
-  registerPersistentEnvExtension {
+  -- The exporter reads the separate local-entry list in the first component.
+  registerPersistentEnvExtensionWithPolicy (exportStateImports := false) {
     mkInitial       := return ([], ← builtinHandlersRef.get)
     addImportedFn   := fun as => do
       ([], ·) <$> as.foldlM (init := ← builtinHandlersRef.get) fun s as =>
@@ -89,7 +90,7 @@ builtin_initialize
       if !builtin then
         ensureAttrDeclIsMeta name declName kind
       let env ← getEnv
-      unless builtin || (env.getModuleIdxFor? declName).isNone do
+      unless builtin || (env.getModuleHandleFor? declName).isNone do
         throwAttrDeclInImportedModule name declName
       let decl ← getConstInfo declName
       let fnNameStx ← Attribute.Builtin.getIdent stx

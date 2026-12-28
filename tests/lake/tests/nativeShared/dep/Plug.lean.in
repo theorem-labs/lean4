@@ -1,0 +1,5 @@
+/-! The module of version @V@ (`row.sh` writes `Plug.lean` from this file). -/
+
+/-- The bytes of this module's C file, and of each object compiled from it, hold this tag. An importer calls it and
+holds no copy (exe-before). -/
+@[noinline] def versionTag (_ : Unit) : String := "plug-version-@V@"

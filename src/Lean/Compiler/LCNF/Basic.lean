@@ -12,6 +12,7 @@ public import Lean.Compiler.Specialize
 public import Lean.Compiler.LCNF.Types
 import Init.Omega
 import Lean.Runtime
+import all Lean.Environment  -- for the raw extension readers of `findExtEntryByName?`
 
 public section
 
@@ -1248,16 +1249,54 @@ Lookup function for compiler extensions with sorted persisted state that works i
 `preferImported` defaults to false because in `leanir`, we do not want to mix information from
 `meta` compilation in `lean` with our own state. But in `lean`, setting `preferImported` can help
 with avoiding unnecessary task blocks.
+
+Records what it reads through the recording accessors: the module arrays it searches (`getModuleEntries`,
+`getModuleIREntries`) and the extension's state (`getState`). `findExtEntryByName?` records `declName` alone.
 -/
 @[inline] def findExtEntry? [Inhabited σ] (env : Environment) (ext : PersistentEnvExtension α β σ) (declName : Name)
     (findAtSorted? : Array α → Name → Option α')
     (findInState? : σ → Name → Option α') : Option α' :=
-  (env.getModuleIdxFor? declName).bind (fun modIdx =>
+  (env.getModuleHandleFor? declName).bind (fun modIdx =>
     -- non-meta defs with leanir
     findAtSorted? (ext.getModuleIREntries env modIdx) declName <|>
     -- meta defs with leanir and all defs without leanir
     findAtSorted? (ext.getModuleEntries env modIdx) declName) <|>
   -- In `leanir`, the current module has a module index, so we need to check the local state always
   findInState? (ext.getState env) declName
+
+/--
+The compiler tables whose entries for a declaration that declaration's usage digest covers (`entriesEnc`, listed in
+`ModuleUsage.digestedOwnTables`), by extension name: `findExtEntryByName?` may read only these. Extension names are
+unique (`registerPersistentEnvExtension` refuses a second one).
+-/
+def declDigestedCompilerTables : Array Name := #[`Lean.Compiler.LCNF.baseExt, `Lean.Compiler.LCNF.monoExt,
+  `Lean.Compiler.LCNF.impureSigExt, `Lean.IR.declMapExt, `Lean.Compiler.LCNF.specExtension,
+  `Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt]
+
+/--
+`findExtEntry?`, recording only `declName` (`noteFoundProvider`), whatever `findAtSorted?` and `findInState?` read: for
+a table of `declDigestedCompilerTables` only, whose entries for `declName` that declaration's usage digest covers. A
+table no declaration digest covers, such as a workspace's own `DeclExt` or `SigExt`, is read with `findExtEntry?`,
+which records the module arrays and the state it reads: the public lookups `getDeclCore?` and `getSigCore?`
+(`PhaseExt.lean`) check the table's name first and call this only for a digested one (LINUX-2693).
+
+A read through this records only `declName`. Only the usage writer, the recording functions of this file, and these
+precise readers, which `import all` this file, may call it: `getDigestedDeclCore?`, `getDigestedSigCore?`
+(`PhaseExt.lean`), `UnreachableBranches.getFunctionSummary?`, `getSpecEntryCore?` and `IR.findEnvDecl`, each with a
+fixed search by `declName` and a fixed digested table, but for the two `PhaseExt.lean` ones, which `getDeclCore?` and
+`getSigCore?` call only for a digested table. A new caller must add itself here.
+-/
+@[inline] private def findExtEntryByName? [Inhabited σ] (env : Environment) (ext : PersistentEnvExtension α β σ)
+    (declName : Name) (findAtSorted? : Array α → Name → Option α')
+    (findInState? : σ → Name → Option α') : Option α' :=
+  -- usage selector: provider; class: exact
+  noteFoundProvider declName <|
+    (env.getModuleHandleFor? declName).bind (fun modIdx =>
+      -- non-meta defs with leanir
+      findAtSorted? (ext.getModuleIREntriesRaw env modIdx) declName <|>
+      -- meta defs with leanir and all defs without leanir
+      findAtSorted? (ext.getModuleEntriesRaw env modIdx) declName) <|>
+    -- leanir gives the current module an index, so always check its local state too.
+    findInState? (ext.getStateRaw env) declName
 
 end Lean.Compiler.LCNF

@@ -1,0 +1,24 @@
+{
+  "id": 9,
+  "result": {
+    "action": "c4d73fca267f62e9794de2d4da4f507d2063497bc3f2c0ca87f6ccfe112f2f03/278",
+    "cached": true,
+    "exitCode": 0,
+    "stdout": "first.bin\t3579764278262247849\nsecond.bin\t8529353654491211363\n",
+    "stderr": "",
+    "stdoutDigest": "a9ca5a3aa5d6c9ff6c45aef145b8ca5f8b6be47a956765185ecb903d0700ac01/61",
+    "outputs": null,
+    "metadata": {
+      "queued": "2026-11-20T00:00:00Z",
+      "workerStart": "2026-11-20T00:00:00Z",
+      "inputFetchStart": "2026-11-20T00:00:00Z",
+      "inputFetchCompleted": "2026-11-20T00:00:00Z",
+      "executionStart": "2026-11-20T00:00:00Z",
+      "executionCompleted": "2026-11-20T00:00:00Z",
+      "outputUploadStart": "2026-11-20T00:00:00Z",
+      "outputUploadCompleted": "2026-11-20T00:00:00Z",
+      "workerCompleted": "2026-11-20T00:00:00Z",
+      "worker": "recorded-worker"
+    }
+  }
+}

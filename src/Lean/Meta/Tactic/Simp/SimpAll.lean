@@ -39,22 +39,17 @@ abbrev M := StateRefT State MetaM
 private def initEntries : M Unit := do
   let hs ←  (← get).mvarId.withContext do getPropHyps
   let hsNonDeps ← (← get).mvarId.getNondepPropHyps
-  let mut simpThms := (← get).ctx.simpTheorems
   for h in hs do
-    unless simpThms.isErased (.fvar h) do
+    unless (← get).ctx.isErased (.fvar h) do
       let localDecl ← h.getDecl
       let proof  := localDecl.toExpr
-      let ctx := (← get).ctx
-      simpThms ← simpThms.addTheorem (.fvar h) proof (config := ctx.indexConfig)
-      modify fun s => { s with ctx := s.ctx.setSimpTheorems simpThms }
+      let ctx ← (← get).ctx.addTheorem (.fvar h) proof
+      modify fun s => { s with ctx }
       if hsNonDeps.contains h then
         -- We only simplify nondependent hypotheses
         let type ← instantiateMVars localDecl.type
         let entry : Entry := { fvarId := h, userName := localDecl.userName, id := .fvar h, origType := type, type, proof }
         modify fun s => { s with entries := s.entries.push entry }
-
-private abbrev getSimpTheorems : M SimpTheoremsArray :=
-  return (← get).ctx.simpTheorems
 
 private partial def loop : M Bool := do
   modify fun s => { s with modified := false }
@@ -65,8 +60,7 @@ private partial def loop : M Bool := do
     let entry := entries[i]
     let ctx := (← get).ctx
     -- We disable the current entry to prevent it to be simplified to `True`
-    let simpThmsWithoutEntry := (← getSimpTheorems).eraseTheorem entry.id
-    let ctx := ctx.setSimpTheorems simpThmsWithoutEntry
+    let ctx := ctx.eraseTheorem entry.id
     let (r, stats) ← simpStep (← get).mvarId entry.proof entry.type ctx simprocs (stats := { (← get) with })
     modify fun s => { s with usedTheorems := stats.usedTheorems, diag := stats.diag }
     match r with
@@ -97,12 +91,12 @@ private partial def loop : M Bool := do
            we have theorems marked with `rfl`.
         -/
         trace[Meta.Tactic.simp.all] "entry.id: {← ppOrigin entry.id}, {entry.type} => {typeNew}"
-        let mut simpThmsNew := (← getSimpTheorems).eraseTheorem (.fvar entry.fvarId)
         let idNew ← mkFreshId
-        simpThmsNew ← simpThmsNew.addTheorem (.other idNew) (← mkExpectedTypeHint proofNew typeNew) (config := ctx.indexConfig)
+        let ctxNew ← ((← get).ctx.eraseTheorem (.fvar entry.fvarId)).addTheorem (.other idNew)
+          (← mkExpectedTypeHint proofNew typeNew)
         modify fun s => { s with
           modified         := true
-          ctx              := ctx.setSimpTheorems simpThmsNew
+          ctx              := ctxNew
           entries[i]       := { entry with type := typeNew, proof := proofNew, id := .other idNew }
         }
   -- simplify target

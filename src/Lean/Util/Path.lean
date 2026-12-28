@@ -56,11 +56,23 @@ abbrev SearchPath := System.SearchPath
 
 namespace SearchPath
 
+@[extern "lean_io_read_record_suspend"] private opaque suspendReadRecord : IO Unit
+@[extern "lean_io_read_record_resume"] private opaque resumeReadRecord : IO Unit
+
+/--
+Runs `act` with the read record of this thread (`lean --reads`, `Lean.ReadRecord`) suspended: the search path's probes
+for a package root are how Lean finds a module, not files that compile-time code reads, and recording them would key
+every module on the absence of the toolchain's packages from the workspace's build directories.
+-/
+def withoutReadRecord (act : IO α) : IO α := do
+  suspendReadRecord
+  try act finally resumeReadRecord
+
 /-- If the package of `mod` can be found in `sp`, return the search path entry containing
 it. Otherwise, return `none`. The result depends only on `mod.getRoot`. -/
 def findRootWithExt (sp : SearchPath) (ext : String) (mod : Name) : IO (Option FilePath) := do
   let pkg := mod.getRoot.toString (escape := false)
-  sp.findM? fun p =>
+  withoutReadRecord <| sp.findM? fun p =>
     (p / pkg).isDir <||> ((p / pkg).addExtension ext).pathExists
 
 /-- If the package of `mod` can be found in `sp`, return the path with extension

@@ -10,6 +10,7 @@ public import Lean.Meta.Basic
 public import Init.Data.Range.Polymorphic.RangeIterator
 import Lean.Meta.Eqns
 import Init.Data.Range.Polymorphic.Iterators
+import Lean.Util.UsedByChecks
 public section
 namespace Lean.Meta.Grind
 /-!
@@ -96,34 +97,35 @@ def Theorems.insert [TheoremLike α] (s : Theorems α) (thm : α) : Theorems α 
     omap.insert origin [thm]
   return { smap, origins, erased, omap }
 
-/-- Returns `true` if `s` contains a theorem with the given origin. -/
+/-- Returns `true` if `s` contains a theorem with the given origin. Records the origin's name (`noteTreeName`). -/
 def Theorems.contains (s : Theorems α) (origin : Origin) : Bool :=
-  s.origins.contains origin
+  noteTreeName origin.key (s.origins.contains origin)
 
 /-- Marks the theorem with the given origin as `erased` -/
 def Theorems.erase (s : Theorems α) (origin : Origin) : Theorems α :=
   { s with erased := s.erased.insert origin, origins := s.origins.erase origin }
 
-/-- Returns `true` if the theorem has been marked as erased. -/
+/-- Returns `true` if the theorem has been marked as erased. Records the origin's name (`noteTreeName`). -/
 def Theorems.isErased (s : Theorems α) (origin : Origin) : Bool :=
-  s.erased.contains origin
+  noteTreeName origin.key (s.erased.contains origin)
 
 /--
 Retrieves theorems from `s` associated with the given symbol. See `Theorems.insert`.
-The theorems are removed from `s`.
+The theorems are removed from `s`. Records the symbol (`noteTreeSymbol`): a theorem is activated only once each of
+its symbols was retrieved or found.
 -/
 @[inline]
 def Theorems.retrieve? (s : Theorems α) (sym : Name) : Option (List α × Theorems α) :=
-  if let some thms := s.smap.find? sym then
+  if let some thms := noteTreeSymbol sym (s.smap.find? sym) then
     some (thms, { s with smap := s.smap.erase sym })
   else
     none
 
 /--
-Returns theorems associated with the given origin.
+Returns theorems associated with the given origin. Records the origin's name (`noteTreeName`).
 -/
 def Theorems.find (s : Theorems α) (origin : Origin) : List α :=
-  if let some thms := s.omap.find? origin then
+  if let some thms := noteTreeName origin.key (s.omap.find? origin) then
     thms
   else
     []
@@ -207,7 +209,7 @@ def TheoremsArray.insert [TheoremLike α] (s : TheoremsArray α) (thm : α) : Th
     s.modify 0 (·.insert thm)
 
 def TheoremsArray.isErased (s : TheoremsArray α) (origin : Origin) : Bool :=
-  s.any fun thms => thms.erased.contains origin
+  noteTreeName origin.key (s.any fun thms => thms.erased.contains origin)
 
 def TheoremsArray.find (s : TheoremsArray α) (origin : Origin) : List α := Id.run do
   let mut r := []

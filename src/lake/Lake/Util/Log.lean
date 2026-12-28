@@ -631,7 +631,8 @@ On failure, all logs will be printed, ignoring the  `LogConfig.outLv` setting.
   (self : LogIO α) (cfg : LogConfig := {})
 : BaseIO (Option α) := do
   let (a?, log) ← self.run? {}
-  let failed := a?.isNone ∨ cfg.failLv ≤ log.maxLv
+  -- (`Log.maxLv` of an empty log is `trace`, so without the test an empty log fails under `failLv := .trace`)
+  let failed := a?.isNone ∨ (log.hasEntries ∧ cfg.failLv ≤ log.maxLv)
   let outLv := if failed then .trace else cfg.outLv
   let logger ← cfg.out.getLogger outLv cfg.ansiMode
   log.replay (logger := logger)

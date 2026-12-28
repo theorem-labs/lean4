@@ -37,7 +37,8 @@ def mkHoleCodeAction (n : Name) : ImportM HoleCodeAction := do
 /-- An extension which collects all the hole code actions. -/
 builtin_initialize holeCodeActionExt :
     PersistentEnvExtension Name (Name × HoleCodeAction) (Array Name × Array HoleCodeAction) ←
-  registerPersistentEnvExtension {
+  -- The first component contains only local code-action names.
+  registerPersistentEnvExtensionWithPolicy (exportStateImports := false) {
     mkInitial := pure (#[], #[])
     addImportedFn := fun as => return (#[], ← as.foldlM (init := #[]) fun m as =>
       as.foldlM (init := m) fun m a => return m.push (← mkHoleCodeAction a))
@@ -104,7 +105,8 @@ def insertBuiltin (args : Array Name) (proc : CommandCodeAction) : IO Unit := do
 builtin_initialize cmdCodeActionExt :
     PersistentEnvExtension CommandCodeActionEntry (CommandCodeActionEntry × CommandCodeAction)
       (Array CommandCodeActionEntry × CommandCodeActions) ←
-  registerPersistentEnvExtension {
+  -- The first component contains only local code-action entries.
+  registerPersistentEnvExtensionWithPolicy (exportStateImports := false) {
     mkInitial := return (#[], ← builtinCmdCodeActions.get)
     addImportedFn := fun as => do
       let init ← builtinCmdCodeActions.get

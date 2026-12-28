@@ -1,0 +1,122 @@
+-- Copied unchanged from theorem-labs/machcsl-riscv 3f34d26ec9b4, Linux/UnitTest/NonVacuity/AxiomRouteGate.lean, for
+-- usageCutoffSealedFound (LINUX-2693).
+-- owner: DS-trap-signals
+-- tier: draft-proof
+-- l1399: LINUX-1399 P7 shared axiom-route checker; docs/l1399/SPEC-CHANGES.md
+import Lean
+
+namespace LinuxMmu.UnitTest.AxiomRouteGate
+
+open Lean
+
+private def references (decl : ConstantInfo) : Array Name :=
+  let refs := decl.type.getUsedConstants ++ ((decl.value? true).map (·.getUsedConstants)).getD #[]
+  match decl with
+  | .inductInfo data => refs ++ data.ctors.toArray
+  | .recInfo data => data.rules.foldl (fun refs rule => refs ++ rule.rhs.getUsedConstants) refs
+  | _ => refs
+
+def nameSet (names : Array Name) : Std.HashSet Name :=
+  names.foldl (fun names name => names.insert name) {}
+
+abbrev Dependencies := Name → Option (Array Name)
+
+def dependencies (env : Environment) : Dependencies := fun name => (env.find? name).map references
+
+abbrev Edge := Name × Name
+
+structure Policy where
+  starts : Std.HashSet Name
+  owners : Std.HashSet Name
+  edges : Std.HashSet Edge
+  laws : Std.HashSet Name
+
+structure InstalledRoutes where
+  inherited : Std.HashMap Name (List Name) := {}
+  reached : Std.HashSet Name := {}
+  edges : Std.HashSet Edge := {}
+
+/-- Collect reverse edges before pruning any dependency. Working back from `sorryAx` keeps all
+branches leading to it, including branches that meet again at a shared declaration. -/
+private def sorryAncestors (deps : Dependencies) (roots : Array Name) : Except (List Name) (Std.HashSet Name) := do
+  let mut pending := roots
+  let mut visited : Std.HashSet Name := {}
+  let mut incoming : Std.HashMap Name (Array Name) := {}
+  while !pending.isEmpty do
+    let layer := pending
+    pending := #[]
+    for name in layer do
+      if visited.contains name then continue
+      visited := visited.insert name
+      let some refs := deps name | throw [name]
+      for dep in refs do
+        incoming := incoming.alter dep (fun parents => some ((parents.getD #[]).push name))
+        if !visited.contains dep then pending := pending.push dep
+  let mut relevant : Std.HashSet Name := {}
+  pending := #[`sorryAx]
+  while !pending.isEmpty do
+    let layer := pending
+    pending := #[]
+    for name in layer do
+      if relevant.contains name then continue
+      relevant := relevant.insert name
+      pending := pending ++ (incoming[name]?.getD #[])
+  return relevant
+
+private def walk (deps : Dependencies) (roots : Array Name) (recordEdges : Bool) (follow : Name → Bool)
+    (allow : Option Name → Name → Bool) : Except (List Name) InstalledRoutes := do
+  let mut pending := (roots.filter follow).map fun root => (root, ([] : List Name))
+  let mut result : InstalledRoutes := {}
+  while !pending.isEmpty do
+    let layer := pending
+    pending := #[]
+    for (name, parents) in layer do
+      let path := name :: parents
+      unless allow parents.head? name do throw path.reverse
+      if recordEdges then
+        if let some parent := parents.head? then
+          result := { result with edges := result.edges.insert (parent, name) }
+      if name == `sorryAx then
+        if let law :: _ := parents then
+          if !result.inherited.contains law then
+            result := { result with inherited := result.inherited.insert law path.reverse }
+        continue
+      if result.reached.contains name then continue
+      result := { result with reached := result.reached.insert name }
+      let some refs := deps name | throw path.reverse
+      for dependency in refs do
+        if follow dependency then pending := pending.push (dependency, path)
+  return result
+
+/-- Outside the installation, not even a dependency on a clean boundary member is allowed. -/
+def auditClean (env : Environment) (roots boundary : Array Name) : Except (List Name) Unit := do
+  let forbidden := nameSet (boundary.push `sorryAx)
+  let _ ← walk (dependencies env) roots false (fun _ => true) (fun _ name => !forbidden.contains name)
+  pure ()
+
+/-- On every incoming visit, check the named edge before deduplication. Only an indexed
+declaration can start a route, and only a named terminal law can enter `sorryAx`. -/
+def auditGraph (deps : Dependencies) (roots : Array Name) (policy : Policy) :
+    Except (List Name) InstalledRoutes := do
+  let relevant ← sorryAncestors deps roots
+  walk deps roots true relevant.contains fun parent name =>
+    match parent with
+    | none => policy.starts.contains name
+    | some parent =>
+      policy.edges.contains (parent, name) &&
+        if name == `sorryAx then policy.owners.contains parent && policy.laws.contains parent
+        else if policy.starts.contains parent then policy.starts.contains name ||
+          (policy.owners.contains name && !policy.laws.contains name)
+        else policy.owners.contains parent && policy.owners.contains name
+
+def auditInstalled (env : Environment) (roots : Array Name) (policy : Policy) :
+    Except (List Name) InstalledRoutes :=
+  auditGraph (dependencies env) roots policy
+
+def moduleDeclarations (env : Environment) (name : Name) : Elab.Command.CommandElabM (Array Name) := do
+  let some idx := env.getModuleHandle? name | throwError "axiom route gate: missing module {name}"
+  let roots := env.header.moduleData[idx.toNat]!.constNames
+  if roots.isEmpty then throwError "axiom route gate: empty module {name}"
+  return roots
+
+end LinuxMmu.UnitTest.AxiomRouteGate

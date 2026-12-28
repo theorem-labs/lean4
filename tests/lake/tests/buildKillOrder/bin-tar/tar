@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# The `tar` of the buildKillOrder `archive*` rows, first on PATH: runs `$REAL_TAR`, and appends a line to
+# `$KILLCC_DIR/tar-runs` for each extraction. One extraction is held while `$KILLCC_DIR/cut-tar` or
+# `$KILLCC_DIR/slow-tar` exists (which it then removes): it writes `$KILLCC_DIR/written` and waits for
+# `$KILLCC_DIR/release` (at most 10 minutes), then writes `$KILLCC_DIR/done`.
+# - cut-tar: before the wait it extracts only a part of the archive: the first half of its files (each with its `.hash`),
+#   and its first library with half of its bytes beside that library's whole `.hash`; after the wait it fails, extracting
+#   nothing more: an unpack cut by a kill.
+# - slow-tar: it extracts nothing before the wait, and the whole archive after it: an unpack that takes long.
+set -euo pipefail
+D=${KILLCC_DIR:?}
+file='' dir='' prev='' extract=false
+for a in "$@"; do
+  case $prev in -f) file=$a ;; -C) dir=$a ;; esac
+  case $a in -x*) extract=true ;; esac
+  prev=$a
+done
+if ! $extract || [ -z "$file" ] || [ -z "$dir" ]; then exec "${REAL_TAR:?}" "$@"; fi
+echo "$file -> $dir" >> "$D/tar-runs"
+hold() {
+  echo "$file" > "$D/written"
+  for _ in $(seq 2400); do [ ! -e "$D/release" ] || break; sleep 0.25; done
+  touch "$D/done"
+}
+if [ -e "$D/slow-tar" ]; then
+  rm -f "$D/slow-tar"
+  hold
+  exec "${REAL_TAR:?}" "$@"
+fi
+if [ ! -e "$D/cut-tar" ]; then exec "${REAL_TAR:?}" "$@"; fi
+rm -f "$D/cut-tar"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/kill-tar-XXXXXX")
+"$REAL_TAR" -xzf "$file" -C "$tmp"
+mapfile -t files < <(cd "$tmp" && find . -type f ! -name '*.hash' | LC_ALL=C sort)
+lib=$(cd "$tmp" && find . -type f \( -name '*.a' -o -name '*.so' -o -name '*.dylib' \) | LC_ALL=C sort | head -n 1)
+for f in "${files[@]:0:$((${#files[@]} / 2))}"; do
+  [ "$f" != "$lib" ] || continue
+  mkdir -p "$dir/$(dirname "$f")"
+  cp "$tmp/$f" "$dir/$f"
+  [ ! -e "$tmp/$f.hash" ] || cp "$tmp/$f.hash" "$dir/$f.hash"
+done
+if [ -n "$lib" ]; then
+  mkdir -p "$dir/$(dirname "$lib")"
+  head -c $(($(wc -c < "$tmp/$lib") / 2)) "$tmp/$lib" > "$dir/$lib"
+  [ ! -e "$tmp/$lib.hash" ] || cp "$tmp/$lib.hash" "$dir/$lib.hash"
+fi
+rm -rf "$tmp"
+hold
+exit 1

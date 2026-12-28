@@ -1,0 +1,16 @@
+the judgement reports a constant and a noisy shift but not a transient one: true
+commands compared: true
+commands whose heartbeats differ with recording on: #[]
+the plant changes a command's heartbeats: true
+commands compared at the keys and the offer level: true
+each control row differs at the keys and the offer level: true
+commands whose heartbeats differ at the keys level: #[]
+commands whose heartbeats differ at the offer level: #[]
+the plant changes a command's heartbeats at the keys level: true
+commands whose heartbeats differ with the reservation refused: #[]
+commands whose heartbeats the fallback changes with recording off: #[]
+measurement: usageHeartbeatExact.heapOnlyFails ...
+commands whose heartbeats the compile-heap switch changes with recording off: #[]
+the compile-heap switch fails ten commands with recording on: true
+commands whose heartbeats the fallback and the switch change with recording off: #[]
+the switch on the fallback fails ten commands with recording on: true

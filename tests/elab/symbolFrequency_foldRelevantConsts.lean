@@ -78,7 +78,7 @@ run_meta do
   -- `relevantConstantsOfEach` shares the per-head parameter cache across the batch and must agree
   -- with `relevantConstants` on each statement.
   let env ← getEnv
-  let some idx := env.getModuleIdx? `Init.Data.Array.Basic | throwError "module not found"
+  let some idx := env.getModuleHandle? `Init.Data.Array.Basic | throwError "module not found"
   let names := env.header.moduleData[idx.toNat]!.constNames.filter (wasOriginallyTheorem env)
   let types ← names.mapM fun n => return (← getConstInfo n).type
   let batch ← Expr.relevantConstantsOfEach types

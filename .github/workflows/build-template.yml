@@ -91,6 +91,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-multilib g++-multilib ccache libuv1-dev:i386 libssl-dev:i386 pkgconf:i386
         if: matrix.cmultilib
+      # A test job whose toolchain bundles no C compiler (no `prepare-llvm`) bundles this LLVM into its toolchain: Lake
+      # reuses a native step's output only when every tool it runs is in the toolchain's bundle, which the Lake tests'
+      # replays need (`LEAN_LLVM_BUNDLE_ROOT` in src/CMakeLists.txt). Lean's own C code keeps the job's compiler
+      - name: Install the LLVM to bundle
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18
+        if: matrix.llvm-bundle
       - name: Restore CCache
         id: restore-ccache
         uses: actions/cache/restore@v6
@@ -113,6 +121,11 @@ jobs:
       - name: Configure Build
         run: |
           ulimit -c unlimited  # coredumps
+          # msys2 hides the runner's preinstalled cargo by trimming the Windows `PATH`; configure records its path to
+          # build leantar
+          if command -v cygpath > /dev/null && [ -n "${USERPROFILE:-}" ]; then
+            export PATH="$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          fi
           [ -d build ] || mkdir build
           cd build
           # arguments passed to `cmake`
@@ -139,6 +152,9 @@ jobs:
             cp -r stage1 stage2
             cp -r stage1 stage3
             eval "OPTIONS+=($PREPARE)"
+          fi
+          if [[ -n '${{ matrix.llvm-bundle }}' ]]; then
+            OPTIONS+=(-DLEAN_LLVM_BUNDLE_ROOT=${{ matrix.llvm-bundle }})
           fi
           if [[ '${{ matrix.release }}' == true && -n '${{ inputs.nightly }}' ]]; then
             OPTIONS+=(-DLEAN_SPECIAL_VERSION_DESC=${{ inputs.nightly }})
@@ -196,7 +212,10 @@ jobs:
         name: Upload Lake Cache
         # Caching on cancellation created some mysterious issues perhaps related to improper build
         # shutdown. Also, since this needs access to secrets, it cannot be run on forks.
-        if: matrix.lake-cache && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        # Nor where the repository has no cache endpoint (`vars.LAKE_CACHE_ENDPOINT`): a fork of lean4
+        # has neither it nor the key, and there `lake cache put` fails with the endpoint `/a1`, so a
+        # pull request within the fork failed here before its tests ran.
+        if: matrix.lake-cache && !cancelled() && vars.LAKE_CACHE_ENDPOINT != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: |
           curl --version
           cd src
@@ -262,7 +281,10 @@ jobs:
           make -C build/$TARGET_STAGE nanoda con-ron
       - name: Install
         run: |
-          make -C build/$TARGET_STAGE install
+          # Copies the built toolchain without building again: `make install` would run the stdlib's `lake build`
+          # again after compiler_digest stamped every `.olean` header in place, so that each output no longer has the
+          # bytes its trace names, and `--wfail` fails on Lake's warning about it
+          cmake --install build/$TARGET_STAGE
       - name: Check Binaries
         run: ${{ matrix.binary-check }} lean-*/bin/* || true
       - name: Count binary symbols
@@ -279,8 +301,9 @@ jobs:
         run: |
           dir=$(echo lean-*-*)
           mkdir pack
-          # high-compression tar.zst + zip for release, fast tar.zst otherwise
-          if [[ '${{ startsWith(github.ref, 'refs/tags/') && matrix.release }}' == true || -n '${{ inputs.nightly }}' || -n '${{ inputs.RELEASE_TAG }}' ]]; then
+          # high-compression tar.zst + zip for release (a tag's run, or a dispatch of ci.yml that builds as one with
+          # `release_tag`), fast tar.zst otherwise
+          if [[ '${{ (startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != '') && matrix.release }}' == true || -n '${{ inputs.nightly }}' || -n '${{ inputs.RELEASE_TAG }}' ]]; then
             ${{ matrix.tar || 'tar' }} cf - $dir | zstd -T0 --no-progress -19 -o pack/$dir.tar.zst
             zip -rq pack/$dir.zip $dir
           else
@@ -313,6 +336,11 @@ jobs:
         id: test
         run: |
           ulimit -c unlimited  # coredumps
+          # `LEAN_GITHASH` from "Build Stage 0 & Configure Stage 1" names the stage0 tree, which keys the core build's
+          # Lake traces and the Lake cache steps. The tests run the target stage's own Lake and Lean, so Lake takes the
+          # githash of that Lean (`lean --githash`), as it does outside CI. Under an override that names another Lean,
+          # Lake's remote cache scope is that Lean's, and Lake queues, claims and reads nothing remote there.
+          unset LEAN_GITHASH
           time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC --output-junit test-results.xml ${{ matrix.CTEST_OPTIONS }}
         if: matrix.test
       # restore write access before any later step (stage 2, benchmarks, `update-stage0`) runs
@@ -364,9 +392,9 @@ jobs:
           # stage0 is unchanged, there is nothing to rebootstrap anyway, so exit early.
           git diff --cached --quiet -- stage0 && exit 0 || git commit -m "chore: update-stage0"
           time make -C build -j$NPROC
-          # Set Lake's githash to the new stage0 hash used during the build (for the tests).
-          # Updating `GITHUB_ENV` would only apply to future steps (which do not need it).
-          export LEAN_GITHASH=$(cat build/stage1/lake-githash)
+          # The tests run without `LEAN_GITHASH`, as in "Test": Lake keys its traces by the githash of the Lean it
+          # runs, which the commit above changes, so no test reuses a build keyed on the old one.
+          unset LEAN_GITHASH
           time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/stage1 -j$NPROC
         if: matrix.check-rebootstrap
       - name: CCache stats

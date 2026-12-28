@@ -527,3 +527,61 @@ def _root_.Lean.MessageData.hint (hint : MessageData)
   let ref := ref?.getD (← getRef)
   let suggs ← mkSuggestionsMessage suggestions ref codeActionPrefix? forceList
   return .tagged `hint (m!"\n\nHint: " ++ hint ++ suggs)
+
+private partial def collectTryThisInfos (tree : InfoTree) (infos : Array TryThisInfo) :
+    Array TryThisInfo :=
+  match tree with
+  | .context _ tree => collectTryThisInfos tree infos
+  | .node info children =>
+    let infos := match info with
+      | .ofCustomInfo { value, .. } =>
+        match value.get? TryThisInfo with
+        | some info => infos.push info
+        | none => infos
+      | _ => infos
+    children.foldl (fun infos tree => collectTryThisInfos tree infos) infos
+  | .hole _ => infos
+
+/-- A lazy message, tagged `deferredHintTag`, that runs `produce` each time it is read. -/
+private def mkDeferredHintMessage (produce : Unit → BaseIO MessageData) : MessageData :=
+  .tagged deferredHintTag <|
+    .ofLazy (fun _ => do return Dynamic.mk (← produce ())) (fun _ => false)
+
+/--
+Makes an error hint with `mk`, which should return a hint made with `MessageData.hint` (or `.nil`),
+with all suggestions at `ref?` or the current reference and without suggestion-specific spans.
+
+`mk` runs each time the hint's text or suggestions are read, in the caller's context with fresh
+heartbeats and a state that is then discarded, so that an error that elaboration discards records no
+reads of the environment for its hint. It runs so whether or not usage recording is on: what the
+caller allocates, which its heartbeats count, must not depend on recording. Custom info consumers
+must use `Meta.Tactic.TryThis.tryThisInfos` to read the deferred suggestions.
+-/
+def _root_.Lean.MessageData.deferredHint (mk : CoreM MessageData)
+    (ref? : Option Syntax := none) : CoreM MessageData := do
+  let ref := ref?.getD (← getRef)
+  -- The producer's Core state is discarded, so it must not record type class cache dependencies
+  -- (`Core.State.recordedDeps`); native imported-read recording stays active.
+  let ctx := { (← read) with ref, cancelTk? := none, isRecordingDeps := false }
+  let env ← getEnv
+  let run : BaseIO (MessageData × InfoState) := do
+    match ← ((withCurrHeartbeats mk).run ctx { env }).toBaseIO with
+    | .ok (msg, state) => return (msg, state.infoState)
+    | .error ex => return (m!"[Error constructing hint: {ex.toMessageData}]", {})
+  if ref.getRange?.isSome then
+    pushInfoLeaf <| .ofCustomInfo {
+      stx := ref
+      value := Dynamic.mk ({
+        get := do
+          let (_, infoState) ← run
+          return infoState.trees.foldl (fun infos tree => collectTryThisInfos tree infos) #[]
+      } : LazyTryThisInfo)
+    }
+  return mkDeferredHintMessage fun _ => do return (← run).1
+
+/--
+Makes an error hint without suggestions with `mk` (`MessageData.hint'`), each time the message is
+read, as `MessageData.deferredHint` does.
+-/
+def _root_.Lean.MessageData.deferredHint' (mk : Unit → MessageData) : BaseIO MessageData :=
+  return mkDeferredHintMessage fun _ => return mk ()

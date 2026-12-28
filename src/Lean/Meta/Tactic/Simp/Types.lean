@@ -12,6 +12,7 @@ public import Lean.Meta.Tactic.Simp.SimpTheorems
 public import Lean.Meta.Tactic.Simp.SimpCongrTheorems
 import Lean.Meta.Tactic.Replace
 import Init.Data.Nat.Internal.Linear
+import all Lean.ConstTrie  -- `SealedData.get`, for the running simp set's raw reader (LINUX-4034's seal)
 public section
 namespace Lean.Meta
 namespace Simp
@@ -74,7 +75,12 @@ structure Context where
   indexConfig       : ConfigWithKey := default
   /-- `maxDischargeDepth` from `config` as an `UInt32`. -/
   maxDischargeDepth : UInt32 := UInt32.ofNatClamp config.maxDischargeDepth
-  simpTheorems      : SimpTheoremsArray := {}
+  /-- The running simp set, sealed (LINUX-4034): the simp tactics read it by key, so code outside the toolchain reaches
+  it only through `Context.simpTheorems` and `getSimpTheorems`, which record a whole read, the retrieval
+  `getMatchingSimpTheorems`, which records the keys it computes, and the name readers (`Context.isErased`,
+  `Context.isDeclToUnfold`), which record the names they ask about. Its projection is the raw reader, one of
+  `Lean.sealedDataReaders`. -/
+  private simpTheoremsRaw : SealedData SimpTheoremsArray := .mk {}
   congrTheorems     : SimpCongrTheorems := {}
   /--
   Stores the "parent" term for the term being simplified.
@@ -177,11 +183,12 @@ def mkContext (config : Config := {}) (simpTheorems : SimpTheoremsArray := {}) (
   let config ← updateArith config
   let config ← if backward.dsimp.instances.get (← getOptions) then pure { config with instances := true } else pure config
   return {
-    config, userConfig, simpTheorems, congrTheorems
+    config, userConfig, simpTheoremsRaw := .mk simpTheorems, congrTheorems
     metaConfig := (← mkMetaConfig config)
     indexConfig := (← mkIndexConfig config)
   }
 
+@[noinline]
 def Context.setConfig (context : Context) (config : Config) : MetaM Context := do
   return { context with
     config
@@ -189,26 +196,107 @@ def Context.setConfig (context : Context) (config : Config) : MetaM Context := d
     indexConfig := (← mkIndexConfig config)
   }
 
-def Context.setSimpTheorems (c : Context) (simpTheorems : SimpTheoremsArray) : Context :=
-  { c with simpTheorems }
+/-- The running simp set, unsealed: the raw reader of LINUX-4034's seal (in `Lean.sealedDataModules`' S). It records
+nothing; only the recorded readers and the writers below, and the simp tactics' own retrieval loops, call it. -/
+private def Context.simpTheoremsUnsealed (c : Context) : SimpTheoremsArray :=
+  c.simpTheoremsRaw.get
 
+/-- A writer: the context with `simpTheorems` as its running simp set. It reads nothing. -/
+def Context.setSimpTheorems (c : Context) (simpTheorems : SimpTheoremsArray) : Context :=
+  { c with simpTheoremsRaw := .mk simpTheorems }
+
+/-- The running simp set as a whole read (LINUX-4034's seal): the usage data records each of its sets that is an
+extension's state as read whole (`noteTreeWhole`). Code that reads the set at a finer grain uses
+`getMatchingSimpTheorems` or the name readers. -/
+@[noinline]
+def Context.simpTheorems (c : Context) : SimpTheoremsArray :=
+  let s := c.simpTheoremsUnsealed
+  -- usage selector: loaded; class: wholeRead
+  s.foldl (fun x t => noteTreeWhole t.usageTree x) s
+
+/-- Whether `thmId` is erased in the running simp set; records the name it asks about (`SimpTheoremsArray.isErased`). -/
+@[noinline]
+def Context.isErased (c : Context) (thmId : Origin) : Bool :=
+  c.simpTheoremsUnsealed.isErased thmId
+
+/-- A writer: the context with `thmId` erased from the running simp set (`SimpTheoremsArray.eraseTheorem`, which records
+the names it asks about). -/
+@[noinline]
+def Context.eraseTheorem (c : Context) (thmId : Origin) : Context :=
+  { c with simpTheoremsRaw := .mk (c.simpTheoremsUnsealed.eraseTheorem thmId) }
+
+/-- A writer: the context with the local theorem `h`, named `thmId`, added to the running simp set's first set. -/
+@[noinline]
+def Context.addTheorem (c : Context) (thmId : Origin) (h : Expr) (config : ConfigWithKey := c.indexConfig) :
+    MetaM Context := do
+  return { c with simpTheoremsRaw := .mk (← c.simpTheoremsUnsealed.addTheorem thmId h (config := config)) }
+
+/-- Whether the local definition `fvarId` is to unfold in the running simp set; records the name it asks about
+(`SimpTheoremsArray.isLetDeclToUnfold`). -/
+@[noinline]
+def Context.isLetDeclToUnfold (c : Context) (fvarId : FVarId) : Bool :=
+  c.simpTheoremsUnsealed.isLetDeclToUnfold fvarId
+
+/-- The context with `f` applied to the running simp set's first set (the one a simp call's arguments change); no
+change when the set is empty. -/
+@[inline] private def Context.modifyFirst (c : Context) (f : SimpTheorems → SimpTheorems) : Context :=
+  { c with simpTheoremsRaw := .mk (c.simpTheoremsUnsealed.modify 0 f) }
+
+/-- A writer: the context with the simp entry `e` added to the running simp set's first set, and unerased. -/
+@[noinline]
+def Context.addSimpEntry (c : Context) (e : SimpEntry) : Context :=
+  c.modifyFirst fun d => (d.uneraseSimpEntry e).addSimpEntry e
+
+/-- A writer: the context with the local definition `fvarId` to unfold in the running simp set's first set. -/
+@[noinline]
+def Context.addLetDeclToUnfold (c : Context) (fvarId : FVarId) : Context :=
+  c.modifyFirst (·.addLetDeclToUnfold fvarId)
+
+/-- A writer: the context with `thmId` erased from the running simp set's first set, without the check that it is
+there (`SimpTheorems.eraseCore`). -/
+@[noinline]
+def Context.eraseCore (c : Context) (thmId : Origin) : Context :=
+  c.modifyFirst (·.eraseCore thmId)
+
+/-- A writer: the context with `thmId` erased from the running simp set's first set (`SimpTheorems.erase`, which logs
+an error when `thmId` is not in it, and records the name it asks about). Monomorphic, so that no compile specializes
+it into other code. -/
+@[noinline]
+def Context.erase (c : Context) (thmId : Origin) : CoreM Context := do
+  let s := c.simpTheoremsUnsealed
+  let some d := s[0]? | return c
+  return { c with simpTheoremsRaw := .mk (s.set! 0 (← d.erase thmId)) }
+
+/-- A writer: the context with `thms`, an extension's set read through its own getter, added to the running simp set. -/
+@[noinline]
+def Context.pushSimpTheorems (c : Context) (thms : SimpTheorems) : Context :=
+  { c with simpTheoremsRaw := .mk (c.simpTheoremsUnsealed.push thms) }
+
+@[noinline]
 def Context.setLctxInitIndices (c : Context) : MetaM Context :=
   return { c with lctxInitIndices := (← getLCtx).numIndices }
 
+@[noinline]
 def Context.setAutoUnfold (c : Context) : Context :=
   { c with config.autoUnfold := true }
 
+@[noinline]
 def Context.setFailIfUnchanged (c : Context) (flag : Bool) : Context :=
   { c with config.failIfUnchanged := flag }
 
+@[noinline]
 def Context.setMemoize (c : Context) (flag : Bool) : Context :=
   { c with config.memoize := flag }
 
+@[noinline]
 def Context.setZetaDeltaSet (c : Context) (zetaDeltaSet : FVarIdSet) (initUsedZetaDelta : FVarIdSet) : Context :=
   { c with zetaDeltaSet, initUsedZetaDelta }
 
+/-- Whether `declName` is to unfold in the running simp set; records the name it asks about
+(`SimpTheoremsArray.isDeclToUnfold`). -/
+@[noinline]
 def Context.isDeclToUnfold (ctx : Context) (declName : Name) : Bool :=
-  ctx.simpTheorems.isDeclToUnfold declName
+  ctx.simpTheoremsUnsealed.isDeclToUnfold declName
 
 structure UsedSimps where
   -- We should use `PHashMap` because we backtrack the contents of `UsedSimps`
@@ -267,14 +355,25 @@ instance : Nonempty MethodsRef :=
 
 abbrev SimpM := ReaderT MethodsRef $ ReaderT Context $ StateRefT State MetaM
 
+/-- A writer: the context one discharge level deeper. The combinators over the context's writers below are inlined,
+so that a call allocates no closure for its action; the writer, which builds the context, is not (LINUX-4034's seal). -/
+@[noinline]
+def Context.incDischargeDepth (c : Context) : Context :=
+  { c with dischargeDepth := c.dischargeDepth + 1 }
+
 @[inline] def withIncDischargeDepth : SimpM α → SimpM α :=
-  withTheReader Context (fun ctx => { ctx with dischargeDepth := ctx.dischargeDepth + 1 })
+  withTheReader Context Context.incDischargeDepth
 
 @[inline] def withSimpTheorems (s : SimpTheoremsArray) : SimpM α → SimpM α :=
-  withTheReader Context (fun ctx => { ctx with simpTheorems := s })
+  withTheReader Context (fun ctx => ctx.setSimpTheorems s)
+
+/-- A writer: the context inside a `dsimp` step. -/
+@[noinline]
+def Context.setInDSimp (c : Context) : Context :=
+  { c with inDSimp := true }
 
 @[inline] def withInDSimp : SimpM α → SimpM α :=
-  withTheReader Context (fun ctx => { ctx with inDSimp := true })
+  withTheReader Context Context.setInDSimp
 
 @[inline] def withInDSimpWithCache (k : ExprStructMap Expr → SimpM (α × ExprStructMap Expr)) : SimpM α := do
   -- replace the cache in the state to ensure the old cache is used linearly.
@@ -419,6 +518,10 @@ structure Simprocs where
   post         : SimprocTree   := DiscrTree.empty
   simprocNames : PHashSet Name := {}
   erased       : PHashSet Name := {}
+  /-- The hash of the name of the simproc extension whose state this is (`Lean.usageTreeId`), set in its initial
+  state and kept by every update; `0` for a set built here (`simp only [...]`). The usage data records each query of
+  `pre` and `post` with its tree (LINUX-4034). A scalar, so it adds no allocation. -/
+  usageTree    : UInt64 := 0
   deriving Inhabited
 
 structure Methods where
@@ -477,15 +580,52 @@ def getUserConfigOption [KVMap.Value α] (opt : Lean.Option α) : SimpM α := do
   else
     return Lean.Option.get (← getOptions) opt
 
+/-- A writer: the context with `f` applied to its user options. -/
+@[noinline]
+def Context.modifyUserConfig (c : Context) (f : Options → Options) : Context :=
+  { c with userConfig := f c.userConfig }
+
 @[inline] def withUserConfig (f : Options → Options) : SimpM α → SimpM α :=
-  withTheReader Context (fun ctx => { ctx with userConfig := f ctx.userConfig})
+  withTheReader Context (·.modifyUserConfig f)
+
+/-- A writer: the context with `parent` as the parent of the term it simplifies. -/
+@[noinline]
+def Context.setParent (c : Context) (parent : Expr) : Context :=
+  { c with parent? := parent }
 
 @[inline] def withParent (parent : Expr) (f : SimpM α) : SimpM α :=
-  withTheReader Context (fun ctx => { ctx with parent? := parent }) f
+  withTheReader Context (·.setParent parent) f
 
+/-- The running simp set as a whole read (`Context.simpTheorems`). -/
 @[inline]
 def getSimpTheorems : SimpM SimpTheoremsArray :=
   return (← readThe Context).simpTheorems
+
+/-- The running simp set as it is, for the simp tactics' own steps, which read it through recorded retrievals and name
+readers; the raw reader of LINUX-4034's seal, private to the toolchain. -/
+@[inline]
+private def getSimpTheoremsRaw : SimpM SimpTheoremsArray :=
+  return (← readThe Context).simpTheoremsUnsealed
+
+/--
+The theorems of the running simp set that `e` matches, each with the number of arguments of `e` past its left-hand
+side's, as `DiscrTree.getMatchWithExtra` finds them in every set's `pre` and `post` trees (`withSimpIndexConfig`),
+erased theorems left out. The recorded retrieval of LINUX-4034's seal, for code outside the toolchain that looks up the
+running set (machcsl-riscv's `regRead`): it records the keys it computes on each tree, each entry it returns and the
+name it asks about whether erased: the queries, returned entries and names that an `index` question of the trace is
+built from (C1 row 8).
+-/
+@[noinline]
+def getMatchingSimpTheorems (e : Expr) : SimpM (Array (SimpTheorem × Nat)) := do
+  let mut out := #[]
+  for thms in (← getSimpTheoremsRaw) do
+    for (tree, trie) in [(thms.pre, (0 : UInt64)), (thms.post, 1)] do
+      let usageTree := usageTreeId thms.usageTree trie
+      for (thm, n) in ← withSimpIndexConfig <| tree.getMatchWithExtraIn e usageTree do
+        let thm := noteOriginReturned usageTree thm.origin thm
+        unless noteTreeName thm.origin.key (thms.erased.contains thm.origin) do
+          out := out.push (thm, n)
+  return out
 
 @[inline]
 def getSimpCongrTheorems : SimpM SimpCongrTheorems :=

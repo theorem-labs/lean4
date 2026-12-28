@@ -1,0 +1,984 @@
+/-
+Copyright (c) 2026 Theorem Labs. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+prelude
+public import Lake.Build.Usage.Asked
+public import Lake.Build.Usage.Plants
+
+/-!
+# The comparison of a decision (C5 step 6)
+
+A compile that records its reads gets an entry, and the entry names the list of the closure it was built against
+(`ClosureList`): each module's contribution record and flags, in import order. A later decision of that entry compares
+the list with today's closure and answers no question again: for everything that is not as it was, it asks whether the
+compile read it, by the entry's key record (`Asked`, `DeltaPlan.moves`). If it did, the module compiles.
+
+A module of both lists with the same flags stays, or it moved: the ones that stay are a longest common subsequence of
+the two lists (`stayingModules`). Every other one of the old list left, and every other one of the new list joined; so a
+module whose flags changed did both. An answer that reads items is a function of its keys' holders in import order, each
+with its name, its kinds and its item (`reads`). Take the modules that left out of the old list one at a time, change
+the records of those of both lists, and put the joined ones in: a step moves such an answer only where that module
+gives, or gave, another item under one of the keys the question reads, in the view its selector chooses for that module
+(`Asked.readers`). What is left is the order. Two modules of which neither moved stand as they stood, so the order
+of the holders is the old one unless a holder moved and another holder now stands on its other side
+(`DeltaPlan.crossed?`). Any other such question has the answer the compile got. Each search of the compile is one
+question, or several whose data no one array mixes, so that the order between the holders of two questions is never read
+(doc/dev/usage-trace.md, C1; a reader that takes the order of two modules asks it, `moduleOrder`). The questions that
+read more than keys have a rule each:
+
+- those that read the closure's list have the answer they had where that answer, made from the old list, is the one made
+  from the new list (`DeltaPlan.listMoves`);
+- `toolchainInfo` where today's compile has the githash of the entry's compile;
+- `inits` where no module gives other rows of initializers than it did, no module with such rows moved past another one,
+  and for no initializer whose module the closure loads for `runtime` alone the declarers of its name changed
+  (`Answerer.gatedInits?` reads the first of them);
+- `importConflicts`, whose answer is "none" for every compile that ended, where nothing that the import's check reads
+  changed, or else where the check, made again from today's records, finds no conflict (`Memo.conflict?`). No rule says
+  which names an edit can bring into conflict: a pair that the import never compared, since a direct import had, meets
+  when that import drops a line of its own or when any module declares a name under the pair's.
+
+One kind that reads keys has a rule that keeps more: the answer about a namespace is the strongest visibility that a
+module gives it, so another holder often leaves it (`DeltaPlan.sameNamespace`).
+
+A decision reads the header of each closure module's record (`LoadedContrib`), and the whole record of a module only
+where it changed, joined, left or moved, or where the headers do not settle a name that it declares. The names that two
+modules declare come from the headers too, in one table for the build (`NameTable`), made when a comparison first finds
+a change.
+
+The differences of two records are taken once per immutable pair and effective view (`Memo.viewDiff`) and shared by
+every reader of that module in the build.
+
+Everything the comparison cannot see compiles: an entry without a readable list, an old record that is not in the store
+(or, for a toolchain module, not in the admitted toolchain), another shape, an item that no digest vouches for in a
+record that changed, and a question that no rule here names. A compile that read an item that no digest vouches for gets
+no entry (`Memo.unvouched?`). Nothing here replaces a check of C5: the admission, the control, the identity, the closure's binding, the entry's runtime, seal and file checks
+all run as they did, ahead of the keep they protect.
+-/
+
+open Lean Lean.ModuleUsage System
+
+namespace Lake.Usage
+
+/--
+Why a module compiles: the rule; for `question`, the question with its recorded and its current answer; for `io`, the
+path observed; the module that gives the new answer, or the closure module a closure rule names; and a sentence for
+people.
+-/
+public structure Reason where
+  rule : Rule
+  question? : Option Question := none
+  old? : Option Answer := none
+  new? : Option Answer := none
+  path? : Option String := none
+  provider? : Option Name := none
+  detail : String := ""
+  deriving Inhabited
+
+/-- The reason as `lake build -v` prints it after `Compiling <M>: `. A changed answer prints as
+`<question>: <old> → <new>`, the provider's name with its kind when it gives one (`resolve Demo.helper: absent → N
+(def)`); any other rule as `<rule>: <sentence>`. -/
+public def Reason.render (r : Reason) : String :=
+  match r.rule, r.question?, r.old?, r.new? with
+  | .question, some q, some o, some n => s!"{q.render}: {o.text} → {n.text}"
+  | .io, _, _, _ => s!"io {r.path?.getD "?"}: {r.detail}"
+  | rule, _, _, _ => if r.detail.isEmpty then rule.label else s!"{rule.label}: {r.detail}"
+
+/-! ## The closure's list -/
+
+/-- What chooses how an answer reads closure module `cm`, besides its name and its record's rows, as two bytes: its
+effective import (`ClosureModule.entry`), its origin, its record's header kind (which chooses its views, C1 R6), whether
+its initializers run, its IR phases and its loaded and IR views. -/
+public def ClosureModule.flags (cm : ClosureModule) (inServer : Bool) : UInt16 :=
+  let bit (b : Bool) (n : UInt16) : UInt16 := if b then n else 0
+  let phases : UInt16 := match cm.irPhases with | .runtime => 0 | .comptime => 1 | .all => 2
+  bit cm.importAll 1 + bit cm.isExported 2 + bit cm.isMeta 4 + bit cm.hasData 8 + bit cm.hasIR 16 +
+    bit cm.loaded.head.isModule 32 + bit (cm.origin == .toolchain) 64 + bit (cm.initRuntime inServer) 128 +
+    (phases + cm.loadedView.tag.toUInt16 * 4 + cm.irView.tag.toUInt16 * 16) * 256
+
+/-- The bit of `ClosureModule.flags` that a toolchain module has. -/
+def toolchainFlag : UInt16 := 64
+
+/-- One closure module of a list: its name, its record's SHA-256 and its flags (`ClosureModule.flags`). -/
+public structure ListedModule where
+  name : Name
+  record : Sha256
+  flags : UInt16
+
+/-- Everything an answer may read of a closure: its modules in import order, and as one SHA-256, `shape`, what every
+answer may read besides them: the closure's `outside` digest (which every answer mixes) and whether the compile runs in
+the server. The build's githash is no part of it: the same compiler under another githash keeps every module that did
+not ask for it (`toolchainInfo`). -/
+public structure ClosureList where
+  shape : Sha256
+  modules : Array ListedModule
+
+/-- The list of closure `c`, whose `outside` digest is `outside?`. -/
+public def Closure.list (c : Closure) (outside? : Option Digest) : ClosureList where
+  shape := sha256Bytes s!"outside {outside?.elim "none" (·.hex)}\ninServer {c.inServer}\n".toUTF8
+  modules := c.modules.map fun cm => {name := cm.name, record := cm.loaded.sha256, flags := cm.flags c.inServer}
+
+/-! ### The list in the store
+
+A list names no module: a record holds its module's name, and a decision that finds a record it does not know has to
+read it anyway. So a module takes 34 bytes: its flags and its record's SHA-256. Of a closure of thousands of modules
+most are the toolchain's, and they stand in a few long runs that are the same for almost every module of a workspace.
+Each run of at least `runLength` of them is a blob of its own (counted on Daybreak's first commit: a list holds 298
+workspace modules on average and names 1.7 runs, so it takes 9.8 KB; 1,500 lists named 6 different runs).
+
+A list is `QLST`, the version, the shape's 32 bytes, then items to the end: the tag 0 and a module, or the tag 1 and a
+run's SHA-256. A run is `QRUN`, the version, then modules to the end. -/
+
+def listMagic : ByteArray := "QLST".toUTF8
+def runMagic : ByteArray := "QRUN".toUTF8
+
+/-- The version of a list and of a run, one byte. The bytes of another version are no list. -/
+def listVersion : UInt8 := 1
+
+/-- The least number of toolchain modules that stand together as a run of their own. -/
+def runLength : Nat := 128
+
+/-- The value of the hexadecimal digit `c`, as `Sha256.hex` writes it. -/
+def hexValue (c : UInt8) : UInt8 := if c ≤ 57 then c - 48 else c - 87
+
+/-- Appends the 32 bytes of `h`. -/
+def pushSha256 (b : ByteArray) (h : Sha256) : ByteArray := Id.run do
+  let hex := h.hex.toUTF8
+  let mut b := b
+  for i in [0:32] do b := b.push (hexValue hex[2 * i]! * 16 + hexValue hex[2 * i + 1]!)
+  return b
+
+def pushModule (b : ByteArray) (m : ListedModule) : ByteArray :=
+  pushSha256 (b.push (m.flags >>> 8).toUInt8 |>.push m.flags.toUInt8) m.record
+
+/-- The SHA-256 at byte `i` of `b`; `none` where `b` ends before it does. -/
+def sha256At? (b : ByteArray) (i : Nat) : Option Sha256 := do
+  guard (i + 32 ≤ b.size)
+  Sha256.ofHex? (Toolchain.hex (b.extract i (i + 32)))
+
+/-- The module at byte `i` of `b`: its record's SHA-256 and its flags. -/
+def moduleAt? (b : ByteArray) (i : Nat) : Option (Sha256 × UInt16) := do
+  let record ← sha256At? b (i + 2)
+  return (record, b[i]!.toUInt16 * 256 + b[i + 1]!.toUInt16)
+
+/-- Where the content of the bytes `b` of magic `magic` starts; `none` for other bytes or another version. -/
+def headerEnd? (magic b : ByteArray) : Option Nat := do
+  guard (b.size > magic.size && b.extract 0 magic.size == magic && b[magic.size]! == listVersion)
+  return magic.size + 1
+
+/-- One item of a list's bytes. -/
+inductive ListItem where
+  | module (record : Sha256) (flags : UInt16)
+  | run (sha : Sha256)
+
+/-- The shape and the items of the list whose bytes are `b`; `none` for bytes that are not one: another version, or an
+item that is cut short or of no known tag. -/
+def listItems? (b : ByteArray) : Option (Sha256 × Array ListItem) := do
+  let i ← headerEnd? listMagic b
+  let shape ← sha256At? b i
+  let mut i := i + 32
+  let mut items := #[]
+  for _ in [0:b.size] do
+    if i == b.size then break
+    match b[i]! with
+    | 0 =>
+      let (record, flags) ← moduleAt? b (i + 1)
+      items := items.push (.module record flags)
+      i := i + 35
+    | 1 =>
+      items := items.push (.run (← sha256At? b (i + 1)))
+      i := i + 33
+    | _ => failure
+  guard (i == b.size)
+  return (shape, items)
+
+/-- The modules of the run whose bytes are `b`; `none` for bytes that are not one. -/
+def runModules? (b : ByteArray) : Option (Array (Sha256 × UInt16)) := do
+  let i ← headerEnd? runMagic b
+  guard ((b.size - i) % 34 == 0)
+  (Array.range ((b.size - i) / 34)).mapM fun k => moduleAt? b (i + 34 * k)
+
+/-- Every blob the list `b` needs in the store: its runs, and the record of each module it holds itself. A cleanup of
+the store keeps these for as long as it keeps the entry that names the list. The records of toolchain modules are not in
+the store, but in the toolchain. -/
+public def listBlobs? (b : ByteArray) : Option (Array Sha256) := do
+  let (_, items) ← listItems? b
+  return items.filterMap fun
+    | .run sha => some sha
+    | .module record flags => if flags &&& toolchainFlag != 0 then none else some record
+
+/-- Puts the list `l` into the store, with the runs it names; the list's SHA-256. -/
+public def Store.putList (s : Store) (l : ClosureList) : IO Sha256 := do
+  let mut b := pushSha256 (listMagic.push listVersion) l.shape
+  let mut i := 0
+  while i < l.modules.size do
+    let mut j := i
+    while l.modules[j]?.any (·.flags &&& toolchainFlag != 0) do j := j + 1
+    if j - i ≥ runLength then
+      let run := (l.modules.extract i j).foldl pushModule (runMagic.push listVersion)
+      b := pushSha256 (b.push 1) (← s.putBytes run)
+    else
+      j := max j (i + 1)
+      for m in l.modules.extract i j do b := pushModule (b.push 0) m
+    i := j
+  s.putBytes b
+
+/-- A list as the store gives it: its shape, and each module's record and flags. -/
+public structure StoredList where
+  shape : Sha256
+  modules : Array (Sha256 × UInt16)
+
+/-- The list of SHA-256 `h`, each run read once per build (`Memo.runs`); or why it cannot be read. -/
+public def Store.readList (s : Store) (h : Sha256) : IO (Except String StoredList) := ExceptT.run do
+  let bytes ← ExceptT.mk (s.readBlob h)
+  let some (shape, items) := listItems? bytes | throw s!"blob {h} is not a closure's list"
+  let mut modules := #[]
+  for item in items do
+    match item with
+    | .module record flags => modules := modules.push (record, flags)
+    | .run sha =>
+      if let some ms := (← s.memo.runs.get).find? sha.hex then
+        modules := modules ++ ms
+      else
+        let some ms := runModules? (← ExceptT.mk (s.readBlob sha)) | throw s!"blob {sha} is not a run of a list"
+        s.memo.runs.modify (·.insert sha.hex ms)
+        modules := modules ++ ms
+  return {shape, modules}
+
+/-- Puts the record of each workspace module of closure `c` into the store, once per build (`Memo.stored`): an entry of
+a compile that `c` was the closure of names them, and a later decision reads those that are no longer a module's. A record
+that is there already is written again only if a collection marked it (`Lake.Usage.collect`), which would else delete it
+once its mark is old enough. Fails where a record's file is not the one the closure was read from. -/
+public def Store.putRecords (s : Store) (c : Closure) : IO Unit := do
+  for cm in c.modules do
+    if cm.origin == .toolchain then continue
+    let sha := cm.loaded.sha256
+    if (← s.memo.stored.get).contains sha.hex then continue
+    if !(← (s.casPath sha).pathExists) || (← (s.markPath sha).pathExists) then
+      let put ← s.putFile cm.loaded.path
+      unless put == sha do throw <| IO.userError s!"{cm.loaded.path} has SHA-256 {put}, not {sha}"
+    s.memo.stored.modify (·.insert sha.hex)
+
+/-! ## Whole records -/
+
+def Memo.readWhole (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib := do
+  if let some c := (← m.contribs.get).find? l.sha256.hex then return c
+  let fail {α : Type} (why : String) : ExceptT Reason IO α :=
+    throw {rule := .binding, provider? := l.head.module, detail := s!"{l.path}: {why}"}
+  match ← (IO.FS.readBinFile l.path).toBaseIO with
+  | .error e => fail (toString e)
+  | .ok bytes =>
+    unless sha256Bytes bytes == l.sha256 do fail "its bytes are no longer those the decision took it for"
+    match Contrib.decode? bytes with
+    | .error e => fail e
+    | .ok c =>
+      m.contribs.modify (·.insert l.sha256.hex c)
+      return c
+
+/-- The whole record whose header is `l`'s, read from its file and decoded once per build (`Memo.contribs`). Its bytes
+must have the SHA-256 that `l` stands for: a workspace module's header was read from such bytes, and a toolchain
+module's from a file that the manifest lists with that SHA-256. -/
+public def Memo.whole (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib := do
+  if let some c := (← m.contribs.get).find? l.sha256.hex then return c
+  m.contribLock.atomically (m := ExceptT Reason IO) (m.readWhole l)
+
+/-- The whole record of each module of closure `c`, in its order: for an `Answerer`. -/
+public def Memo.wholeClosure (m : Memo) (c : Closure) : ExceptT Reason IO (Array Contrib) :=
+  c.modules.mapM (m.whole ·.loaded)
+
+/-! ## The differences of two records, once per immutable pair and view -/
+
+/-- The items of record `c` in view `v` for an import that is exported or not (`isExported`), by key as the index
+names them, each with its digest and, for a `const` or `resolve` item, the kinds byte the record lists its name under
+in `v`. -/
+def itemsByKey (c : Contrib) (v : View) (isExported : Bool) : Std.HashMap Question (Array (Digest × UInt8)) :=
+  let kinds : Std.HashMap Name UInt8 := c.consts.foldl (init := {}) fun s r =>
+    if r.view == v then s.insert r.name r.kinds else s
+  (c.items v isExported).foldl (init := {}) fun m (q, d) =>
+    let k := if q.kind == .const || q.kind == .resolve then (q.names[0]? >>= kinds.get?).getD 0 else 0
+    m.insert q (((m.get? q).getD #[]).push (d, k))
+
+/-- The keys under which records `old` and `new` of one module give different items in view `v`, for an import that is
+exported or not. An item on one side only counts, and so does another order, another number of items or another kinds
+byte, and an item that no digest vouches for, whatever stands on the other side. Taken once per immutable pair and view
+and shared by every reader of that module in the build (`Memo.diffs`). -/
+public def Memo.viewDiff (m : Memo) (oldSha newSha : String) (old new : Contrib) (v : View) (isExported : Bool)
+    (plant : DeltaPlant) : BaseIO RecordDiff := do
+  let key := s!"v\t{oldSha}\t{newSha}\t{v.tag}\t{isExported}\t{repr plant}"
+  if let some d := (← m.diffs.get).find? key then return d
+  let o := itemsByKey old v isExported
+  let n := itemsByKey new v isExported
+  let item (xs : Array (Digest × UInt8)) : Digest := (xs[0]?.map (·.1)).getD Digest.absent
+  let mut keys : Std.HashMap Question (Digest × Digest) := {}
+  for (q, xs) in o do
+    match n.get? q with
+    | some ys => unless ys == xs && !xs.any (·.1 == unvouchedDigest) do keys := keys.insert q (item xs, item ys)
+    | none => unless plant == .missedDeletion do keys := keys.insert q (item xs, Digest.absent)
+  unless plant == .droppedAbsent do
+    for (q, ys) in n do
+      unless o.contains q do keys := keys.insert q (Digest.absent, item ys)
+  let d : RecordDiff := {keys}
+  m.diffs.modify (·.insert key d)
+  return d
+
+/-- The keys under which record `c`, of SHA-256 `sha`, gives an item in view `v`, for an import that is exported or not;
+taken once per record and view in the build (`Memo.keySets`). -/
+def Memo.keySet (m : Memo) (sha : String) (c : Contrib) (v : View) (isExported : Bool) :
+    BaseIO (Std.HashSet Question) := do
+  let slot := s!"{sha}:{itemsKey v isExported}"
+  if let some s := (← m.keySets.get).find? slot then return s
+  let s := (c.items v isExported).foldl (init := {}) fun s (q, _) => s.insert q
+  m.keySets.modify (·.insert slot s)
+  return s
+
+/-- The keys under which record `c`, of SHA-256 `sha`, holds an item that no digest vouches for in view `v`, for an import
+that is exported or not; taken once per record and view in the build (`Memo.unvouchedSets`). -/
+def Memo.unvouchedKeys (m : Memo) (sha : String) (c : Contrib) (v : View) (isExported : Bool) :
+    BaseIO (Array Question) := do
+  let slot := s!"{sha}:{itemsKey v isExported}"
+  if let some s := (← m.unvouchedSets.get).find? slot then return s
+  let s := (c.items v isExported).filterMap fun (q, d) => if d == unvouchedDigest then some q else none
+  m.unvouchedSets.modify (·.insert slot s)
+  return s
+
+/-! ## The plan -/
+
+/-- The record of a module that a closure does not hold: no import, and no row in any view. -/
+def noRecord (m : Name) : Contrib :=
+  {module := m, isModule := false, isPrelude := true, complete := true, imports := #[], outputs := #[]}
+
+/-- What names `noRecord` in the memo's keys, where a record has its SHA-256. -/
+def noRecordSha : String := "none"
+
+/-- The closure module that `m` was, made again from its record `loaded` and its flags, which choose its views and name
+its keys (`ModuleKeys.of`), or `none` where no module of this record has these flags. It has no artifacts: no answer
+reads them. -/
+public def ListedModule.module? (m : ListedModule) (loaded : LoadedContrib) (inServer : Bool) :
+    Option ClosureModule := do
+  let on (bit : UInt16) : Bool := m.flags &&& bit != 0
+  let irPhases ← match (m.flags >>> 8) &&& 3 with
+    | 0 => some IRPhases.runtime | 1 => some .comptime | 2 => some .all | _ => none
+  let cm : ClosureModule := {
+    name := m.name, importAll := on 1, isExported := on 2, isMeta := on 4, irPhases, hasData := on 8, hasIR := on 16
+    arts := {toArrays := #[]}, origin := if on toolchainFlag then .toolchain else .workspace, loaded }
+  guard (cm.flags inServer == m.flags)
+  return cm
+
+/-- The effective import that `m`'s flags say (`ClosureModule.entry`), which the questions of the closure's list read;
+`none` for flags no module has. -/
+def ListedModule.entry? (m : ListedModule) : Option ClosureEntry := do
+  let on (bit : UInt16) : Bool := m.flags &&& bit != 0
+  let irPhases ← match (m.flags >>> 8) &&& 3 with
+    | 0 => some IRPhases.runtime | 1 => some .comptime | 2 => some .all | _ => none
+  return {
+    module := m.name, importAll := on 1, isExported := on 2, isMeta := on 4, irPhases, hasData := on 8, hasIR := on 16
+    isModule := on 32 }
+
+/-- The modules that stay, each as its position in `old` and its position in `new`, in order: a longest common
+subsequence of the two lists over the modules with equal flags. A name stands once in a list (`position` is its place in
+`new`), so that is a longest increasing run of positions in `new`. Any common subsequence would do; a longest one leaves
+the fewest modules that left and joined. -/
+public def stayingModules (old new : Array ListedModule) (position : Std.HashMap Name Nat) :
+    Array (Nat × Nat) := Id.run do
+  -- the usual case: the same modules with the same flags
+  if old.isEqv new fun a b => a.name == b.name && a.flags == b.flags then
+    return (Array.range old.size).map fun i => (i, i)
+  let mut common : Array (Nat × Nat) := #[]
+  -- for each of `common`, the one before it in a longest run that ends with it
+  let mut before : Array (Option Nat) := #[]
+  -- at `k`, the end of the run of `k + 1` modules that ends first in `new`
+  let mut ends : Array Nat := #[]
+  for h : i in [0:old.size] do
+    let some j := position[old[i].name]? | continue
+    unless new[j]?.any (·.flags == old[i].flags) do continue
+    let mut lo := 0
+    let mut hi := ends.size
+    while lo < hi do
+      let mid := (lo + hi) / 2
+      if common[ends[mid]!]!.2 < j then lo := mid + 1 else hi := mid
+    before := before.push (if lo == 0 then none else ends[lo - 1]?)
+    ends := if lo < ends.size then ends.set! lo common.size else ends.push common.size
+    common := common.push (i, j)
+  let mut run := #[]
+  let mut last? := ends.back?
+  for _ in [0:ends.size] do
+    let some last := last? | break
+    run := run.push common[last]!
+    last? := before[last]!
+  return run.reverse
+
+/-- One key under which a module gives another item than when the entry's compile ran, since its record changed, or it
+left and gives nothing now, or it joined and gave nothing then: the module (one that left with the import and the views
+it had then), the view the item is in, and the item in the old record and in the new one. -/
+public structure ChangedItem where
+  module : ClosureModule
+  view : View
+  old : Digest
+  new : Digest
+
+/-- A module of both lists, with the same flags, that is not one of those that stay (`stayingModules`). -/
+public structure MovedModule where
+  module : ClosureModule
+  /-- The modules of today's closure that now stand on its other side, by their position. -/
+  passed : Thunk (Array Nat)
+
+/-- The comparison of an entry's closure with today's: everything that is not as it was. -/
+public structure DeltaPlan where
+  /-- How many modules left the closure and how many joined it. -/
+  left : Nat := 0
+  joined : Nat := 0
+  /-- The modules that moved. With none that left or joined either, the closure lists the same modules in the same order
+  with the same flags. -/
+  moved : Array MovedModule := #[]
+  /-- The names of the modules that left, joined or moved. -/
+  displaced : Array Name := #[]
+  /-- Each key that a moved module gives an item under, with the module (its place in `moved`) and the view. -/
+  movedKeys : Std.HashMap Question (Array (Nat × View)) := {}
+  /-- Today's closure, in which `crossed?` looks for the holders that a moved module passed. -/
+  modules : Array ClosureModule := #[]
+  /-- Each key that a changed module gives another item under, with those modules. -/
+  changed : Std.HashMap Question (Array ChangedItem) := {}
+  /-- What the questions of the closure's list read, then and now; empty where the list is the same. -/
+  entriesThen : Array ClosureEntry := #[]
+  entriesNow : Array ClosureEntry := #[]
+  /-- A module that may move the answer to `inits`. -/
+  inits? : Option Name := none
+  /-- A name whose declarations in today's closure the import refuses together, with the modules that declare it. -/
+  conflict? : Option (Name × Array Name) := none
+  /-- The githash of the entry's compile and today's, where they differ: what `toolchainInfo` reads. -/
+  githash? : Option (String × String) := none
+  /-- `DeltaPlant.blind`. -/
+  blind : Bool := false
+
+/-- Whether the closure lists the modules the entry's compile was built against, in the same order and with the same
+flags. -/
+public def DeltaPlan.sameList (p : DeltaPlan) : Bool := p.left == 0 && p.joined == 0 && p.moved.isEmpty
+
+/-- What the log says of a plan: `applied`, with the numbers of modules that left the closure, joined it and moved where
+the list differs. -/
+public def DeltaPlan.text (p : DeltaPlan) : String :=
+  if p.sameList then "applied" else s!"applied:{p.left}:{p.joined}:{p.moved.size}"
+
+/-- The views of closure module `cm` that a selector can choose. -/
+def ClosureModule.views (cm : ClosureModule) : Array View := Id.run do
+  let mut views := #[cm.loadedView]
+  if let some v := cm.viewFor .publicConst then unless views.contains v do views := views.push v
+  unless views.contains cm.irView do views := views.push cm.irView
+  return views
+
+/-- The first changed item that a read of key `k` finds: a changed key is not enough, since a question reads it only
+where its own selector chooses, for the changed module, the view the key changed in. -/
+def DeltaPlan.touched? (p : DeltaPlan) (k : Question) : Option ChangedItem :=
+  (p.changed.getD k.itemKey #[]).find? fun x => x.module.serves k.kind k.selector x.view
+
+/-- The first moved module that gives an item under one of `keys` and has passed another module that gives one under one
+of them, with that one: the holders of these keys no longer stand in the order they stood in. -/
+def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (keys : Array Question) :
+    ExceptT Reason IO (Option (Name × Name)) := do
+  for k in keys do
+    for (i, view) in p.movedKeys.getD k.itemKey #[] do
+      let some m := p.moved[i]? | continue
+      unless m.module.serves k.kind k.selector view do continue
+      for j in m.passed.get do
+        let some cm := p.modules[j]? | continue
+        for k in keys do
+          for v in cm.views do
+            unless cm.serves k.kind k.selector v do continue
+            let held ← memo.keySet cm.loaded.sha256.hex (← memo.whole cm.loaded) v cm.isExported
+            if held.contains k.itemKey then
+              return some (m.module.name, cm.name)
+  return none
+
+/-- The record of SHA-256 `sha` and flags `flags` that an entry's list names and no module of today's closure has, its
+header read once per build (`Memo.heads`): a workspace module's from the store's `cas/`, a toolchain module's from the
+admitted toolchain, at the path its manifest lists with that SHA-256. An incomplete one is refused, as one of today's
+closure is (`checkClosure`): what it leaves out is no difference to find. -/
+def oldRecord (store : Store) (adm : Admission) (sha : Sha256) (flags : UInt16) : ExceptT Reason IO LoadedContrib := do
+  let missing {α : Type} (why : String) : ExceptT Reason IO α := throw {
+    rule := .storeUnreadable, detail := s!"a contribution record the entry's compile was built against: {why}" }
+  let toolchain := flags &&& toolchainFlag != 0
+  let path ← if !toolchain then pure (store.casPath sha) else
+    match adm.records.get.get? sha.hex with
+    | some rel => pure (adm.root / rel)
+    | none => missing s!"the toolchain has none of SHA-256 {sha}"
+  let key := if toolchain then path.toString else sha.hex
+  let head ← if let some head := (← store.memo.heads.get).find? key then pure head else
+    let read : Except String ContribHead ← if toolchain then
+        match ← (decodeFileHead path Contrib.decodeHead?).toBaseIO with
+        | .ok r => pure r
+        | .error e => pure (.error (toString e))
+      else pure ((← store.readBlob sha) >>= Contrib.decodeHead?)
+    match read with
+    | .ok head =>
+      store.memo.heads.modify (·.insert key head)
+      pure head
+    | .error e => missing s!"{path}: {e}"
+  unless head.complete do
+    throw {rule := .incompleteClosure, provider? := some head.module, detail := s!"the record of {head.module} that \
+      the entry's compile was built against is incomplete"}
+  return {head, sha256 := sha, path}
+
+/-- The names of an entry's list `was`: a module whose record is one of today's closure has its name there, any other
+one in its record. -/
+def StoredList.named (was : StoredList) (now : ClosureList) (store : Store) (adm : Admission) (plant : DeltaPlant) :
+    ExceptT Reason IO (Array ListedModule) := do
+  let byRecord : Thunk (Std.HashMap String Name) := Thunk.mk fun _ =>
+    now.modules.foldl (init := {}) fun s m => s.insert m.record.hex m.name
+  let mut out := #[]
+  for h : i in [0:was.modules.size] do
+    let (record, flags) := was.modules[i]
+    -- the usual case: the module at this place is the one that was there
+    if let some m := now.modules[i]? then
+      if m.record == record then
+        out := out.push {name := m.name, record, flags}
+        continue
+    if let some name := byRecord.get.get? record.hex then
+      out := out.push {name, record, flags}
+      continue
+    let planted? := if plant == .missingHolds then now.modules[i]? else none
+    let read : ExceptT Reason IO ListedModule := do
+      return {name := (← oldRecord store adm record flags).head.module, record, flags}
+    out := out.push (← match planted? with
+      | some m => ExceptT.tryCatch read fun _ => pure m
+      | none => read)
+  return out
+
+/-- The names, by their hashes, whose declarations in closure `c` the import may refuse together, as the headers of the
+records say: those whose declarations conflict (`declarationsConflict`), each in the view the closure loads, and those of
+which a header does not say what the import compares. `numbers` is each closure module's number in the table. -/
+public def NameTable.suspects (t : NameTable) (c : Closure) (numbers : Array Nat) : Array UInt64 := Id.run do
+  -- each record's place in the closure, plus one; 0 for a record of another closure
+  let mut places := Array.replicate t.heads.size 0
+  for h : i in [0:numbers.size] do places := places.set! numbers[i] (i + 1)
+  -- the declarations of a name that the closure loads, in import order, each with its kind there
+  let loaded (h : UInt64) : Array (Nat × MergeKind × HeadMerges.Row) :=
+    let ds := (t.holders h).filterMap fun x => do
+      let place := places[x.record]?.getD 0
+      guard (place != 0)
+      let cm ← c.modules[place - 1]?
+      let kind ← match cm.loadedView with
+        | .exported => x.row.exported?
+        -- no IR part holds a constant
+        | .ir => if x.row.said then none else some .other
+        | _ => some x.row.own
+      return (place, kind, x.row)
+    ds.qsort (·.1 < ·.1)
+  let proposition : Option (UInt64 × Nat) → Bool
+    | some (p, n) => (loaded p)[0]?.bind (·.2.2.propArity?) == some n
+    | none => false
+  let conflict (h : UInt64) : Bool :=
+    let ds := loaded h
+    ds.size ≥ 2 && (ds.any (!·.2.2.said) ||
+      declarationsConflict (ds.map fun (_, k, r) => (k, r.key)) fun i => proposition (ds[i]?.bind (·.2.2.head?)))
+  let mut out := #[]
+  for h in t.apart do
+    if conflict h then out := out.push h
+  for (head, hs) in t.stated do
+    if proposition (some head) then continue
+    for h in hs do
+      if conflict h then out := out.push h
+  return out
+
+/-- A name whose declarations in closure `c` the import refuses together (`checkImportConflicts` in Lean.Environment),
+with the modules that declare it: what the import would find, computed again from today's records whatever changed. It
+takes the declarations of every name with two holders or more, their order, kinds and statements, the view each module is
+loaded in and the constants the statements start with; and, for a conflict, which pairs a direct import's own compile
+compared (`Closure.covered`: the import lines of the closure's modules, and whether a direct import is a `module` file)
+and what else is declared under the name (`Closure.skips`). The headers answer for nearly every name; where they show a
+conflict or do not say, the records decide. -/
+def Memo.conflict? (m : Memo) (c : Closure) : ExceptT Reason IO (Option (Name × Array Name)) := do
+  let records := c.modules.map fun cm => (cm.loaded.sha256.hex, cm.loaded.head)
+  let known (t : NameTable) : Option (Array Nat) := records.mapM fun (sha, _) => t.numbers.find? sha
+  let table ← m.names.get
+  let (table, numbers) ← match known table with
+    | some numbers => pure (table, numbers)
+    | none => m.namesLock.atomically (m := BaseIO) do
+      let (table, numbers) := (← m.names.get).add records
+      m.names.set table
+      return (table, numbers)
+  let suspects := table.suspects c numbers
+  if suspects.isEmpty then return none
+  -- each name with one of `hashes`, with its declarers and what the import compares of each
+  let declarersOf (hashes : Array UInt64) : ExceptT Reason IO (Std.HashMap Name (Array (Name × Merge))) := do
+    let wanted : Std.HashSet UInt64 := hashes.foldl (init := {}) (·.insert ·)
+    let mut out := {}
+    for cm in c.modules do
+      unless wanted.any cm.loaded.head.declared.contains do continue
+      for r in (← m.whole cm.loaded).consts do
+        if r.view == cm.loadedView && r.kinds &&& 1 != 0 && wanted.contains r.name.hash then
+          out := out.insert r.name ((out.getD r.name #[]).push (cm.name, r.merge?.getD {}))
+    return out
+  let rows ← declarersOf suspects
+  -- whether two equal axioms may stand together depends on the constant that their statement starts with
+  let heads := rows.fold (init := #[]) fun hs _ ds => ds.foldl (init := hs) fun hs (_, x) => match x.head? with
+    | some (p, _) => if rows.contains p || hs.contains p.hash then hs else hs.push p.hash
+    | none => hs
+  let headRows ← if heads.isEmpty then pure {} else declarersOf heads
+  let declarers (n : Name) : Array (Name × Merge) := (rows.get? n <|> headRows.get? n).getD #[]
+  let names := (rows.fold (init := #[]) fun ns n _ => ns.push n).qsort Name.quickLt
+  let conflicts := conflictsAmong names declarers
+  if conflicts.isEmpty then return none
+  let covered := c.covered
+  let found (x : Name × Array (Name × Merge)) := (x.1, x.2.map (·.1))
+  -- the import compares the declarations of a name unless one direct import covers all who declare it or a name under it
+  let compared? := conflicts.find? fun (_, ds) =>
+    ds.foldl (init := ~~~(0 : UInt64)) (fun common (n, _) => common &&& (c.position[n]?.bind (covered[·]?)).getD 0) == 0
+  if let some x := compared? then return some (found x)
+  let all ← m.wholeClosure c
+  return (conflicts.find? fun (n, _) => !c.skips all covered n).map found
+
+/--
+The comparison of the list `was`, which an entry names, with closure `c`, whose list is `now`, for a compile of build
+githash `githash`, where the entry's ran under `githashThen`; or why the two cannot be compared, and then the module
+compiles: another shape, an old record that cannot be read (`oldRecord`), or one that is not a module's with the flags
+the list has.
+-/
+public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : Closure) (now : ClosureList)
+    (githashThen githash : String) (plant : DeltaPlant := .none) : IO (Except Reason DeltaPlan) :=
+    ExceptT.run do
+  unless was.shape == now.shape do
+    throw {rule := .binding, detail := "the entry's compile ran with other toolchain modules outside the compiler, \
+      or in the server"}
+  let memo := store.memo
+  let old ← was.named now store adm plant
+  let mut p : DeltaPlan := {
+    blind := plant == .blind, modules := c.modules
+    githash? := if githashThen == githash then none else some (githashThen, githash) }
+  let initsOf (cm : ClosureModule) (c : Contrib) := c.initsRows cm.loadedView cm.irView
+  -- module `cm` changed from record `old?` to `new?`, `none` where it was not there or is not there now
+  let change (p : DeltaPlan) (cm : ClosureModule) (old? new? : Option LoadedContrib) :
+      ExceptT Reason IO DeltaPlan := do
+    let views := cm.views
+    -- a view whose rows have one digest in both records gives every question what it gave
+    if let (some x, some y) := (old?, new?) then
+      let same (v : View) : Bool := match x.head.moduleDigest? v with
+        | some d => d != unvouchedDigest && y.head.moduleDigest? v == some d
+        | none => false
+      if x.head.provenance == y.head.provenance && views.all same then return p
+    let record : Option LoadedContrib → ExceptT Reason IO (String × Contrib)
+      | some l => return (l.sha256.hex, ← memo.whole l)
+      | none => return (noRecordSha, noRecord cm.name)
+    let x ← record old?
+    let y ← record new?
+    let mut p := p
+    for view in views do
+      let d ← memo.viewDiff x.1 y.1 x.2 y.2 view cm.isExported plant
+      let changed := d.keys.fold (init := p.changed) fun changed key (old, new) =>
+        changed.insert key ((changed.getD key #[]).push {module := cm, view, old, new})
+      p := {p with changed}
+    if p.inits?.isNone && initsOf cm x.2 != initsOf cm y.2 then p := {p with inits? := some cm.name}
+    return p
+  -- whether something that the import's check for conflicts reads is not as it was: the list, or of a module that stays
+  -- what it declares in the view the closure loads, its import lines and whether it is a `module` file
+  let mut askConflicts := false
+  -- the modules of both lists, each as its place in the old one and in the new one: those that stay, then those that
+  -- moved
+  let stay := stayingModules old now.modules c.position
+  let mut both := stay
+  let mut placed := Array.replicate now.modules.size false
+  let mut stays := Array.replicate old.size false
+  for (i, j) in stay do
+    placed := placed.set! j true
+    stays := stays.set! i true
+  for h : i in [0:old.size] do
+    if stays[i]! then continue
+    let was := old[i]
+    if let some j := c.position[was.name]? then
+      if now.modules[j]?.any (·.flags == was.flags) then
+        both := both.push (i, j)
+        placed := placed.set! j true
+        continue
+    let record ← oldRecord store adm was.record was.flags
+    let some cm := was.module? record c.inServer
+      | throw {rule := .binding, provider? := was.name, detail := s!"the entry's list gives {was.name} flags that no \
+          module of its record has"}
+    let p' ← change p cm (some record) none
+    p := {p' with left := p'.left + 1, displaced := p'.displaced.push was.name}
+  for h : j in [0:c.modules.size] do
+    if placed[j]?.getD true then continue
+    let p' ← change p c.modules[j] none (some c.modules[j].loaded)
+    p := {p' with joined := p'.joined + 1, displaced := p'.displaced.push c.modules[j].name}
+  for (i, j) in both do
+    let (some was, some cm) := (old[i]?, c.modules[j]?) | continue
+    if was.record != cm.loaded.sha256 then
+      let record ← oldRecord store adm was.record was.flags
+      let (x, y) := (record.head, cm.loaded.head)
+      let declares (h : ContribHead) := (h.moduleDigest? cm.loadedView).filter (· != unvouchedDigest)
+      unless x.imports == y.imports && x.isModule == y.isModule && (declares x).isSome && declares x == declares y do
+        askConflicts := true
+      p := (← change p cm (some record) (some cm.loaded))
+  unless plant == .blindMoves do
+    let pairs := both
+    for (i, j) in both.extract stay.size both.size do
+      let some cm := c.modules[j]? | continue
+      let record ← memo.whole cm.loaded
+      let passed := Thunk.mk fun _ => pairs.filterMap fun (i', j') => if (i' < i) != (j' < j) then some j' else none
+      let place := p.moved.size
+      p := {p with moved := p.moved.push {module := cm, passed}, displaced := p.displaced.push cm.name}
+      for view in cm.views do
+        let held ← memo.keySet cm.loaded.sha256.hex record view cm.isExported
+        let movedKeys := held.fold (init := p.movedKeys) fun m k =>
+          m.insert k ((m.getD k #[]).push (place, view))
+        p := {p with movedKeys}
+      if p.inits?.isNone && !(initsOf cm record).isEmpty then
+        for j in passed.get do
+          let some x := c.modules[j]? | continue
+          if x.loaded.head.initialized.size == 0 then continue
+          unless (initsOf x (← memo.whole x.loaded)).isEmpty do
+            p := {p with inits? := some cm.name}
+            break
+  unless p.sameList do
+    let some entriesThen := old.mapM ListedModule.entry?
+      | throw {rule := .binding, detail := "the entry's list has flags that no module has"}
+    p := {p with entriesThen, entriesNow := c.entries}
+  -- an initializer whose module the closure loads for `runtime` alone ran as the first declarer of its name says
+  if p.inits?.isNone then
+    let changed := p.changed
+    let resolved : Thunk (Std.HashSet UInt64) := Thunk.mk fun _ => changed.fold (init := {}) fun s q _ =>
+      if q.kind == .resolve then q.names.foldl (init := s) fun s n => s.insert n.hash else s
+    for cm in c.modules do
+      let names := cm.loaded.head.initialized
+      if names.size == 0 || cm.initRuntime c.inServer then continue
+      if p.moved.isEmpty && !(Array.range names.size).any fun i => resolved.get.contains (names.get i) then continue
+      for (n, _) in initsOf cm (← memo.whole cm.loaded) do
+        let declarers : Question := {kind := .resolve, names := #[n], selector := .provider}
+        let by_? ← match p.touched? declarers with
+          | some x => pure (some x.module.name)
+          | none => pure ((← p.crossed? memo #[declarers]).map (·.1))
+        if by_?.isSome then
+          p := {p with inits? := by_?}
+          break
+      if p.inits?.isSome then break
+  if plant == .blindInits then p := {p with inits? := none}
+  if askConflicts || !p.sameList then
+    unless plant == .blindConflicts do
+      p := {p with conflict? := ← memo.conflict? c}
+  return p
+
+/-! ## The questions it moves -/
+
+/-- Why the answer to a question may not be the one that the entry's compile got: what stood under a key that it reads
+and what stands there now, as a reason prints them, and the module that changed it, if one did. -/
+public structure Hit where
+  provider? : Option Name := none
+  old : Answer
+  new : Answer
+
+/-- The digest `d` as people read it as an answer to `q`. -/
+def itemAnswer (q : Question) (d : Digest) (provider? : Option Name := none) : Answer :=
+  {digest := d, provider?, textThunk := Thunk.mk fun _ => (q.answerLabel? d).getD (Answer.ofRecorded q d).text}
+
+/-- A hit whose answers were not computed: `then_` and `now` say what stood and what stands. -/
+def Hit.ofText (then_ now : Unit → String) (provider? : Option Name := none) : Hit where
+  provider?
+  old := {digest := unvouchedDigest, textThunk := Thunk.mk then_}
+  new := {digest := unvouchedDigest, provider?, textThunk := Thunk.mk now}
+
+/-- Whether the namespace question `q` still has the answer that the compile got (`Keys.nsAnswer?`), whatever changed
+under its key. The answer is the strongest visibility that a module gives the namespace (`Answer.strongestVisibility`),
+in no order: another holder that gives no stronger one leaves it, and so does the loss of a holder that gave a weaker
+one, or of any holder where a changed module gives the answer now. The last is one edit in a `module` file: a module
+does not register a namespace that one of its public imports gives (`Lean.registerNamespace`), so with a new import
+that gives it, its own item goes. A new declaration often registers a namespace that other modules already give, and
+each reader that opens it asks for it. -/
+def DeltaPlan.sameNamespace (p : DeltaPlan) (asked : Asked) (q : Question) : Bool :=
+  let give (v : NsVisibility) : Digest := Lean.ModuleUsage.Answer.visibility v
+  let items := (p.changed.getD q.itemKey #[]).filter fun x => x.module.viewFor q.selector == some x.view
+  match q.names[0]?.bind asked.keys.nsAnswer? with
+  | none => false
+  | some d =>
+    if d == give .public then items.any (·.new == give .public) || items.all (·.old != give .public)
+    else d == give .private && items.all (·.new != give .public) &&
+      (items.any (·.new == give .private) || items.all (·.old == Digest.absent))
+
+/-- The questions about the closure's list that the compile asked and that the new list answers otherwise. A question
+names a module, or a prefix of one, or two: only one that names a module whose entry or place changed can be among them,
+or one that names two of which one left, joined or moved. -/
+def DeltaPlan.listMoves (p : DeltaPlan) (asked : Asked) : Array (Question × Hit) := Id.run do
+  if p.sameList then return #[]
+  let compare (out : Array (Question × Hit)) (q : Question) : Array (Question × Hit) :=
+    if !asked.asks q then out else
+      match q.closureAnswer p.entriesThen, q.closureAnswer p.entriesNow with
+      | some x, some y => if x == y then out else out.push (q, {old := itemAnswer q x, new := itemAnswer q y})
+      | _, _ => out.push (q, .ofText (fun _ => "asked") fun _ => "unanswered (no rule for the question)")
+  let placesOf (es : Array ClosureEntry) : Std.HashMap Name Nat :=
+    es.foldl (init := {}) fun m e => m.insert e.module m.size
+  let wasAt := placesOf p.entriesThen
+  let isAt := placesOf p.entriesNow
+  let names := p.entriesThen.map (·.module) ++
+    p.entriesNow.filterMap fun e => if wasAt.contains e.module then none else some e.module
+  let mut out := #[]
+  for field in QKind.modules.fields do out := compare out {kind := .modules, field}
+  for n in names do
+    let was? := wasAt[n]?
+    let is? := isAt[n]?
+    if was? != is? then out := compare out {kind := .moduleIdx, names := #[n]}
+    if (was?.bind (p.entriesThen[·]?)) != (is?.bind (p.entriesNow[·]?)) then
+      for field in QKind.module.fields do out := compare out {kind := .module, names := #[n], field}
+  if asked.asksKind .moduleOrder then
+    for n in p.displaced do
+      for m in names do
+        if m == n then continue
+        out := compare out {kind := .moduleOrder, names := if Name.quickLt n m then #[n, m] else #[m, n]}
+  if asked.asksKind .modulesUnder then
+    let mut prefixes : Std.HashSet Name := {}
+    for n in p.displaced do
+      let mut n := n
+      while !prefixes.contains n do
+        prefixes := prefixes.insert n
+        n := n.getPrefix
+    for n in prefixes do
+      for field in QKind.modulesUnder.fields do out := compare out {kind := .modulesUnder, names := #[n], field}
+  return out
+
+/-- Every question that the compile asked (`asked`) and whose answer may not be the one it got, with why: each question
+that reads an item that changed, or an order that did, and those that the rules of the kinds that read more than keys
+give. A question can be there more than once. -/
+public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) :
+    ExceptT Reason IO (Array (Question × Hit)) := do
+  if p.blind then return #[]
+  let mut out := p.listMoves asked
+  let changedBy (m : Name) : Hit := .ofText (fun _ => "as compiled") (fun _ => s!"changed by {m}") (some m)
+  if let some m := p.inits? then out := out.push ({kind := .inits, selector := .ir}, changedBy m)
+  if let some (n, modules) := p.conflict? then
+    let text := fun _ => s!"{n} is declared by {" and ".intercalate (modules.map toString).toList}"
+    out := out.push ({kind := .importConflicts}, .ofText (fun _ => "none") text modules.back?)
+  if let some (was, now) := p.githash? then
+    let q : Question := {kind := .toolchainInfo}
+    if asked.asks q then out := out.push (q, .ofText (fun _ => was) fun _ => now)
+  -- one search of an index would be a question for each node it visits, and `crossed?` compares the order of the holders
+  -- within one question alone: no rule holds for the kind, which no compile asks
+  if asked.asksKind .index then
+    out := out.push ({kind := .index}, .ofText (fun _ => "asked") fun _ => "unanswered (no rule for the kind)")
+  for (key, items) in p.changed do
+    for x in items do
+      for s in itemSelectors do
+        unless x.module.serves key.kind s x.view do continue
+        for q in asked.readers key s do
+          if q.kind == .ns && p.sameNamespace asked q then continue
+          let m := x.module.name
+          let mut new := itemAnswer q x.new m
+          -- the new declarer of a name, as a full answer prints it (`answerText`)
+          if q.kind == .resolve && x.new != .absent then
+            if let some r := (← memo.whole x.module.loaded).constRow? x.view q.names[0]! then
+              new := {new with textThunk := Thunk.mk fun _ => s!"{m} ({kindsLabel r.kinds})"}
+          out := out.push (q, {provider? := some m, old := itemAnswer q x.old m, new})
+  let mut seen : Std.HashSet Question := {}
+  for (key, holders) in p.movedKeys do
+    -- the strongest visibility of a namespace has no order
+    if key.kind == .ns then continue
+    for (i, view) in holders do
+      let some m := p.moved[i]? | continue
+      for s in itemSelectors do
+        unless m.module.serves key.kind s view do continue
+        for q in asked.readers key s do
+          if seen.contains q then continue
+          seen := seen.insert q
+          if let some (moved, other) ← p.crossed? memo (reads q).keys then
+            out := out.push (q, .ofText (fun _ => "as compiled") (fun _ => s!"{moved} and {other} changed places") moved)
+  return out
+
+/-- The first of `moves` in the order of questions, as the reason to compile. -/
+public def firstMove? (moves : Array (Question × Hit)) : Option Reason :=
+  let first? := moves.foldl (init := none) fun (first? : Option (Question × Hit)) x => match first? with
+    | some first => if Question.cmp x.1 first.1 == .lt then some x else first?
+    | none => some x
+  first?.map fun (q, h) =>
+    {rule := .question, question? := some q, old? := some h.old, new? := some h.new, provider? := h.provider?}
+
+/-- Why a compile over closure `c` that asked `asked` gets no entry, if it read an item that no digest vouches for: its
+answer never holds again (`Digest.vouchedEq`), and a record that does not change shows no difference there. A header says
+which records hold such an item (`moduleDigest` is then the unvouched marker) or do not answer the searches of an
+extension's array (`ContribHead.unsearched`), and only those that a reader may have read are opened. -/
+public def Memo.unvouched? (m : Memo) (c : Closure) (asked : Asked) : ExceptT Reason IO (Option Reason) := do
+  let searched := asked.keys.searchedMaps
+  let refuse (q : Question) (cm : ClosureModule) : Option Reason := some {
+    rule := .question, question? := some q, provider? := some cm.name
+    old? := some (.unanswered "no digest vouches for what the compile read")
+    new? := some (.unanswered s!"in the record of {cm.name}") }
+  for cm in c.modules do
+    let head := cm.loaded.head
+    let marked := cm.views.filter fun v => head.moduleDigest? v == some unvouchedDigest
+    let unsearched := searched.filter fun x => head.unsearched.contains x.hash
+    if marked.isEmpty && unsearched.isEmpty then continue
+    let record ← m.whole cm.loaded
+    for view in marked do
+      for key in ← m.unvouchedKeys cm.loaded.sha256.hex record view cm.isExported do
+        -- the searches are below: such a record says nothing of the names it declares
+        if key == mapSupportKey (key.names[0]?.getD .anonymous) then continue
+        for s in itemSelectors do
+          unless cm.serves key.kind s view do continue
+          if let some q := (asked.readers key s)[0]? then return refuse q cm
+    if !marked.isEmpty then
+      if (record.initsRows cm.loadedView cm.irView).any fun (_, _, x, y, _) =>
+          x == unvouchedDigest || y == unvouchedDigest then
+        return refuse {kind := .inits, selector := .ir} cm
+    -- a search looks in the array of the module that declares the name, or that has it compiled (`asksProvider`)
+    for (v, x, answered) in record.arrays do
+      if answered || !unsearched.contains x then continue
+      for r in record.consts do
+        unless cm.serves .resolve .provider r.view do continue
+        for field in #[Field.mapFind, .mapContains] do
+          for s in itemSelectors do
+            unless cm.viewFor s == some v do continue
+            let q : Question := {kind := .entry, names := #[x, r.name], field, selector := s}
+            if asked.asks q then return refuse q cm
+  return none
+
+/-- How a decision compares, for tests alone (`Lake.Usage.readPlants` refuses the variables that say it in any other
+build). `off` answers every question from the closure's records, as every decision did before the entry named its list;
+it is there to measure against. `check` also answers every question that the comparison takes as unchanged, and refuses
+any difference; `plant` is a control's defect; `counts?` the file that `DeltaOut.log` writes. -/
+public structure DeltaOpts where
+  off : Bool := false
+  check : Bool := false
+  plant : DeltaPlant := .none
+  counts? : Option FilePath := none
+
+/-- The options of a build whose environment set `plants`. A plant counts only beside the check, which refuses what it
+does: alone it would keep outputs that are not this build's. -/
+public def DeltaOpts.ofPlants (plants : Plants) : DeltaOpts where
+  off := plants.deltaOff
+  check := plants.deltaCheck
+  plant := if plants.deltaCheck then plants.delta else .none
+  counts? := plants.deltaCounts?
+
+/-- What one decision did over the candidates it judged. -/
+public structure DeltaOut where
+  /-- How many questions it answered from the closure's records: none, but with `DeltaOpts.off` or `DeltaOpts.check`. -/
+  evaluated : Nat := 0
+  /-- How many questions the comparison took as unchanged (`Asked.size`), and how many of the full trace the check
+  answered and found so. -/
+  assumed : Nat := 0
+  checked : Nat := 0
+  /-- How many candidates the comparison refused where every answer, computed by the check, still holds: compiles that a
+  full answer would have saved. -/
+  needless : Nat := 0
+  /-- How many questions it answered of each kind (`QKind.label`). -/
+  kinds : Std.HashMap String Nat := {}
+  /-- Each candidate it judged, in that order, with what the comparison did for it (`DeltaPlan.text`), or the rule by
+  which it could not compare. -/
+  judged : Array (EntryName × String) := #[]
+  /-- The kept entry, as the decision read it and checked its trace: a keep restores from it and reads neither again to
+  check them (`Module.keepFromStore`). -/
+  kept? : Option Entry := none
+  /-- How many modules of the closure came from the build's table of toolchain modules (`CompileSpec.closure`). -/
+  tabled : Nat := 0
+
+/-- Appends `<module>\t<evaluated>\t<assumed>\t<judged>\t<kinds>\t<checked>\t<needless>\t<opened>\t<indexed>\t<tabled>`
+to the file that `opts` names (`DeltaOpts.counts?`), `<judged>` an `<entry>=<what the comparison did>` for each
+candidate. `<opened>` and `<indexed>` are the build's own so far: how many whole records it decoded (`Memo.whole`), and
+how many record views it indexed (`Memo.indexItems`), none in a build without a test's switch. -/
+public def DeltaOut.log (o : DeltaOut) (opts : DeltaOpts) (memo : Memo) (mod : Name) : BaseIO Unit := do
+  let some f := opts.counts? | return
+  let opened := (← memo.contribs.get).foldl (fun n _ _ => n + 1) 0
+  let indexed := (← memo.indexed.get).fold (fun n _ => n + 1) 0
+  let kinds := ",".intercalate (o.kinds.toList.map fun (k, n) => s!"{k}={n}")
+  let judged := ",".intercalate (o.judged.toList.map fun (name, what) => s!"{name.hex}={what}")
+  let own := s!"{mod}\t{o.evaluated}\t{o.assumed}\t{judged}\t{kinds}\t{o.checked}\t{o.needless}"
+  let line := s!"{own}\t{opened}\t{indexed}\t{o.tabled}\n"
+  discard <| (do (← IO.FS.Handle.mk f .append).putStr line : IO Unit).toBaseIO
+
+end Lake.Usage

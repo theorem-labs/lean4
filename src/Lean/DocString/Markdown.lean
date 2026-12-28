@@ -511,7 +511,8 @@ def foldEntries (init : NameMap Name) (es : Array (Array (Name × Name))) : Name
 /-- Registry for custom inline element renderers that maps element type names to renderer names. -/
 public builtin_initialize docInlineMdExt :
     PersistentEnvExtension (Name × Name) (Name × Name) MdRendererState ←
-  registerPersistentEnvExtension {
+  -- Imported renderers occupy imported; the exporter reads only current.
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { pureImport := some true }) (exportStateImports := false) {
     mkInitial := pure {}
     addImportedFn := fun es => return { imported := foldEntries {} es }
     addEntryFn := fun s (tag, w) => { s with current := s.current.insert tag w }
@@ -521,7 +522,8 @@ public builtin_initialize docInlineMdExt :
 /-- Registry for custom block element renderers that maps element type names to renderer names. -/
 public builtin_initialize docBlockMdExt :
     PersistentEnvExtension (Name × Name) (Name × Name) MdRendererState ←
-  registerPersistentEnvExtension {
+  -- Imported renderers occupy imported; the exporter reads only current.
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { pureImport := some true }) (exportStateImports := false) {
     mkInitial := pure {}
     addImportedFn := fun es => return { imported := foldEntries {} es }
     addEntryFn := fun s (tag, w) => { s with current := s.current.insert tag w }
@@ -576,7 +578,7 @@ Runs an element renderer with a fresh `mdRendererHeartbeats` budget.
 The budget applies to each renderer separately.
 -/
 public def withMdRendererBudget (x : MarkdownM α) : MarkdownM α := do
-  let now ← IO.getNumHeartbeats
+  let now ← IO.getNumHeartbeatsUnobserved
   withTheReader Core.Context
     ({ · with maxHeartbeats := mdRendererHeartbeats, initHeartbeats := now }) x
 

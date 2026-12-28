@@ -1591,7 +1591,9 @@ private def resolveLValAux (e : Expr) (eType : Expr) (lval : LVal) : TermElabM L
       has function type{inlineExprTrailing eType}"
 
   | .mvar .., .fieldName _ fieldName levels _ _ =>
-    let hint := match reverseFieldLookup (← getEnv) fieldName with
+    let env ← getEnv
+    let hint ← MessageData.deferredHint' fun _ =>
+      match reverseFieldLookup env fieldName with
       | #[] => MessageData.nil
       | #[opt] => .hint' m!"Consider replacing the field projection `.{fieldName}` with a call to the function `{.ofConstName opt}`."
       | opts => .hint' m!"Consider replacing the field projection with a call to one of the following:\
@@ -1995,7 +1997,8 @@ private partial def resolveDottedIdentFn (idRef : Syntax) (id : Name) (explicitU
     go resultType expectedType #[]
 where
   throwNoExpectedType {α} : TermElabM α := do
-    let hint ← match reverseFieldLookup (← getEnv) (id.getString!) with
+    let hint ← MessageData.deferredHint do
+      match reverseFieldLookup (← getEnv) (id.getString!) with
       | #[] => pure MessageData.nil
       | suggestions =>
         let oneOfThese := if h : suggestions.size = 1 then m!"`{.ofConstName suggestions[0]}" else m!"one of these"

@@ -1,0 +1,2 @@
+# Cases that `MODULE_FIXTURES=1` expects to fail, one per line: `CASE reason`, the reason a named defect or a missing
+# member outside the usage cutoff (harness.sh). A listed case that passes prints XPASS and asserts nothing: remove it.

@@ -1,0 +1,12 @@
+diff --git a/src/lake/Lake/Build/Module.lean b/src/lake/Lake/Build/Module.lean
+--- a/src/lake/Lake/Build/Module.lean
++++ b/src/lake/Lake/Build/Module.lean
+@@ -1873,7 +1873,7 @@
+   let mut fetched := true
+   unless mine.isEmpty do
+     try
+-      let mine ← if s.cfg.lazy then
++      let mine ← if false then
+           mine.filterM fun (o, file, descr?) => do
+             let some descr := descr? | return true
+             return !(← mod.restoreFromCacheEntry o file descr)

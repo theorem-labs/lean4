@@ -136,7 +136,10 @@ public def isLocalModule (mod : Name) (self : LeanLibConfig n) : Bool :=
   self.roots.any (fun root => root.isPrefixOf mod) ||
   self.globs.any (fun glob => glob.matches mod)
 
-/-- Whether the given module is a buildable part of the library. -/
+/--
+Whether the given module is a buildable part of the library: a glob matches it, or it is under a root that a glob
+matches.
+-/
 public def isBuildableModule (mod : Name) (self : LeanLibConfig n) : Bool :=
   self.globs.any (fun glob => glob.matches mod) ||
   self.roots.any (fun root => root.isPrefixOf mod && self.globs.any (·.matches root))

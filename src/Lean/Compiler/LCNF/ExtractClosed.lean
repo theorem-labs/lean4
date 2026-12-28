@@ -228,7 +228,9 @@ where
       cacheClosedTermName env closedExpr name |> setEnv
       let decl := { name, levelParams := [], type := decl.type, params := #[],
                     value := .code closedCode, inlineAttr? := some .noinline }
-      decl.saveMono
+      -- saved with normalized ids, as the pass manager saves (`saveMono`): its fresh ids carry the command's name
+      -- generator, whose state depends on the earlier commands
+      (← normalizeFVarIds decl).saveMono
       modify fun s => { s with decls := s.decls.push decl }
       return name
 

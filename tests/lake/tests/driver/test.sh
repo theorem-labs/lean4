@@ -3,6 +3,9 @@ source ../common.sh
 
 ./clean.sh
 
+# The rows remove `Test.olean` to see `Test` built: a keep would give it back from the usage store
+export LAKE_USAGE_KEEP=off
+
 # Script driver
 echo "# TEST: Script driver"
 test_out "script: []" -f script.lean test

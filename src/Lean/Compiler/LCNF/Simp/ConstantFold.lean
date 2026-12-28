@@ -816,7 +816,8 @@ structure FolderEntry extends FolderOleanEntry where
   folder : Folder
 
 builtin_initialize folderExt : PersistentEnvExtension FolderOleanEntry FolderEntry (List FolderEntry × SMap Name Folder) ←
-  registerPersistentEnvExtension {
+  -- The complete exported folder list is in the cross-table closure digest.
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, moduleEntries := false }) {
     mkInitial := return ([], builtinFolders)
     addImportedFn := fun entriesArray => do
       let ctx ← read

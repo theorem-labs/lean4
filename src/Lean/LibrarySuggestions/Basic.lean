@@ -330,7 +330,7 @@ def filterGrindAnnotated (selector : Selector) : Selector := fun g c => do
     let env ← getEnv
     suggestions.filterM fun s => do
       -- Check if the suggestion's module is grind-annotated
-      match env.getModuleIdxFor? s.name with
+      match env.getModuleHandleFor? s.name with
       | none => return true  -- Keep suggestions with no module info
       | some modIdx => return !Lean.Elab.Tactic.Grind.isGrindAnnotatedModule env modIdx
   else
@@ -435,9 +435,8 @@ def isDeniedPremise (env : Environment) (name : Name) (allowPrivate : Bool := fa
   if isInstanceReducibleCore env name then return true
   if Lean.Linter.isDeprecated env name then return true
   if (nameDenyListExt.getState env).any (fun p => name.anyS (· == p)) then return true
-  if let some moduleIdx := env.getModuleIdxFor? name then
-    let moduleName := env.header.modules[moduleIdx.toNat]!.module
-    if isDeniedModule env moduleName then
+  if let some moduleIdx := env.getModuleHandleFor? name then
+    if isDeniedModule env moduleIdx.module then
       return true
   let some ci := env.find? name | return true
   if let .const fnName _ := ci.type.getForallBody.getAppFn then
@@ -456,7 +455,7 @@ def random (gen : StdGen := ⟨37, 59⟩) : Selector := fun _ cfg => do
   IO.stdGenRef.set gen
   let env ← getEnv
   let max := cfg.maxSuggestions
-  let consts := env.const2ModIdx.keysArray
+  let consts := env.constants.map₁.foldl (fun cs n _ => cs.push n) #[]
   let mut suggestions := #[]
   while suggestions.size < max do
     let i ← IO.rand 0 consts.size
@@ -469,7 +468,7 @@ def random (gen : StdGen := ⟨37, 59⟩) : Selector := fun _ cfg => do
 def currentFile : Selector := fun _ cfg => do
   let env ← getEnv
   let max := cfg.maxSuggestions
-  -- Use map₂ from the staged map, which contains locally defined constants
+  -- `map₂` contains the locally defined constants
   let mut suggestions := #[]
   for (name, _) in env.constants.map₂ do
     if suggestions.size >= max then
@@ -534,7 +533,7 @@ open Lean Elab Command in
 @[builtin_command_elab setLibrarySuggestionsCmd, inherit_doc setLibrarySuggestionsCmd]
 def elabSetLibrarySuggestions : CommandElab
   | `(command| set_library_suggestions $selector) => do
-    if `Lean.LibrarySuggestions.Basic ∉ (← getEnv).header.moduleNames then
+    if ((← getEnv).getModuleHandle? `Lean.LibrarySuggestions.Basic).isNone then
       logWarning "Add `import Lean.LibrarySuggestions.Basic` before using the `set_library_suggestions` command."
     -- Generate a fresh name for the selector definition
     let name ← liftMacroM <| Macro.addMacroScope `_librarySuggestions

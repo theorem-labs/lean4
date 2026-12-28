@@ -8,6 +8,7 @@ module
 prelude
 public import Lean.CoreM
 public import Lean.Compiler.MetaAttr
+import all Lean.Environment  -- for the raw extension readers of `hasTag`, `getParamFromExt?` and `getValue`
 
 public section
 
@@ -177,37 +178,52 @@ structure TagAttribute where
   ext  : PersistentEnvExtension Name Name NameSet
   deriving Inhabited
 
+/-- `registerTagAttribute`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every
+function its read policy vouches for is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+private builtin_initialize tagAttributeRegistration :
+    FixedRegistration (Name × EnvExtension.AsyncMode × Bool) (PersistentEnvExtension Name Name NameSet) ←
+  fixPersistentRegistration (α := Name) (β := Name) (σ := NameSet) fun (ref, asyncMode, logWrites) =>
+    return ({
+      usagePolicy := { declKeyed := true, stateImports := false, pureImport := some true, pureReplay := true }
+      entryKey?   := some id
+      -- the private level is the tagged set, sorted
+      privateEntriesOf? := some fun _ (s : NameSet) k => if s.contains k then #[k] else #[]
+      descr := {
+        name            := ref
+        logWrites       := logWrites
+        mkInitial       := pure {}
+        addImportedFn   := fun _ _ => pure {}
+        addEntryFn      := fun (s : NameSet) n => s.insert n
+        exportEntriesFnEx := fun env es =>
+          let all : Array Name := es.foldl (fun a e => a.push e) #[] |>.qsort Name.quickLt
+          -- Do not export info for private defs at exported/server levels
+          let exported := all.filter ((env.setExporting true).contains (skipRealize := false))
+          { exported, server := exported, «private» := all }
+        statsFn         := fun s => "tag attribute" ++ Format.line ++ "number of local entries: " ++ format s.size
+        asyncMode       := asyncMode
+        replay?         := some fun _ newState newConsts s =>
+          newConsts.foldl (init := s) fun s c =>
+            if newState.contains c then
+              s.insert c
+            else s
+      } }, fun ext => return ext)
+
+/-- A tag attribute. A workspace's keeps its precision (`tagAttributeRegistration`); `validate` runs when the attribute
+is applied. -/
+@[noinline, nospecialize]
 def registerTagAttribute (name : Name) (descr : String)
     (validate : Name → AttrM Unit := fun _ => pure ()) (ref : Name := by exact decl_name%)
     (applicationTime := AttributeApplicationTime.afterTypeChecking)
     (asyncMode : EnvExtension.AsyncMode := .mainOnly)
     (logWrites : Bool := false) : IO TagAttribute := do
-  let ext : PersistentEnvExtension Name Name NameSet ← registerPersistentEnvExtension {
-    name            := ref
-    logWrites       := logWrites
-    mkInitial       := pure {}
-    addImportedFn   := fun _ _ => pure {}
-    addEntryFn      := fun (s : NameSet) n => s.insert n
-    exportEntriesFnEx := fun env es =>
-      let all : Array Name := es.foldl (fun a e => a.push e) #[] |>.qsort Name.quickLt
-      -- Do not export info for private defs at exported/server levels
-      let exported := all.filter ((env.setExporting true).contains (skipRealize := false))
-      { exported, server := exported, «private» := all }
-    statsFn         := fun s => "tag attribute" ++ Format.line ++ "number of local entries: " ++ format s.size
-    asyncMode       := asyncMode
-    replay?         := some fun _ newState newConsts s =>
-      newConsts.foldl (init := s) fun s c =>
-        if newState.contains c then
-          s.insert c
-        else s
-  }
+  let ext ← tagAttributeRegistration.register (ref, asyncMode, logWrites)
   let attrImpl : AttributeImpl := {
     ref, name, descr, applicationTime
     add   := fun decl stx kind => do
       Attribute.Builtin.ensureNoArgs stx
       unless kind == AttributeKind.global do throwAttrMustBeGlobal name kind
       let env ← getEnv
-      unless (env.getModuleIdxFor? decl).isNone do
+      unless (env.getModuleHandleFor? decl).isNone do
         throwAttrDeclInImportedModule name decl
       unless ext.toEnvExtension.asyncMayModify env decl do
         throwAttrNotInAsyncCtx name decl env.asyncPrefix?
@@ -222,16 +238,22 @@ namespace TagAttribute
 /-- Sets the attribute (without running `validate`) -/
 def setTag  [Monad m] [MonadError m] [MonadEnv m] (attr : TagAttribute) (decl : Name) : m Unit := do
   let env ← getEnv
-  unless (env.getModuleIdxFor? decl).isNone do
+  unless (env.getModuleHandleFor? decl).isNone do
     throwAttrDeclInImportedModule attr.attr.name decl
   unless attr.ext.toEnvExtension.asyncMayModify env decl do
     throwAttrNotInAsyncCtx attr.attr.name decl env.asyncPrefix?
   modifyEnv fun env => attr.ext.addEntry (asyncDecl := decl) env decl
 
+@[noinline]
 def hasTag (attr : TagAttribute) (env : Environment) (decl : Name) : Bool :=
-  match env.getModuleIdxFor? decl with
-  | some modIdx => (attr.ext.getModuleEntries env modIdx).binSearchContains decl Name.quickLt
-  | none        => (attr.ext.getState (asyncDecl := decl) env).contains decl
+  if attr.ext.refused then EnvExtension.refuseDescriptor attr.ext.name false else
+  match env.getModuleHandleFor? decl with
+  | some modIdx =>
+    -- usage selector: loaded; class: exact
+    noteUsageDecl attr.ext.name decl <|
+      (attr.ext.getModuleEntriesRaw env modIdx).binSearchContains decl Name.quickLt
+  | none        =>
+    (attr.ext.getLocalState (asyncDecl := decl) env).contains decl
 
 end TagAttribute
 
@@ -262,27 +284,56 @@ structure ParametricAttributeImpl (α : Type) extends AttributeImplCore where
   filterExport : Environment → Name → α → Bool := fun env n _ =>
     env.contains (skipRealize := false) n
 
+/-- `registerParametricAttributeExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`)
+at `EnvExtensionEntry`, as an initializer's value cannot be a function of the parameter type. It takes the registrant's
+`filterExport`, which runs when a module's data is written, on the module's own entries, and never at an import, which
+builds an empty state (LINUX-2693). -/
+private builtin_initialize parametricAttributeRegistration :
+    FixedRegistration (Name × Bool × (Environment → Name → EnvExtensionEntry → Bool) × Bool)
+      (PersistentEnvExtension (Name × EnvExtensionEntry) (Name × EnvExtensionEntry)
+        (List Name × NameMap EnvExtensionEntry)) ←
+  fixPersistentRegistration (α := Name × EnvExtensionEntry) (β := Name × EnvExtensionEntry)
+    -- in order unless the registrant keeps its own: the registrar sorts, and `getParamFromExt?` asks it, not its caller
+    (σ := List Name × NameMap EnvExtensionEntry)
+    (layout := fun (_, preserveOrder, _, _) => if preserveOrder then .asGiven else .sortedMap)
+    fun (ref, preserveOrder, filterExport, logWrites) =>
+    return ({
+      usagePolicy := { declKeyed := true, stateImports := false, pureImport := some true }
+      entryKey?   := some Prod.fst
+      -- the private level holds a key's parameter once per entry of it in `decls` when `preserveOrder`, else once
+      privateEntriesOf? := some fun _ ((decls, m) : List Name × NameMap EnvExtensionEntry) k =>
+        match m.find? k with
+        | none => #[]
+        | some v =>
+          if preserveOrder then decls.foldr (init := #[]) (fun n es => if n == k then es.push (n, v) else es)
+          else #[(k, v)]
+      descr := {
+        name            := ref
+        logWrites       := logWrites
+        mkInitial       := pure ([], {})
+        addImportedFn   := fun _ => pure ([], {})
+        addEntryFn      := fun (decls, m) (p : Name × EnvExtensionEntry) => (p.1 :: decls, m.insert p.1 p.2)
+        exportEntriesFnEx := fun env (decls, m) => Id.run do
+          let all := if preserveOrder then
+            decls.toArray.reverse.filterMap (fun n => return (n, ← m.find? n))
+          else
+            m.foldl (fun a n p => a.push (n, p)) #[]
+          let exported := all.filter (fun ⟨n, a⟩ => filterExport env n a)
+          { exported, server := exported, «private» := all }
+        statsFn         := fun (_, m) => "parametric attribute" ++ Format.line ++ "number of local entries: " ++ format m.size
+      } }, fun ext => return ext)
+
+/-- The extension of a parametric attribute. A workspace's keeps its precision (`parametricAttributeRegistration`). -/
+@[noinline, nospecialize]
 def registerParametricAttributeExt (ref : Name) (preserveOrder : Bool := false)
     (filterExport : Environment → Name → α → Bool := fun env n _ =>
       env.contains (skipRealize := false) n)
     (logWrites : Bool := false) :
-    IO (PersistentEnvExtension (Name × α) (Name × α) (List Name × NameMap α)) :=
-  registerPersistentEnvExtension {
-    name            := ref
-    logWrites       := logWrites
-    mkInitial       := pure ([], {})
-    addImportedFn   := fun _ => pure ([], {})
-    addEntryFn      := fun (decls, m) (p : Name × α) => (p.1 :: decls, m.insert p.1 p.2)
-    exportEntriesFnEx := fun env (decls, m) => Id.run do
-      let all := if preserveOrder then
-        decls.toArray.reverse.filterMap (fun n => return (n, ← m.find? n))
-      else
-        let r := m.foldl (fun a n p => a.push (n, p)) #[]
-        r.qsort (fun a b => Name.quickLt a.1 b.1)
-      let exported := all.filter (fun ⟨n, a⟩ => filterExport env n a)
-      { exported, server := exported, «private» := all }
-    statsFn         := fun (_, m) => "parametric attribute" ++ Format.line ++ "number of local entries: " ++ format m.size
-  }
+    IO (PersistentEnvExtension (Name × α) (Name × α) (List Name × NameMap α)) := do
+  -- safety: as in `registerEntryArrayExtension`, for the function too
+  let filterErased := unsafe (unsafeCast filterExport : Environment → Name → EnvExtensionEntry → Bool)
+  let ext ← parametricAttributeRegistration.register (ref, preserveOrder, filterErased, logWrites)
+  return unsafe (unsafeCast ext : PersistentEnvExtension (Name × α) (Name × α) (List Name × NameMap α))
 
 def registerParametricAttributeForExt (impl : ParametricAttributeImpl α)
     (ext : PersistentEnvExtension (Name × α) (Name × α) (List Name × NameMap α)) :
@@ -292,7 +343,7 @@ def registerParametricAttributeForExt (impl : ParametricAttributeImpl α)
     add   := fun decl stx kind => do
       unless kind == AttributeKind.global do throwAttrMustBeGlobal impl.name kind
       let env ← getEnv
-      unless (env.getModuleIdxFor? decl).isNone do
+      unless (env.getModuleHandleFor? decl).isNone do
         throwAttrDeclInImportedModule impl.name decl
       let val ← impl.getParam decl stx
       modifyEnv (ext.addEntry (asyncDecl := decl) (log := .decl decl) · (decl, val))
@@ -307,26 +358,33 @@ def registerParametricAttribute (impl : ParametricAttributeImpl α) : IO (Parame
 
 namespace ParametricAttribute
 
+@[noinline]
 def getParamFromExt? [Inhabited α]
     (ext : PersistentEnvExtension (Name × α) (Name × α) (List Name × NameMap α))
     (preserveOrder : Bool) (env : Environment) (decl : Name) : Option α :=
-  match env.getModuleIdxFor? decl with
+  if ext.refused then EnvExtension.refuseDescriptor ext.name none else
+  match env.getModuleHandleFor? decl with
   | some modIdx =>
-    let entry? := if preserveOrder then
-      (ext.getModuleEntries env modIdx).find? (·.1 == decl)
-    else
-      (ext.getModuleEntries env modIdx).binSearch (decl, default) (fun a b => Name.quickLt a.1 b.1)
+    let entries := ext.getModuleEntriesRaw env modIdx
+    -- a binary search only of an array that its registrar sorted, whatever the caller says
+    let entry? := if preserveOrder || !ext.isSortedMap then
+        -- usage selector: loaded; class: exact
+        noteUsageDecl ext.name decl <| entries.find? (·.1 == decl)
+      else
+        -- usage selector: loaded; class: exact
+        noteUsageMapFind ext.name decl <| entries.binSearch (decl, default) (fun a b => Name.quickLt a.1 b.1)
     match entry? with
     | some (_, val) => some val
     | none          => none
-  | none        => (ext.getState env).2.find? decl
+  | none        =>
+    (ext.getLocalState env).2.find? decl
 
 def getParam? [Inhabited α] (attr : ParametricAttribute α) (env : Environment) (decl : Name) : Option α :=
   getParamFromExt? attr.ext attr.preserveOrder env decl
 
 def setParamFromExt
   (ext : PersistentEnvExtension (Name × α) (Name × α) (List Name × NameMap α)) (attr : AttributeImpl) (env : Environment) (decl : Name) (param : α) : Except String Environment :=
-  if (env.getModuleIdxFor? decl).isSome then
+  if (env.getModuleHandleFor? decl).isSome then
     Except.error (s!"Failed to add parametric attribute `[{attr.name}]` to `{decl}`: Declaration is in an imported module")
   else if ((ext.getState env).2.find? decl).isSome then
     Except.error (s!"Failed to add parametric attribute `[{attr.name}]` to `{decl}`: Attribute has already been set")
@@ -347,29 +405,48 @@ structure EnumAttributes (α : Type) where
   ext   : PersistentEnvExtension (Name × α) (Name × α) (NameMap α)
   deriving Inhabited
 
+/-- `registerEnumAttributes`' registration, fixed at `EnvExtensionEntry` as `parametricAttributeRegistration` is. -/
+private builtin_initialize enumAttributesRegistration :
+    FixedRegistration Name (PersistentEnvExtension (Name × EnvExtensionEntry) (Name × EnvExtensionEntry)
+      (NameMap EnvExtensionEntry)) ←
+  -- the registrar sorts each view, last, and takes the first component as the key (`ExportLayout.sortedMap`)
+  fixPersistentRegistration (α := Name × EnvExtensionEntry) (β := Name × EnvExtensionEntry)
+    (σ := NameMap EnvExtensionEntry) (layout := fun _ => .sortedMap) fun ref =>
+    return ({
+      usagePolicy := { declKeyed := true, stateImports := false, pureImport := some true, pureReplay := true }
+      -- the private level is the map's entries, sorted by key
+      privateEntriesOf? := some fun _ (m : NameMap EnvExtensionEntry) k =>
+        match m.find? k with | some v => #[(k, v)] | none => #[]
+      descr := {
+        name            := ref
+        mkInitial       := pure {}
+        addImportedFn   := fun _ _ => pure {}
+        addEntryFn      := fun (s : NameMap EnvExtensionEntry) (p : Name × EnvExtensionEntry) => s.insert p.1 p.2
+        exportEntriesFnEx := fun env m =>
+          let all : Array (Name × EnvExtensionEntry) := m.foldl (fun a n p => a.push (n, p)) #[]
+          -- Do not export info for private defs at exported/server levels
+          let exported := all.filter ((env.setExporting true).contains (skipRealize := false) ·.1)
+          { exported, server := exported, «private» := all }
+        statsFn         := fun s => "enumeration attribute extension" ++ Format.line ++ "number of local entries: " ++ format s.size
+        -- We assume (and check in `modifyState`) that, if used asynchronously, enum attributes are set
+        -- only in the same context in which the tagged declaration was created
+        asyncMode       := .async .mainEnv
+        replay?         := some fun _ newState consts st => consts.foldl (init := st) fun st c =>
+          match newState.find? c with
+          | some v => st.insert c v
+          | _      => st
+      } }, fun ext => return ext)
+
+/-- Enum attributes. A workspace's keep their precision (`enumAttributesRegistration`); `validate` runs when an
+attribute is applied. -/
+@[noinline, nospecialize]
 def registerEnumAttributes (attrDescrs : List (Name × String × α))
     (validate : Name → α → AttrM Unit := fun _ _ => pure ())
     (applicationTime := AttributeApplicationTime.afterTypeChecking)
     (ref : Name := by exact decl_name%) : IO (EnumAttributes α) := do
-  let ext : PersistentEnvExtension (Name × α) (Name × α) (NameMap α) ← registerPersistentEnvExtension {
-    name            := ref
-    mkInitial       := pure {}
-    addImportedFn   := fun _ _ => pure {}
-    addEntryFn      := fun (s : NameMap α) (p : Name × α) => s.insert p.1 p.2
-    exportEntriesFnEx := fun env m =>
-      let all : Array (Name × α) := m.foldl (fun a n p => a.push (n, p)) #[] |>.qsort (fun a b => Name.quickLt a.1 b.1)
-      -- Do not export info for private defs at exported/server levels
-      let exported := all.filter ((env.setExporting true).contains (skipRealize := false) ·.1)
-      { exported, server := exported, «private» := all }
-    statsFn         := fun s => "enumeration attribute extension" ++ Format.line ++ "number of local entries: " ++ format s.size
-    -- We assume (and check in `modifyState`) that, if used asynchronously, enum attributes are set
-    -- only in the same context in which the tagged declaration was created
-    asyncMode       := .async .mainEnv
-    replay?         := some fun _ newState consts st => consts.foldl (init := st) fun st c =>
-      match newState.find? c with
-      | some v => st.insert c v
-      | _      => st
-  }
+  let ext ← enumAttributesRegistration.register ref
+  -- safety: as in `registerEntryArrayExtension`
+  let ext := unsafe (unsafeCast ext : PersistentEnvExtension (Name × α) (Name × α) (NameMap α))
   let attrs := attrDescrs.map fun (name, descr, val) => {
     ref             := ref
     name            := name
@@ -378,7 +455,7 @@ def registerEnumAttributes (attrDescrs : List (Name × String × α))
       Attribute.Builtin.ensureNoArgs stx
       unless kind == AttributeKind.global do throwAttrMustBeGlobal name kind
       let env ← getEnv
-      unless (env.getModuleIdxFor? decl).isNone do
+      unless (env.getModuleHandleFor? decl).isNone do
         throwAttrDeclInImportedModule name decl
       validate decl val
       modifyEnv fun env => ext.addEntry (asyncDecl := decl) env (decl, val)
@@ -390,17 +467,22 @@ def registerEnumAttributes (attrDescrs : List (Name × String × α))
 
 namespace EnumAttributes
 
+@[noinline]
 def getValue [Inhabited α] (attr : EnumAttributes α) (env : Environment) (decl : Name) : Option α :=
-  match env.getModuleIdxFor? decl with
+  if attr.ext.refused then EnvExtension.refuseDescriptor attr.ext.name none else
+  match env.getModuleHandleFor? decl with
   | some modIdx =>
-    match (attr.ext.getModuleEntries env modIdx).binSearch (decl, default) (fun a b => Name.quickLt a.1 b.1) with
+    -- usage selector: loaded; class: exact
+    match attr.ext.noteMapFind modIdx decl <|
+        (attr.ext.getModuleEntriesRaw env modIdx).binSearch (decl, default) (fun a b => Name.quickLt a.1 b.1) with
     | some (_, val) => some val
     | none          => none
-  | none        => (attr.ext.getState (asyncDecl := decl) env).find? decl
+  | none        =>
+    (attr.ext.getLocalState (asyncDecl := decl) env).find? decl
 
 def setValue (attrs : EnumAttributes α) (env : Environment) (decl : Name) (val : α) : Except String Environment := do
   let pfx := s!"Internal error calling `{attrs.ext.name}.setValue` for `{decl}`"
-  if (env.getModuleIdxFor? decl).isSome then
+  if (env.getModuleHandleFor? decl).isSome then
     throw s!"{pfx}: Declaration is in an imported module"
   unless attrs.ext.toEnvExtension.asyncMayModify env decl do
     throw s!"{pfx}: Declaration is not from this async context `{env.asyncPrefix?}`"
@@ -473,7 +555,8 @@ private def addAttrEntry (s : AttributeExtensionState) (e : AttributeExtensionOL
   { s with map := s.map.insert e.2.name e.2, newEntries := e.1 :: s.newEntries }
 
 builtin_initialize attributeExtension : AttributeExtension ←
-  registerPersistentEnvExtension {
+  -- The exporter reads newEntries, not the imported attribute map.
+  registerPersistentEnvExtensionWithPolicy (exportStateImports := false) {
     mkInitial       := AttributeExtension.mkInitial
     addImportedFn   := AttributeExtension.addImported
     addEntryFn      := addAttrEntry

@@ -8,6 +8,7 @@ prelude
 public import Lean.Meta.Basic
 public import Lean.Meta.DiscrTree.Util
 import Lean.Meta.WHNF
+import Lean.Util.UsedByChecks
 public section
 namespace Lean.Meta.DiscrTree
 /-!
@@ -65,6 +66,23 @@ def Key.arity : Key → Nat
   | .arrow      => 1
   | .proj _ _ a => 1 + a
   | _           => 0
+
+/--
+The code of `k` in the queries the tree recorder records (`Lean.usageTreeQueries`): `*`
+is `0`, `.other` is `0x100` and `.arrow` `0x201`; any other key is its hash with its
+arity in the low byte (`0xff` for 255 or more), moved off those three values and off the markers from
+`0xfffffffffffffc00` up. Equal keys have equal codes; unequal keys with equal codes only make the usage data select more
+entries. It allocates nothing, so a retrieval that records its keys counts the heartbeats it counted before.
+-/
+def Key.usageCode (k : Key) : UInt64 :=
+  match k with
+  | .star => 0
+  | .other => 0x100
+  | .arrow => 0x201
+  | _ =>
+    let a := k.arity
+    let c := (k.hash &&& 0xffffffffffffff00) ||| (if a < 0xff then a.toUInt64 else 0xff)
+    if c ≤ 0x2ff || c ≥ 0xfffffffffffffc00 then c ^^^ 0x8000000000000000 else c
 
 /-- The discrimination tree ignores implicit arguments and proofs.
    We use the following auxiliary id as a "mark". -/
@@ -423,8 +441,34 @@ private def getKeyArgs (e : Expr) (isMatch root : Bool) : MetaM (Key × Array Ex
 private abbrev getMatchKeyArgs (e : Expr) (root : Bool) : MetaM (Key × Array Expr) :=
   getKeyArgs e (isMatch := true) (root := root)
 
+/-- `getMatchKeyArgs` at a node below a query's root, reporting the key it computes and the children it returns to the
+usage recorder (`noteTreeKey`). Called, not inlined, and it returns the pair `getKeyArgs` returned: a retrieval that
+calls it in place of `getMatchKeyArgs` compiles to the stock code with another callee, so it reuses the cells the stock
+code reuses, and allocates and counts the heartbeats the stock code does. -/
+@[noinline] private def getMatchKeyArgsNoted (e : Expr) : MetaM (Key × Array Expr) := do
+  let r ← getKeyArgs e (isMatch := true) (root := false)
+  return noteTreeKey e r.1.usageCode r.2 0 r
+
+/-- `getMatchKeyArgs` at a query's root, which starts the usage recorder's query on the tree `tree`
+(`Lean.usageTreeId`; `0` for a tree of no indexed extension) with the key and children it reports (`noteTreeRoot`).
+Called, not inlined, as `getMatchKeyArgsNoted`. -/
+@[noinline] private def getMatchRootKeyArgsNoted (e : Expr) (tree : UInt64) : MetaM (Key × Array Expr) := do
+  let r ← getKeyArgs e (isMatch := true) (root := true)
+  return noteTreeRoot e r.1.usageCode r.2 tree 0 r
+
 private abbrev getUnifyKeyArgs (e : Expr) (root : Bool) : MetaM (Key × Array Expr) :=
   getKeyArgs e (isMatch := false) (root := root)
+
+/-- `getUnifyKeyArgs` below a query's root, reporting to the usage recorder as `getMatchKeyArgsNoted` does. -/
+@[noinline] private def getUnifyKeyArgsNoted (e : Expr) : MetaM (Key × Array Expr) := do
+  let r ← getKeyArgs e (isMatch := false) (root := false)
+  return noteTreeKey e r.1.usageCode r.2 2 r
+
+/-- `getUnifyKeyArgs` at a query's root, starting a unification query on the tree `tree` as
+`getMatchRootKeyArgsNoted` does. -/
+@[noinline] private def getUnifyRootKeyArgsNoted (e : Expr) (tree : UInt64) : MetaM (Key × Array Expr) := do
+  let r ← getKeyArgs e (isMatch := false) (root := true)
+  return noteTreeRoot e r.1.usageCode r.2 tree 2 r
 
 private def getStarResult (d : DiscrTree α) : Array α :=
   let result : Array α := .mkEmpty initCapacity
@@ -432,77 +476,94 @@ private def getStarResult (d : DiscrTree α) : Array α :=
   | none => result
   | some c => result ++ c.nodeValues
 
-private abbrev findKey (cs : Array (Key × Trie α)) (k : Key) : Option (Key × Trie α) :=
-  cs.binSearch (k, default) (fun a b => a.1 < b.1)
+/-- `Trie.matchesSuffix` for a strict query, with the reports to the usage recorder that the walk makes on the same path as
+`.chain` nodes: the key of each node it reaches, that at a `Key.star` edge included, which `Trie.matchesSuffix` does not
+compute, and each child it drops unkeyed (`noteTreeSkip`). A record so does not depend on the form of the tree. -/
+private partial def matchesSuffixNoted (todo : Array Expr) (ks : Array Key) (i : Nat) : MetaM Bool := do
+  if h : i < ks.size then
+    if todo.isEmpty then
+      return false
+    let e    := todo.back!
+    let todo := todo.pop
+    let (k, args) ← getMatchKeyArgsNoted e
+    if ks[i] == .star then
+      matchesSuffixNoted (noteTreeSkip args 0 todo) ks (i + 1)
+    else if ks[i] == k then
+      matchesSuffixNoted (todo ++ args) ks (i + 1)
+    else
+      return noteTreeSkip todo 0 (noteTreeSkip args 0 false)
+  else if todo.isEmpty then
+    return true
+  else
+    return noteTreeSkip todo 0 false
 
 private partial def getMatchLoop (todo : Array Expr) (c : Trie α) (result : Array α) : MetaM (Array α) := do
-  match c with
-  | .chain key child =>
-    if todo.isEmpty then
-      return result
-    else
-      let e     := todo.back!
-      let todo  := todo.pop
-      let (k, args) ← getMatchKeyArgs e (root := false)
-      if key == .star then
-        getMatchLoop todo child result
-      else
-        if key == k then
-          getMatchLoop (todo ++ args) child result
-        else
-          return result
-
-  | .node vs cs =>
-    if todo.isEmpty then
-      return result ++ vs
-    else if cs.isEmpty then
-      return result
-    else
-      let e     := todo.back!
-      let todo  := todo.pop
-      let first := cs[0]! /- Recall that `Key.star` is the minimal key -/
-      let (k, args) ← getMatchKeyArgs e (root := false)
-      /- We must always visit `Key.star` edges since they are wildcards.
-         Thus, `todo` is not used linearly when there is `Key.star` edge
-         and there is an edge for `k` and `k != Key.star`. -/
-      let visitStar (result : Array α) : MetaM (Array α) :=
-        if first.1 == .star then
-          getMatchLoop todo first.2 result
-        else
-          return result
-      let visitNonStar (k : Key) (args : Array Expr) (result : Array α) : MetaM (Array α) :=
-        match findKey cs k with
-        | none   => return result
-        | some c => getMatchLoop (todo ++ args) c.2 result
-      let result ← visitStar result
-      match k with
-      | .star  => return result
-      | _      => visitNonStar k args result
+  if let .suffix ks i v := c then
+    return if (← matchesSuffixNoted todo ks i) then result.push v else result
+  if todo.isEmpty then
+    return result ++ c.nodeValues
+  else if !c.hasChildren then
+    return noteTreeSkip todo 0 result
+  else
+    let e     := todo.back!
+    let todo  := todo.pop
+    let (k, args) ← getMatchKeyArgsNoted e
+    /- We must always visit `Key.star` edges since they are wildcards.
+       Thus, `todo` is not used linearly when there is `Key.star` edge
+       and there is an edge for `k` and `k != Key.star`. -/
+    let star? := c.starChild?
+    -- A child the walk drops unkeyed is reported (`noteTreeSkip`) at its last use, so that no array lives longer than
+    -- it would without the report: `args` where no edge has `k`, before the star branch (which never sees them), and
+    -- `todo` where no branch takes it.
+    match k with
+    | .star =>
+      match star? with
+      | some s => getMatchLoop todo s result
+      | none   => return noteTreeSkip todo 0 result
+    | _     =>
+      match c.findChild? k with
+      | some c =>
+        let result ← match star? with
+          | some s => getMatchLoop todo s result
+          | none   => pure result
+        getMatchLoop (todo ++ args) c result
+      | none   =>
+        let result := noteTreeSkip args 0 result
+        match star? with
+        | some s => getMatchLoop todo s result
+        | none   => return noteTreeSkip todo 0 result
 
 private def getMatchRoot (d : DiscrTree α) (k : Key) (args : Array Expr) (result : Array α) : MetaM (Array α) :=
   match d.root.find? k with
-  | none   => return result
+  | none   => return noteTreeSkip args 0 result
   | some c => getMatchLoop args c result
 
-private def getMatchCore (d : DiscrTree α) (e : Expr) : MetaM (Key × Array α) :=
+/-- The retrieval of `getMatch`, which the usage recorder sees as one strict query rooted at `e` on the tree `tree`
+(`Lean.usageTreeId`; `0` for a tree of no indexed extension, which records nothing): each key it computes until the
+query ends (`noteTreeEnd`). The usage data tests a recorded query against its tree's entries alone; a query that stops
+at a node, the root included, selects every entry of that tree below the node. -/
+private def getMatchCore (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Key × Array α) :=
   withReducible do
     let result := getStarResult d
-    let (k, args) ← getMatchKeyArgs e (root := true)
+    let (k, args) ← getMatchRootKeyArgsNoted e tree
     match k with
-    | .star  => return (k, result)
-    | _      => return (k, (← getMatchRoot d k args result))
+    | .star  => return (k, noteTreeEnd e result)
+    | _      => return (k, noteTreeEnd e (← getMatchRoot d k args result))
 
 /--
   Find values that match `e` in `d`.
 -/
 def getMatch (d : DiscrTree α) (e : Expr) : MetaM (Array α) :=
-  return (← getMatchCore d e).2
+  return (← getMatchCore d e 0).2
 
-/--
-  Similar to `getMatch`, but returns solutions that are prefixes of `e`.
-  We store the number of ignored arguments in the result.-/
-partial def getMatchWithExtra (d : DiscrTree α) (e : Expr) : MetaM (Array (α × Nat)) := do
-  let (k, result) ← getMatchCore d e
+/-- `getMatch` on the tree `tree` (`Lean.usageTreeId`) of an indexed extension: the usage data records the query with
+that tree. -/
+def getMatchIn (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array α) :=
+  return (← getMatchCore d e tree).2
+
+/-- `getMatchWithExtra`, with the queries recorded on the tree `tree` (`getMatchCore`). -/
+private partial def getMatchWithExtraCore (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array (α × Nat)) := do
+  let (k, result) ← getMatchCore d e tree
   let result := result.map (·, 0)
   if !e.isApp then
     return result
@@ -512,7 +573,10 @@ partial def getMatchWithExtra (d : DiscrTree α) (e : Expr) : MetaM (Array (α �
     go e.appFn! 1 result
 where
   mayMatchPrefix (k : Key) : MetaM Bool :=
+    -- Each look-up reads that root's bucket of `tree`, present or not (`noteTreeBucket`). The recorder passes `k` on,
+    -- so `find?`'s `some` cell stays the one the stock code reuses for its result.
     let cont (k : Key) : MetaM Bool :=
+      let k := noteTreeBucket tree k.usageCode k
       if d.root.find? k |>.isSome then
         return true
       else
@@ -524,11 +588,22 @@ where
     | _               => return false
 
   go (e : Expr) (numExtra : Nat) (result : Array (α × Nat)) : MetaM (Array (α × Nat)) := do
-    let result := result ++ (← getMatchCore d e).2.map (., numExtra)
+    let result := result ++ (← getMatchCore d e tree).2.map (., numExtra)
     if e.isApp then
       go e.appFn! (numExtra + 1) result
     else
       return result
+
+/--
+  Similar to `getMatch`, but returns solutions that are prefixes of `e`.
+  We store the number of ignored arguments in the result.-/
+partial def getMatchWithExtra (d : DiscrTree α) (e : Expr) : MetaM (Array (α × Nat)) :=
+  getMatchWithExtraCore d e 0
+
+/-- `getMatchWithExtra` on the tree `tree` (`Lean.usageTreeId`) of an indexed extension, such as a simp set's `pre` or
+`post` trie: the usage data records each query with that tree, and tests it against that tree's entries alone. -/
+def getMatchWithExtraIn (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array (α × Nat)) :=
+  getMatchWithExtraCore d e tree
 
 /--
 Return the root symbol for `e`, and the number of arguments after `reduceDT`.
@@ -557,14 +632,22 @@ private partial def getAllValuesForKey (d : DiscrTree α) (k : Key) (result : Ar
   | none      => result
   | some trie => go trie result
 where
-  go (trie : Trie α) (result : Array α) : Array α := Id.run do
-    match trie with
-    | .chain _ c => go c result
-    | .node vs cs =>
-      let mut result := result ++ vs
-      for (_, trie) in cs do
-        result := go trie result
-      return result
+  go (trie : Trie α) (result : Array α) : Array α :=
+    if let .suffix _ _ v := trie then
+      result.push v
+    else
+      Id.run <| trie.foldChildrenM (init := result ++ trie.nodeValues) fun result _ c => go c result
+
+/-- `getMatchLiberal`, recording the read of the root's bucket of the tree `tree` (`Lean.usageTreeId`; nothing for
+`0`): every entry of that bucket may be returned. -/
+private def getMatchLiberalCore (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array α × Nat) := do
+  withReducible do
+    let result := getStarResult d
+    let (k, numArgs) ← getMatchKeyRootFor e
+    let numArgs := noteTreeBucket tree k.usageCode numArgs
+    match k with
+    | .star  => return (result, numArgs)
+    | _      => return (getAllValuesForKey d k result, numArgs)
 
 /--
 A liberal version of `getMatch` which only takes the root symbol of `e` into account.
@@ -572,56 +655,93 @@ We use this method to simulate Lean 3's indexing.
 
 The natural number in the result is the number of arguments in `e` after `reduceDT`.
 -/
-def getMatchLiberal (d : DiscrTree α) (e : Expr) : MetaM (Array α × Nat) := do
-  withReducible do
-    let result := getStarResult d
-    let (k, numArgs) ← getMatchKeyRootFor e
-    match k with
-    | .star  => return (result, numArgs)
-    | _      => return (getAllValuesForKey d k result, numArgs)
+def getMatchLiberal (d : DiscrTree α) (e : Expr) : MetaM (Array α × Nat) :=
+  getMatchLiberalCore d e 0
 
-partial def getUnify (d : DiscrTree α) (e : Expr) : MetaM (Array α) :=
+/-- `getMatchLiberal` on the tree `tree` (`Lean.usageTreeId`) of an indexed extension: the usage data records the read
+of the root's bucket of that tree. -/
+def getMatchLiberalIn (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array α × Nat) :=
+  getMatchLiberalCore d e tree
+
+/-- `getUnify`, which the usage recorder sees as one unification query rooted at `e` on the tree `tree`
+(`Lean.usageTreeId`; `0` records nothing): each key the retrieval computes until it ends (`noteTreeEnd`). A query `*`
+(a metavariable) matches any entry subtree, an entry `*` any query subtree. -/
+private partial def getUnifyCore (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array α) :=
   withReducible do
-    let (k, args) ← getUnifyKeyArgs e (root := true)
+    let (k, args) ← getUnifyRootKeyArgsNoted e tree
     match k with
-    | .star => d.root.foldlM (init := #[]) fun result k c => process k.arity #[] c result
+    | .star => return noteTreeEnd e (← d.root.foldlM (init := #[]) fun result k c => process k.arity #[] c result)
     | _ =>
       let result := getStarResult d
       match d.root.find? k with
-      | none   => return result
-      | some c => process 0 args c result
+      | none   => return noteTreeEnd e (noteTreeSkip args 2 result)
+      | some c => return noteTreeEnd e (← process 0 args c result)
 where
   process (skip : Nat) (todo : Array Expr) (c : Trie α) (result : Array α) : MetaM (Array α) := do
-    match skip, c with
-    | skip+1, .chain key child =>
-      process (skip + key.arity) todo child result
-    | skip+1, .node _  cs =>
-      if cs.isEmpty then
-        return result
-      else
-        cs.foldlM (init := result) fun result ⟨k, c⟩ => process (skip + k.arity) todo c result
-    | 0, _ =>
+    if let .suffix ks i v := c then
+      return (← processSuffix skip todo ks i v result)
+    match skip with
+    | skip+1 =>
+      if !c.hasChildren then
+        return noteTreeSkip todo 2 result
+      c.foldChildrenM (init := result) fun result k c => process (skip + k.arity) todo c result
+    | 0 =>
       if todo.isEmpty then
         return result ++ c.nodeValues
-      let cs := c.nodeChildren
-      if cs.isEmpty then
-        return result
-      else
+      if !c.hasChildren then
+        return noteTreeSkip todo 2 result
+      let e     := todo.back!
+      let todo  := todo.pop
+      let (k, args) ← getUnifyKeyArgsNoted e
+      -- reports as in `getMatchLoop`: `args` where no edge has `k`, before the star branch, and `todo` where no branch
+      -- takes it, each at its last use
+      match k with
+      | .star  => c.foldChildrenM (init := result) fun result k c => process k.arity todo c result
+      | _      =>
+        let star? := c.starChild?
+        match c.findChild? k with
+        | some c =>
+          let result ← match star? with
+            | some s => process 0 todo s result
+            | none   => pure result
+          process 0 (todo ++ args) c result
+        | none   =>
+          let result := noteTreeSkip args 2 result
+          match star? with
+          | some s => process 0 todo s result
+          | none   => return noteTreeSkip todo 2 result
+  /-- `process` on `.suffix ks i v`, without allocating its unfolding, with the reports of its unfolding. -/
+  processSuffix (skip : Nat) (todo : Array Expr) (ks : Array Key) (i : Nat) (v : α)
+      (result : Array α) : MetaM (Array α) := do
+    if h : i < ks.size then
+      let key := ks[i]
+      match skip with
+      | skip+1 => processSuffix (skip + key.arity) todo ks (i + 1) v result
+      | 0 =>
+        if todo.isEmpty then
+          return result
         let e     := todo.back!
         let todo  := todo.pop
-        let (k, args) ← getUnifyKeyArgs e (root := false)
-        let visitStar (result : Array α) : MetaM (Array α) :=
-          let first := cs[0]!
-          if first.1 == .star then
-            process 0 todo first.2 result
-          else
-            return result
-        let visitNonStar (k : Key) (args : Array Expr) (result : Array α) : MetaM (Array α) :=
-          match findKey cs k with
-          | none   => return result
-          | some c => process 0 (todo ++ args) c.2 result
+        let (k, args) ← getUnifyKeyArgsNoted e
         match k with
-        | .star  => cs.foldlM (init := result) fun result ⟨k, c⟩ => process k.arity todo c result
-        | _      => visitNonStar k args (← visitStar result)
+        | .star  => processSuffix key.arity todo ks (i + 1) v result
+        | _      =>
+          if key == k then
+            processSuffix 0 (todo ++ args) ks (i + 1) v result
+          else
+            let result := noteTreeSkip args 2 result
+            if key == .star then processSuffix 0 todo ks (i + 1) v result else return noteTreeSkip todo 2 result
+    else if skip == 0 && todo.isEmpty then
+      return result.push v
+    else
+      return noteTreeSkip todo 2 result
+
+partial def getUnify (d : DiscrTree α) (e : Expr) : MetaM (Array α) :=
+  getUnifyCore d e 0
+
+/-- `getUnify` on the tree `tree` (`Lean.usageTreeId`) of an indexed extension, such as the instance table: the usage
+data records the query with that tree, its metavariables as wildcards. -/
+def getUnifyIn (d : DiscrTree α) (e : Expr) (tree : UInt64) : MetaM (Array α) :=
+  getUnifyCore d e tree
 
 end Lean.Meta.DiscrTree

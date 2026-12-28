@@ -142,11 +142,13 @@ def registerGetEqnsFn (f : GetEqnsFn) : IO Unit := do
 /-- Returns `true` iff `declName` is a definition and its type is not a proposition.
     Returns `false` for matchers since their equations are handled by `Lean.Meta.Match.MatchEqs`. -/
 private def shouldGenerateEqnThms (declName : Name) : MetaM Bool := do
-  if let some { kind := .defn, sig, .. } := (← getEnv).findAsync? declName then
+  -- the kind and type alone (`findConstSig?`): `rw [h]` asks this of every rule, and a lookup of the whole constant
+  -- would make a proof edit of an imported theorem `h` reach the rewriting module's usage questions
+  if let some { kind := .defn, toConstantVal, .. } := (← getEnv).findConstSig? declName then
     -- Matcher equations are handled separately in Lean.Meta.Match.MatchEqs
     if isMatcherCore (← getEnv) declName then
       return false
-    return !(← isProp sig.get.type)
+    return !(← isProp toConstantVal.type)
   else
     return false
 

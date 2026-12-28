@@ -22,12 +22,13 @@ register_builtin_option linter.deprecated.module : Bool := {
   descr := "if true, generate warnings when importing deprecated modules"
 }
 
+-- Pure at import: its `mkInitial` is `pure none`.
 builtin_initialize deprecatedModuleExt : ModuleEnvExtension <| Option DeprecatedModuleEntry ←
-  registerModuleEnvExtension <| pure none
+  registerModuleEnvExtension (pure none) (usagePolicy := { stateImports := false, pureImport := some true })
 
 namespace Environment
 
-def getDeprecatedModuleByIdx? (env : Environment) (idx : ModuleIdx) : Option DeprecatedModuleEntry :=
+def getDeprecatedModuleByIdx? {μ : Type} [ModuleRef μ] (env : Environment) (idx : μ) : Option DeprecatedModuleEntry :=
   deprecatedModuleExt.getStateByIdx? env idx |>.join
 
 def setDeprecatedModule (entry : Option DeprecatedModuleEntry) (env : Environment) : Environment :=
@@ -35,10 +36,11 @@ def setDeprecatedModule (entry : Option DeprecatedModuleEntry) (env : Environmen
 
 end Environment
 
-def formatDeprecatedModuleWarning (env : Environment) (idx : ModuleIdx) (modName : Name)
+def formatDeprecatedModuleWarning {μ : Type} [ModuleRef μ] (env : Environment) (idx : μ) (modName : Name)
     (entry : DeprecatedModuleEntry) : String :=
   let msg := entry.message?.getD ""
-  let replacements := env.header.moduleData[idx.toNat]!.imports.filter fun imp =>
+  let replacements := ((ModuleRef.handle? env.header idx).bind fun h => env.header.moduleData[h.toNat]?).elim #[]
+    fun d => d.imports.filter fun imp =>
     imp.module != `Init
   let lines := replacements.foldl (init := "") fun acc imp =>
     acc ++ s!"import {imp.module}\n"

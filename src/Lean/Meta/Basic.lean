@@ -2834,7 +2834,7 @@ def realizeValue [BEq α] [Hashable α] [TypeName α] [TypeName β] (forConst : 
     -- these fields should be invariant throughout the file
     fileName := coreCtx.fileName, fileMap := coreCtx.fileMap
     -- heartbeat limits inside `realizeAndReport` should be measured from this point on
-    initHeartbeats := (← IO.getNumHeartbeats)
+    initHeartbeats := (← IO.getNumHeartbeatsUnobserved)
   }
   let res ← env.realizeValue forConst key (realizeAndReport (.mk <$> realize) coreCtx)
   let some res := res.get? RealizeValueResult | unreachable!
@@ -2928,7 +2928,7 @@ def realizeConst (forConst : Name) (constName : Name) (realize : MetaM Unit) :
       -- these fields should be invariant throughout the file
       fileName := coreCtx.fileName, fileMap := coreCtx.fileMap
       -- heartbeat limits inside `realizeAndReport` should be measured from this point on
-      initHeartbeats := (← IO.getNumHeartbeats)
+      initHeartbeats := (← IO.getNumHeartbeatsUnobserved)
     }
     let (env, exTask, dyn) ← env.realizeConst forConst constName (realizeAndReport coreCtx)
     -- Realizations cannot be cancelled as their result is shared across elaboration runs

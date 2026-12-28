@@ -7,6 +7,7 @@ module
 
 prelude
 public import Lake.Config.LeanLib
+public import Init.Data.Array.QSort
 public import Lean.Compiler.Options
 
 namespace Lake
@@ -55,16 +56,57 @@ public def LeanLib.findModuleBySrc? (path : FilePath) (self : LeanLib) : Option 
   let modName := FilePath.components modPath.toString |>.foldl .str .anonymous
   self.findModule? modName
 
-/-- Locate the named, buildable, importable, local module in the package.  -/
-public def Package.findModule? (mod : Name) (self : Package) : Option Module :=
-  self.leanLibs.findSomeRev? (·.findModule? mod)
+/--
+The library that owns the module `mod` among a package's declarations `decls`, in declaration order: the last
+declaration that is a library (`lib?`) that makes `mod` buildable (`buildable`), given with `mod` to `mk`. A later
+library takes a module from an earlier one. Only the owner reaches `mk`.
+-/
+@[inline] public def ownerOf? (mod : Name) (decls : Array δ) (lib? : δ → Option κ)
+    (buildable : κ → Name → Bool) (mk : κ → Name → ρ) : Option ρ :=
+  decls.findSomeRev? fun d =>
+    match lib? d with
+    | some l => if buildable l mod then some (mk l mod) else none
+    | none => none
 
-/-- Get an `Array` of the library's modules (as specified by its globs). -/
-public def LeanLib.getModuleArray (self : LeanLib) : IO (Array Module) :=
-  (·.2) <$> StateT.run (s := #[]) do
-    self.config.globs.forM fun glob => do
-      glob.forEachModuleIn self.srcDir fun mod => do
-        modify (·.push {lib := self, name := mod})
+/--
+Locate the named, buildable, importable, local module in the package: the module of the last library that can build
+it (`ownerOf?`). Makes a `LeanLib` only for each library declaration it tests, where `leanLibs` would make one
+for each library, on each call.
+-/
+public def Package.findModule? (mod : Name) (self : Package) : Option Module :=
+  ownerOf? mod self.targetDecls (buildable := fun lib mod => LeanLib.isBuildableModule mod lib)
+    (mk := fun lib name => ({lib, name} : Module)) fun t =>
+      let {name := n, kind := k, config, pkg_eq, ..} := t
+      if kind_eq : k = LeanLib.configKind then
+        some (⟨self, n, kind_eq ▸ pkg_eq ▸ config⟩ : LeanLib)
+      else
+        none
+
+/--
+The modules of a library, as its globs give them (`LeanLib.getModuleArray`): glob by glob, a glob's module itself
+(`.one`, `.andSubmodules`), then its submodules in name order. `submodulesOf n` gives the submodules found under `n`'s
+directory, in any order. The order is by name, never the order in which a directory lists its entries, so that it is
+the same on every machine.
+-/
+@[inline] public def libraryModules [Monad m] (globs : Array Glob) (submodulesOf : Name → m (Array Name)) :
+    m (Array Name) :=
+  let sorted (ns : Array Name) := ns.qsort fun a b => Name.cmp a b == .lt
+  globs.foldlM (init := #[]) fun out glob => do
+    match glob with
+    | .one n => return out.push n
+    | .submodules n => return out ++ sorted (← submodulesOf n)
+    | .andSubmodules n => return out.push n ++ sorted (← submodulesOf n)
+
+/--
+Get an `Array` of the library's modules (as specified by its globs), each glob's submodules in name order
+(`libraryModules`), not in the order the directory lists them.
+-/
+public def LeanLib.getModuleArray (self : LeanLib) : IO (Array Module) := do
+  let names ← libraryModules self.config.globs fun n =>
+    (·.2) <$> StateT.run (s := #[]) do
+      Lean.forEachModuleInDir (Lean.modToFilePath self.srcDir n "") fun mod =>
+        modify (m := StateT (Array Name) IO) (·.push (n ++ mod))
+  return names.map ({lib := self, name := ·})
 
 /-- The library's buildable root modules. -/
 public def LeanLib.rootModules (self : LeanLib) : Array Module :=
@@ -102,6 +144,39 @@ public abbrev pkg (self : Module) : Package :=
 @[inline] public def oleanFile (self : Module) : FilePath :=
   self.leanLibPath "olean"
 
+/--
+The module's read record (`Lake.ModuleReads`): the files its last compile read outside the inputs Lake handed it, with
+their fingerprints. Every compile writes it, a known empty one included.
+-/
+@[inline] public def readsFile (self : Module) : FilePath :=
+  self.leanLibPath "reads.json"
+
+/--
+The read record that the module's compile on the build service wrote there (`lean --reads`, the action's output
+`reads.json`), as the service returned it: Lake reads it into the module's own record (`ModuleReads.ofServiceRecord`)
+and removes it.
+-/
+@[inline] public def serviceReadsFile (self : Module) : FilePath :=
+  self.leanLibPath "service-reads.json"
+
+/-- The key record of a compile of the module (`.qkeys`, `Lean.ModuleUsage.Keys`): what it asked of its imports. It goes
+into the usage store and does not stay beside the outputs. -/
+@[inline] public def qkeysFile (self : Module) : FilePath :=
+  self.leanLibPath "qkeys"
+
+/-- The module's question trace (`.qtrace`, `Lean.ModuleUsage.Trace`): what its compile asked of its imports, with the
+answers, from a build that records it (`Lake.UsageContext.fullTrace`). -/
+@[inline] public def qtraceFile (self : Module) : FilePath :=
+  self.leanLibPath "qtrace"
+
+/-- The module's contribution record (`.qcontrib`, `Lean.ModuleUsage.Contrib`): what its outputs answer importers. -/
+@[inline] public def qcontribFile (self : Module) : FilePath :=
+  self.leanLibPath "qcontrib"
+
+/-- The per-command times of the module's compile (`.qtimes`), read only by measurements. -/
+@[inline] public def qtimesFile (self : Module) : FilePath :=
+  self.leanLibPath "qtimes"
+
 @[inline] public def oleanServerFile (self : Module) : FilePath :=
   self.leanLibPath "olean.server"
 
@@ -120,8 +195,24 @@ public abbrev pkg (self : Module) : Package :=
 @[inline] public def traceFile (self : Module) : FilePath :=
   self.leanLibPath "trace"
 
+/--
+The stamp file (`Lake.Build.StampStore`) of the package's sources: for each module, under its
+name, its source's hash and import header, with the source's device, inode, size, and modification
+and status change times when Lake last read it.
+-/
+@[inline] public def sourceStampFile (self : Module) : FilePath :=
+  self.pkg.buildDir / "source.stamps"
+
 @[inline] public def irTraceFile (self : Module) : FilePath :=
   self.leanLibPath "ir.trace"
+
+/--
+The stamp file (`Lake.Build.StampStore`) of the package's module outputs: for each module, under
+its name, each output's artifact, with its file's device, inode, size, and modification and status-change times when a
+build last found the file to be the artifact cache's entry.
+-/
+@[inline] public def outputsStampFile (self : Module) : FilePath :=
+  self.pkg.buildDir / "outputs.stamps"
 
 @[inline] public def irPath (ext : String) (self : Module) : FilePath :=
   self.filePath self.pkg.irDir ext

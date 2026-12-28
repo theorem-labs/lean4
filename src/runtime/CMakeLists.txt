@@ -94,6 +94,7 @@ set(
   uv/signal.cpp
   openssl.cpp
   cadical.cpp
+  runtime_digest.cpp
 )
 
 if(CADICAL_INCLUDE_DIR)

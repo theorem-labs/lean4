@@ -1,0 +1,12 @@
+Init.Prelude: reconstructed, module true, prelude true, sealedInternals false, seal names 0, complete true, views #[exported, private, ir], parts #[ir, ir.sig, olean, olean.private, olean.server], bound true, constants true, no byCommand true
+Init.Core: reconstructed, module true, prelude true, sealedInternals false, seal names 0, complete true, views #[exported, private, ir], parts #[ir, ir.sig, olean, olean.private, olean.server], bound true, constants true, no byCommand true
+Lean.Environment: reconstructed, module true, prelude true, sealedInternals true, seal names 0, complete true, views #[exported, private, ir], parts #[ir, ir.sig, olean, olean.private, olean.server], bound true, constants true, no byCommand true
+LakeMain: reconstructed, module true, prelude true, sealedInternals false, seal names 0, complete true, views #[exported, private, ir], parts #[ir, ir.sig, olean, olean.private, olean.server], bound true, constants true, no byCommand true
+F1: reconstructed, module true, prelude true, sealedInternals false, seal names 0, complete true, views #[exported, private, ir], parts #[ir, ir.sig, olean, olean.private, olean.server], bound true, constants true, no byCommand true
+F2: reconstructed, module true, prelude false, sealedInternals false, seal names 0, complete true, views #[exported, private, ir], parts #[ir, ir.sig, olean, olean.private, olean.server], bound true, constants true, no byCommand true
+F1 and F2 import alike: true
+B's trace flags: #[]
+self-check over the record: compared true, misses 0
+planted exported part where the private part belongs: refused by the reader
+planted another module's private part: refused by the reader
+planted a stale IR part (Init.Core's): the output binding (binding)

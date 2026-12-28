@@ -137,10 +137,10 @@ private def reduceProjFn? (e : Expr) : SimpM (Option Expr) := do
         -- `structure` projections
         reduceProjCont? (← unfoldDefinition? e)
 
-private def reduceFVar (cfg : Config) (thms : SimpTheoremsArray) (e : Expr) : SimpM Expr := do
+private def reduceFVar (cfg : Config) (ctx : Context) (e : Expr) : SimpM Expr := do
   let localDecl ← getFVarLocalDecl e
-  if cfg.zetaDelta || thms.isLetDeclToUnfold e.fvarId! || localDecl.isImplementationDetail then
-    if !cfg.zetaDelta && thms.isLetDeclToUnfold e.fvarId! then
+  if cfg.zetaDelta || ctx.isLetDeclToUnfold e.fvarId! || localDecl.isImplementationDetail then
+    if !cfg.zetaDelta && ctx.isLetDeclToUnfold e.fvarId! then
       recordSimpTheorem (.fvar localDecl.fvarId)
     let some v := localDecl.value? | return e
     return v
@@ -195,7 +195,7 @@ private def unfold? (e : Expr) : SimpM (Option Expr) := do
   if (← isProjectionFn fName) then
     return none -- should be reduced by `reduceProjFn?`
   else if ctx.config.autoUnfold then
-    if ctx.simpTheorems.isErased (.decl fName) then
+    if ctx.isErased (.decl fName) then
       return none
     else if hasSmartUnfoldingDecl (← getEnv) fName then
       unfoldDefinitionAny? e
@@ -268,15 +268,14 @@ We use `withNewLemmas` whenever updating the local context.
 def withNewLemmas {α} (xs : Array Expr) (f : SimpM α) : SimpM α := do
   if (← getConfig).contextual then
     withFreshCache do
-      let mut s ← getSimpTheorems
+      let mut ctx ← getContext
       let mut updated := false
-      let ctx ← getContext
       for x in xs do
         if (← isProof x) then
-          s ← s.addTheorem (.fvar x.fvarId!) x (config := ctx.indexConfig)
+          ctx ← ctx.addTheorem (.fvar x.fvarId!) x
           updated := true
       if updated then
-        withSimpTheorems s f
+        withTheReader Context (fun _ => ctx) f
       else
         f
   else if (← getMethods).wellBehavedDischarge then
@@ -469,7 +468,7 @@ def simpLet (e : Expr) : SimpM Result := do
 private def dsimpReduce : DSimproc := fun e => do
   let mut eNew ← reduce e
   if eNew.isFVar then
-    eNew ← reduceFVar (← getConfig) (← getSimpTheorems) eNew
+    eNew ← reduceFVar (← getConfig) (← getContext) eNew
   if eNew != e then return .visit eNew else return .done e
 
 /-- Auxiliary `dsimproc` for not visiting proof terms. -/
@@ -667,7 +666,7 @@ def simpStep (e : Expr) : SimpM Result := do
   | .sort ..     => return { expr := e }
   | .lit ..      => return { expr := e }
   | .mvar ..     => return { expr := (← instantiateMVars e) }
-  | .fvar ..     => return { expr := (← reduceFVar (← getConfig) (← getSimpTheorems) e) }
+  | .fvar ..     => return { expr := (← reduceFVar (← getConfig) (← getContext) e) }
 
 def cacheResult (e : Expr) (cfg : Config) (r : Result) : SimpM Result := do
   if cfg.memoize && r.cache then
@@ -883,7 +882,7 @@ def simpGoal (mvarId : MVarId) (ctx : Simp.Context) (simprocs : SimprocsArray :=
     for fvarId in fvarIdsToSimp do
       let localDecl ← fvarId.getDecl
       let type ← instantiateMVars localDecl.type
-      let ctx := ctx.setSimpTheorems <| ctx.simpTheorems.eraseTheorem (.fvar localDecl.fvarId)
+      let ctx := ctx.eraseTheorem (.fvar localDecl.fvarId)
       let (r, stats') ← simp type ctx simprocs discharge? stats
       stats := stats'
       match r.proof? with
@@ -916,8 +915,7 @@ def simpTargetStar (mvarId : MVarId) (ctx : Simp.Context) (simprocs : SimprocsAr
   for h in (← getPropHyps) do
     let localDecl ← h.getDecl
     let proof  := localDecl.toExpr
-    let simpTheorems ← ctx.simpTheorems.addTheorem (.fvar h) proof (config := ctx.indexConfig)
-    ctx := ctx.setSimpTheorems simpTheorems
+    ctx ← ctx.addTheorem (.fvar h) proof
   match (← simpTarget mvarId ctx simprocs discharge? (stats := stats)) with
   | (none, stats) => return (TacticResultCNM.closed, stats)
   | (some mvarId', stats') =>

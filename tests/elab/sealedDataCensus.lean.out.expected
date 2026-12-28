@@ -1,0 +1,32 @@
+toolchain roots: [Init, Lake, LakeMain, Lean, LeanChecker, LeanExport, LeanIR, Leanc, Std]
+every shipped module scanned: true
+import all edges scanned: true
+check 1 (the list is complete): planted plantedRaw reported: true; planted native plantedPrivateNative reported: true; planted alias plantedAlias reported: true; planted implementation without a record plantedRawNat reported: true; planted implementation that records first plantedRecordImpl reported: false; other modules: []
+mark producers (private, type ending in a toolchain mark): planted plantedMark found: true; shipped: [Lean.Environment Lean.ToolchainMark.mk, Lean.Environment Lean.ToolchainMark.mk._flat_ctor, Lean.Environment Lean.ToolchainMark.mk.sizeOf_spec]
+implementations of public readers that leave S (record before they read): [Lean.Environment Lean.EnvExtension.getStateUnsafe]; that stay: [Lean.ConstTrie Lean.SealedData.mkUnsafe]
+check 1 without Lean.Util.ModuleUsage in the list: reports Lean.Util.ModuleUsage: true
+check 2 (public callers are allowed readers): planted plantedPublic reported: true; planted implemented_by plantedOpaque reported: true; others: []
+check 3 (the list is closed under import all): planted Planted.Forwarder reported: true; others: []
+check 3 without Lean.Attributes in the list: reports Lean.Attributes: true
+check 4 (public natives over sealed types are allowed): planted plantedNative reported: true; others: []
+check 6 (no compile copies an allowed reader): planted plantedInlineReader reported inlinable: true; planted plantedSmallReader reported inlinable: true; planted plantedSpecReader reported specializable: true and inlinable: false; control plantedGoodReader reported: false; others: []
+check 7 (each function that takes a descriptor refuses a copy first): planted plantedNoteFirst reported: true; planted plantedNoRefusal reported: true; planted plantedRunsRefused reported: true; planted plantedRunsUnrecorded reported: true; planted plantedRefusesSometimes reported: true; control plantedRefusesFirst reported: false; others: []
+check 8 (every public reader of an imported field records): planted plantedHeaderNames reported: true; planted plantedHeaderViaHelper reported: true; control plantedHeaderNamesRecorded reported: false; fields of dataStructures not classified: []; others: []
+check 8 (an allowed reader that says it records records): planted plantedClaimsRecord reported: true; others: []
+check 9 (a stored registration holds the toolchain's own functions alone): helpers found: 15, stored registrations: 14; planted plantedFixClosed reported unlisted: true; planted plantedFixCaller reported: true; others: []
+check 9 (what a build uses that it does not build): control plantedFixClosed: []; planted plantedFixPartial: [addImportedFn]; plantedFixFeeds: [addImportedFn]; plantedFixCaptured: [addImportedFn]; plantedFixReads: [addImportedFn]; plantedFixFinish: [finish]; plantedFixLocal: [local, addImportedFn]; plantedFixSimple: [addImportedFn]
+allowed entries whose code names no member of S: []
+constructor of PlantedBox in S: false
+state-array field copied by an update, plantedCopy, in S: false; projected and inspected, plantedInspect, in S: true
+state array taken apart by the eliminator, plantedCases, in S: true; by a pattern, plantedMatch, in S: true; by a raw projection, plantedProj, in S: true
+SealRedTeam's shapes: direct-read=true copy-control=false expr-proj-read=true alias-read=true
+SealRedTeam's second shapes: public-direct=true public-expr=true public-alias=true direct-native=true alias-native=true no-recorder-in-S=true no-recorder-public-reported=true wrong-recorder-in-S=true wrong-recorder-public-reported=true
+structures holding raw extension states (their extraction forms are sealed): [AliasBox, Lean.AsyncConst, Lean.Environment, Lean.Environment.ConstPromiseVal, Lean.EnvironmentHeader, Lean.ExportedAxiomsState, Lean.IndirectModUseIdxs, Lean.Kernel.Environment, Lean.ModuleHandle, Lean.ModuleUsage.ExportedState, Lean.ModuleUsage.SigTableRows, Lean.ModuleUsage.State, PlantedStates, RawBox]
+eliminators, no-confusion principles and matchers of those structures not sealed by their form: []
+readers (Lean.sealedDataReaders equals S): missing from the list: []; listed but not in S: []
+symbols (Lean.sealedDataSymbols equals the symbols of S): missing from the list: []; listed but not of S: []
+unrecorded seeds found: true
+private fields of EnvironmentHeader: 6; missing from Lean.sealedDataReaders: []
+declarations returning a position as a number, not reviewed: [PlantedPosBox.mk, PlantedPosBox.noConfusion, PlantedPosBox.pos, plantedPos, plantedPosArray, plantedPosBox]; reviewed but returning none: []
+planted transitive helper plantedRawNat in S: true
+check 5 (private state of the sealed modules is a reader or explained): planted plantedRef reported: true; unexplained: []

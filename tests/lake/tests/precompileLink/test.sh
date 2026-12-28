@@ -45,14 +45,27 @@ test_not_out '"plugins":[]' -v setup-file LibImports.lean
 test_maybe_err "-lBogus" build -KlinkArgs=-lBogus
 ./clean.sh
 
-# Test that dynlibs are part of the module trace unless `platformIndependent` is set
+# Test that a dynlib whose file no longer holds the bytes its trace records is linked again, with or without `--rehash`,
+# and that the module that loads it, whose inputs are then the same, is not built
+DYNLIB=.lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
 test_run build -R
-echo foo > .lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
-test_err "Building Foo" build --rehash
-test_cmd rm -f .lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
+test_cmd cp "$DYNLIB" .lake/linked
+for rehash in "" --rehash; do
+  echo foo > "$DYNLIB"
+  test_out "does not hold the bytes its trace records" build $rehash
+  no_match_pat 'Built Foo( |$)' produced.out
+  test_cmd cmp .lake/linked "$DYNLIB"
+done
+
+# Test that dynlibs are part of the module trace unless `platformIndependent` is set. Another link argument gives them
+# other bytes
+OTHER_LINK=-KlinkArgs=-Wl,-z,max-page-size=16384
+test_out_pat 'Built Foo( |$)' build -R $OTHER_LINK
+test_cmd_fails cmp .lake/linked "$DYNLIB"
 test_run build -R -KplatformIndependent=true
-echo foo > .lake/build/lib/lean/${PKG}_Foo_Bar.$SHARED_LIB_EXT
-test_run build --rehash --no-build
+test_cmd cmp .lake/linked "$DYNLIB"
+test_not_pat 'Built Foo( |$)' build -R -KplatformIndependent=true $OTHER_LINK
+test_cmd_fails cmp .lake/linked "$DYNLIB"
 
 # Test that `platformIndependent` can be toggled without a rebuild
 # if the library does not depend on any dynamic libraries

@@ -11,6 +11,8 @@ public import Lean.Elab.Binders
 public import Lean.Elab.Command.Scope
 public import Lean.Elab.SetOption
 import Lean.Elab.DeprecatedSyntax
+import Lean.Util.UsedByChecks
+public import Lean.Util.ModuleUsage.Basic
 public import Lean.Linter.PersistentLintLog
 public meta import Lean.Parser.Command
 
@@ -25,11 +27,40 @@ opaque LinterStateSpec : (α : Type) × Inhabited α := ⟨Unit, ⟨()⟩⟩
 @[expose] def LinterState : Type := LinterStateSpec.fst
 instance : Inhabited LinterState := LinterStateSpec.snd
 
+/--
+The quotation contexts the file's commands have used (`withInitQuotContext`), with a running digest of the names
+inserted, in order: `digest` is a function of the sequence of insertions, so a digest of the command state
+(`ModuleUsage.commandStateDigest`) hashes its 16 bytes rather than the set, which grows with every command. The
+constructor and the set are private and `insert` is the only way to add a name, so the set and its digest cannot be
+updated apart.
+-/
+structure UsedQuotCtxts where
+  private mk ::
+  private set : NameSet
+  /-- The digest of the names inserted so far, in order: the empty digest, then `H(digest, name)` per insertion. -/
+  digest : ModuleUsage.Digest
+
+/-- No context used yet. -/
+def UsedQuotCtxts.empty : UsedQuotCtxts := ⟨{}, .absent⟩
+
+instance : EmptyCollection UsedQuotCtxts := ⟨UsedQuotCtxts.empty⟩
+
+instance : Inhabited UsedQuotCtxts := ⟨UsedQuotCtxts.empty⟩
+
+/-- Whether `n` was inserted. -/
+def UsedQuotCtxts.contains (u : UsedQuotCtxts) (n : Name) : Bool := u.set.contains n
+
+/-- `u` with `n` inserted, its digest advanced by `n`. The stage-0 compiler, whose runtime lacks the digest's SHA-256 and
+which writes no trace, leaves the digest as it is. -/
+def UsedQuotCtxts.insert (u : UsedQuotCtxts) (n : Name) : UsedQuotCtxts :=
+  ⟨u.set.insert n,
+    if Internal.isStage0 () then u.digest else (({} : ModuleUsage.Enc).digest u.digest |>.name n).finish⟩
+
 structure State where
   env            : Environment
   messages       : MessageLog := {}
   scopes         : List Scope := [{ header := "" }]
-  usedQuotCtxts  : NameSet := {}
+  usedQuotCtxts  : UsedQuotCtxts := {}
   nextMacroScope : Nat := firstFrontendMacroScope + 1
   maxRecDepth    : Nat
   ngen           : NameGenerator := {}
@@ -272,7 +303,7 @@ instance : MonadQuotation CommandElabM where
 private def runCore (x : CoreM α) : CommandElabM α := do
   let s ← get
   let ctx ← read
-  let heartbeats ← IO.getNumHeartbeats
+  let heartbeats ← IO.getNumHeartbeatsUnobserved
   let env := Kernel.resetDiag s.env
   let scope := s.scopes.head!
   let coreCtx : Core.Context := {
@@ -493,7 +524,8 @@ def wrapAsync {α β : Type} (act : α → CommandElabM β) (cancelTk? : Option 
   setDeclNGen parentDeclNGen
   let st ← get
   let st := { st with auxDeclNGen := childDeclNGen, ngen := childNGen }
-  return (act · |>.run ctx |>.run' st)
+  let cmd ← usageCommand
+  return fun a => withUsageCommand cmd (act a |>.run ctx |>.run' st)
 
 open Language in
 @[inherit_doc Core.wrapAsyncAsSnapshot]

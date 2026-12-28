@@ -1,0 +1,505 @@
+#!/usr/bin/env bash
+# The clean audit and the re-enable (C4 `ctl/audits`): `lake usage audit clean` in manifest mode (an external builder's
+# clean build and confirmations) and in Lake mode (a clean `lake build`), its record `ctl/audits/<run-id>`, `lake usage
+# control enable`'s seven checks, and `lake usage audit ingest`, the controller job's reading of the merge-queue
+# sample, on local stores and on a shared one (a fake Cloud Storage bucket). The cutoff build is a Lake workspace whose
+# second build keeps B, C and D; its manifest comes from that build's decision records and store (`act.py`). Verdicts
+# are read from exit codes, the commands' lines, the records and `ctl/cutoff` read back.
+source ../common.sh
+here=$(pwd)
+work=$here/work
+rm -rf "$work"
+mkdir -p "$work"
+fails=0
+fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
+ok() { echo "EXPECT ok: $*"; }
+act() { python3 "$here/act.py" "$@"; }
+export LAKE_ARTIFACT_CACHE=false
+unset LAKE_USAGE_DECISIONS LAKE_CACHE_DIR LAKE_REMOTE_CACHE LAKE_CACHE_TOKEN_CMD
+
+tree() {
+  mkdir -p "$1"
+  printf 'name = "audit"\ndefaultTargets = ["D"]\n\n[[lean_lib]]\nname = "A"\n\n[[lean_lib]]\nname = "B"\n\n[[lean_lib]]\nname = "C"\n\n[[lean_lib]]\nname = "D"\n' \
+    > "$1/lakefile.toml"
+  printf 'prelude\ninductive TA where\n  | a\n  | b\n' > "$1/A.lean"
+  printf 'prelude\nimport A\ndef tb : TA := TA.a\n' > "$1/B.lean"
+  printf 'prelude\nimport A\ndef tc : TA := TA.b\n' > "$1/C.lean"
+  printf 'prelude\nimport B\nimport C\ndef td : TA := tb\n' > "$1/D.lean"
+}
+edit_a() { printf 'def aUnrelated : TA := TA.b\n' >> "$1/A.lean"; }
+build() {
+  local name=$1 dir=$2 rc=0
+  shift 2
+  : > "$work/$name.dec"
+  (cd "$dir" && LAKE_USAGE_DECISIONS="$work/$name.dec" "$LAKE" build -v "$@") > "$work/$name.out" 2>&1 || rc=$?
+  return $rc
+}
+# run NAME DIR ARGS...: `lake ARGS` in DIR, its output in work/NAME.out; sets `rc`.
+run() {
+  local name=$1 dir=$2
+  shift 2
+  rc=0
+  (cd "$dir" && "$LAKE" "$@") > "$work/$name.out" 2>&1 || rc=$?
+}
+has() { grep -qF -- "$2" "$work/$1.out"; }
+digest() { if [ -e "$1" ]; then sha256sum < "$1" | cut -c1-64; else echo missing; fi; }
+githash=$(lean --githash)
+
+## The cutoff build: build 1 compiles; after A's change, build 2 keeps B, C and D.
+w=$work/w
+tree "$w"
+export LAKE_CACHE_DIR=$work/w.cache
+store=$LAKE_CACHE_DIR/usage/v1
+build b1 "$w" || fail "b1: the build failed"
+edit_a "$w"
+build b2 "$w" || fail "b2: the build failed"
+for m in B C D; do usage_kept "$work/b2.dec" $m || fail "b2: $m not kept"; done
+unset LAKE_CACHE_DIR
+commit=c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff
+act manifest "$store" "$work/b2.dec" "$commit" buck "$work/cut.json" || fail "the cutoff manifest"
+# The clean build's manifest: the same compiles, none kept; the planted wrong keep: B's kept .olean is C's bytes.
+act edit "$work/cut.json" "$work/clean.json" 'for r in m["modules"].values(): r["kept"] = False'
+act edit "$work/cut.json" "$work/cut-b.json" 'm["modules"]["B"]["parts"]["olean"] = m["modules"]["C"]["parts"]["olean"]'
+act edit "$work/clean.json" "$work/fresh-b2.json" 'm["modules"]["B"]["parts"]["olean"] = "0" * 64 + ":1"'
+act edit "$work/cut.json" "$work/cut-none.json" 'for r in m["modules"].values(): r["kept"] = False'
+act edit "$work/clean.json" "$work/clean-id.json" 'm["modules"]["B"]["identity"] = "0" * 64'
+act edit "$work/clean.json" "$work/clean-nob.json" 'del m["modules"]["B"]'
+# fresh_store NAME: a copy of the workspace's store (its entries, its enabled control) for one row.
+fresh_store() { rm -rf "$work/$1"; cp -r "$work/w.cache/usage" "$work/$1"; echo "$work/$1/v1"; }
+ctl() { act field "$1/ctl/cutoff" "$2"; }
+
+## Manifest mode
+
+st=$(fresh_store m1)
+run m1 "$work" usage audit clean --commit "$commit" --manifest "$work/cut.json" --clean-manifest "$work/clean.json" --store "$st"
+[ $rc = 0 ] && has m1 "usage audit: 3 kept modules recompiled, 0 differ" && ok "m1: every kept module is the clean one: 0" ||
+  fail "m1: exit $rc: $(cat "$work/m1.out")"
+
+st=$(fresh_store m2)
+before=$(digest "$st/ctl/cutoff")
+run m2 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" --store "$st"
+if [ $rc = 3 ] && has m2 "usage audit: needs confirmation: B" && [ "$(digest "$st/ctl/cutoff")" = "$before" ]
+then ok "m2: a mismatch with no fresh compiles to confirm it: exit 3, nothing written"
+else fail "m2: exit $rc: $(cat "$work/m2.out")"; fi
+
+st=$(fresh_store m3)
+g0=$(ctl "$st" generation)
+run m3 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$st"
+if [ $rc = 1 ] && has m3 "usage audit: differs: B: olean (confirmed)" &&
+    has m3 "usage audit: 3 kept modules recompiled, 1 differ" && [ "$(ctl "$st" enabled)" = false ] &&
+    [ "$(ctl "$st" generation)" = $((g0 + 1)) ] && grep -q "clean audit of $commit.*B (olean)" <<< "$(ctl "$st" reason)"
+then ok "m3: a planted wrong keep, confirmed by two fresh compiles: exit 1, disabled at generation $((g0 + 1))"
+else fail "m3: exit $rc: $(cat "$work/m3.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
+
+st=$(fresh_store m4)
+before=$(digest "$st/ctl/cutoff")
+run m4 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/fresh-b2.json" --store "$st"
+if [ $rc = 0 ] && has m4 "usage audit: nondeterministic: B: olean" && has m4 "3 kept modules recompiled, 0 differ" &&
+    [ "$(digest "$st/ctl/cutoff")" = "$before" ]
+then ok "m4: fresh compiles that differ from each other: nondeterministic, the cutoff stays on"
+else fail "m4: exit $rc: $(cat "$work/m4.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
+
+st=$(fresh_store m5)
+run m5 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-none.json" --clean-manifest "$work/clean.json" --store "$st"
+[ $rc = 2 ] && has m5 "usage audit: UNKNOWN: no kept module could be compared (0 kept" &&
+  ok "m5: a manifest set with no kept module: UNKNOWN, exit 2" || fail "m5: exit $rc: $(cat "$work/m5.out")"
+
+st=$(fresh_store m6)
+run m6 "$work" usage audit clean --commit "$commit" --manifest "$work/cut.json" --clean-manifest "$work/clean-id.json" --store "$st"
+[ $rc = 0 ] && has m6 "usage audit: not comparable: B: identity 0000" && has m6 "2 kept modules recompiled, 0 differ" &&
+  ok "m6: a clean compile of another identity is not comparable" || fail "m6: exit $rc: $(cat "$work/m6.out")"
+
+run m7 "$work" usage audit clean --commit 1111111111111111111111111111111111111111 --manifest "$work/cut.json" \
+  --clean-manifest "$work/clean.json" --store "$(fresh_store m7)"
+[ $rc != 0 ] && has m7 "is a manifest of $commit, not of 1111" && ok "m7: a manifest of another commit is refused" ||
+  fail "m7: exit $rc: $(cat "$work/m7.out")"
+
+st=$(fresh_store m8)
+run m8 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" --json --store "$st"
+if [ $rc = 3 ] && [ "$(python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); print(j["kept"], j["compared"], j["confirm"])' "$work/m8.out")" = "3 3 ['B']" ]
+then ok "m8: --json gives the counts and the modules to confirm"
+else fail "m8: exit $rc: $(cat "$work/m8.out")"; fi
+
+## Lake mode: a clean `lake build` of a fresh tree at the audited commit
+
+# lake_tree DIR: a fresh tree of the workspace as build 2 saw it, committed with fixed names and dates, so that every
+# such tree is the same commit; prints it.
+lake_tree() {
+  tree "$1"
+  edit_a "$1"
+  (cd "$1" && export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e \
+      GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' &&
+    git init -q && git add -A && git commit -qm t && git rev-parse HEAD)
+}
+l1=$work/l1
+lcommit=$(lake_tree "$l1")
+act manifest "$store" "$work/b2.dec" "$lcommit" lake "$work/lake-cut.json" || fail "the Lake manifest"
+LAKE_CACHE_DIR=$work/l1.cache run l1 "$l1" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+[ $rc = 0 ] && has l1 "usage audit: 3 kept modules recompiled, 0 differ" &&
+  ok "l1: Lake mode, a clean build of a fresh tree: every kept module is the clean one" ||
+  fail "l1: exit $rc: $(cat "$work/l1.out")"
+
+l2=$work/l2
+lcommit2=$(lake_tree "$l2")
+[ "$lcommit2" = "$lcommit" ] || fail "l2: the fresh tree's commit is $lcommit2, not $lcommit"
+act edit "$work/lake-cut.json" "$work/lake-cut-b.json" \
+  'm["modules"]["B"]["parts"]["olean"] = m["modules"]["C"]["parts"]["olean"]'
+LAKE_CACHE_DIR=$work/l2.cache run l2 "$l2" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut-b.json"
+l2ctl=$work/l2.cache/usage/v1
+if [ $rc = 1 ] && has l2 "usage audit: differs: B: olean" && has l2 "(confirmed)" && [ "$(ctl "$l2ctl" enabled)" = false ]
+then ok "l2: Lake mode, a planted wrong keep: two recompiles agree with each other, differ from it, the cutoff goes off"
+else fail "l2: exit $rc: $(cat "$work/l2.out"); ctl/cutoff: $(cat "$l2ctl/ctl/cutoff" 2> /dev/null)"; fi
+
+# A tree that has a build directory is not built clean; nor is one at another commit.
+LAKE_CACHE_DIR=$work/l3.cache run l3 "$l1" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+[ $rc != 0 ] && has l3 "a clean build needs a tree without a build directory" &&
+  ok "l3: a tree with a build directory is refused" || fail "l3: exit $rc: $(cat "$work/l3.out")"
+l4=$work/l4
+lake_tree "$l4" > /dev/null
+LAKE_CACHE_DIR=$work/l4.cache run l4 "$l4" usage audit clean --commit "$commit" --manifest "$work/cut.json"
+[ $rc != 0 ] && has l4 "not $commit; a clean build is of the audited commit" &&
+  ok "l4: a workspace at another commit is refused" || fail "l4: exit $rc: $(cat "$work/l4.out")"
+
+# A module that postpones code generation (`compiler.postponeCompile`) and whose code-generation job the clean build
+# runs, because X `meta import`s it and evaluates its function: its build directory then holds its `.ir.sig` and `.ir`,
+# which its compile does not make and its entry lists as not made. The audit compares the compile's parts (the clean
+# build's entry) and passes. (An `initialize`d declaration is left out: the interpreter cannot run one of a postponed
+# module before its IR record lands.)
+pp_tree() {
+  mkdir -p "$1/T"
+  printf 'name = "pp"\ndefaultTargets = ["T"]\n[leanOptions]\ncompiler.postponeCompile = true\n[[lean_lib]]\nname = "T"\n' \
+    > "$1/lakefile.toml"
+  printf 'module\nimport T.X\nimport T.N\n' > "$1/T.lean"
+  printf 'module\npublic def h0 : Nat := 0\n' > "$1/T/H.lean"
+  printf 'module\nimport T.H\npublic def aFn (n : Nat) : Nat := n + 1\n' > "$1/T/A.lean"
+  printf 'module\npublic meta import T.A\nimport T.H\n#eval show IO Unit from do IO.println s!"aFn: {aFn 1}"\n' \
+    > "$1/T/X.lean"
+  printf 'module\nimport T.A\nimport T.H\npublic def n0 : Nat := aFn 2\n' > "$1/T/N.lean"
+}
+pp_edit() { printf 'module\npublic def h0 : Nat := 0\npublic def h1 : Nat := 1\n' > "$1/T/H.lean"; }
+pp=$work/pp
+pp_tree "$pp"
+LAKE_CACHE_DIR=$work/pp.cache build pp1 "$pp" || fail "pp1: the build failed"
+pp_edit "$pp"
+LAKE_CACHE_DIR=$work/pp.cache build pp2 "$pp" || fail "pp2: the build failed"
+usage_kept "$work/pp2.dec" T.A && ok "pp2: the postponed module T.A is kept (premise)" || fail "pp2: T.A not kept"
+ppl=$work/ppl
+ppcommit=$(pp_tree "$ppl" && pp_edit "$ppl" && cd "$ppl" && export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e \
+  GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' \
+  GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' && git init -q && git add -A && git commit -qm t && git rev-parse HEAD)
+act manifest "$work/pp.cache/usage/v1" "$work/pp2.dec" "$ppcommit" lake "$work/pp-cut.json" > "$work/pp-cut.txt" ||
+  fail "the postponed manifest"
+npp=$(python3 -c 'import json,sys; print(sum(r["kept"] for r in json.load(open(sys.argv[1]))["modules"].values()))' \
+  "$work/pp-cut.json")
+LAKE_CACHE_DIR=$work/ppl.cache run pp "$ppl" usage audit clean --commit "$ppcommit" --manifest "$work/pp-cut.json"
+if [ $rc = 0 ] && has pp "usage audit: $npp kept modules recompiled, 0 differ" && ! has pp "not comparable" &&
+    [ -e "$ppl/.lake/build/lib/lean/T/A.ir" ]
+then ok "pp: Lake mode passes a kept postponed module whose code generation the clean build ran ($npp kept)"
+else fail "pp: exit $rc: $(cat "$work/pp.out"); A.ir: $(ls "$ppl/.lake/build/lib/lean/T/" 2> /dev/null | tr '\n' ' ')"; fi
+
+## The record and the re-enable
+
+T=$work/target/usage/v1
+S=$work/staging/usage/v1
+t0=1111111111111111111111111111111111111111
+run t-init "$work" usage control init --store "$T"
+[ $rc = 0 ] || fail "target init: $(cat "$work/t-init.out")"
+run t-off "$work" usage control disable --reason planted --toolchain $t0 --store "$T"
+[ $rc = 0 ] || fail "target disable: $(cat "$work/t-off.out")"
+run s-init "$work" usage control init --store "$S"
+[ $rc = 0 ] || fail "staging init: $(cat "$work/s-init.out")"
+mkdir -p "$S/manifests/$commit"
+cp "$work/cut.json" "$S/manifests/$commit/buck.json"
+printf '{"createdAt":"2026-12-24T00:00:00Z","nonce":"5eed5eed5eed5eed5eed5eed5eed5eed"}' > "$S/ctl/staging"
+sleep 1
+audit_run() {
+  local name=$1 id=$2
+  shift 2
+  run "$name" "$work" usage audit clean --commit "$commit" --manifest buck --audit-run "$id" --target "$T" --staging "$S" "$@"
+}
+audit_run r1 r1 --clean-manifest "$work/clean.json"
+rec=$T/ctl/audits/r1
+if [ $rc = 0 ] && has r1 "usage audit: recorded ctl/audits/r1: verdict pass" && [ "$(act field "$rec" verdict)" = pass ] &&
+    [ "$(act field "$rec" kept)" = 3 ] && [ "$(act field "$rec" compared)" = 3 ] && [ "$(act field "$rec" target)" = "$T" ] &&
+    [ "$(act field "$rec" staging)" = "$S" ] && [ "$(act field "$rec" stagingCreated)" = 5eed5eed5eed5eed5eed5eed5eed5eed ] &&
+    [ "$(act field "$rec" toolchain)" = "$githash" ] && [ "$(act field "$rec" disableGeneration)" = "$(ctl "$T" generation)" ] &&
+    [ "$(act field "$rec" manifest sha256)" = "$(digest "$work/cut.json")" ] && [ "$(act field "$rec" manifest builder)" = buck ]
+then ok "r1: the audit records a pass, bound to the target's disable, the staging store and the audited manifest"
+else fail "r1: exit $rc: $(cat "$work/r1.out"); record: $(cat "$rec" 2> /dev/null)"; fi
+before=$(digest "$rec")
+audit_run r1b r1 --clean-manifest "$work/clean.json"
+[ $rc = 4 ] && has r1b "ctl/audits/r1 is there already" && [ "$(digest "$rec")" = "$before" ] &&
+  ok "r1b: a second record of the run is refused (4), the first stays" || fail "r1b: exit $rc: $(cat "$work/r1b.out")"
+audit_run r3 r3 --clean-manifest "$work/clean-nob.json"
+[ "$(act field "$T/ctl/audits/r3" verdict)" = unknown ] && [ "$(act field "$T/ctl/audits/r3" notComparable)" = 1 ] &&
+  ok "r3: a kept module the clean build lacks: verdict unknown" || fail "r3: record: $(cat "$T/ctl/audits/r3" 2> /dev/null)"
+# The audit workflow calls a run twice when a mismatch needs confirming: the first call (exit 3) is not finished and
+# writes no record, which would otherwise pass by its counts; the second, with the two fresh compiles, writes the one.
+# The audited manifest binds its entries (a record needs that); the clean build and the fresh compiles of B differ
+# from the kept B and agree with each other.
+run r4a "$work" usage audit clean --commit "$commit" --manifest buck --audit-run r4 --target "$T" --staging "$S" \
+  --clean-manifest "$work/fresh-b2.json"
+[ $rc = 3 ] && has r4a "no record: 1 mismatch(es) wait for confirmation" && [ ! -e "$T/ctl/audits/r4" ] &&
+  ok "r4a: an audit that waits for confirmation writes no record" ||
+  fail "r4a: exit $rc: $(cat "$work/r4a.out"); $(cat "$T/ctl/audits/r4" 2> /dev/null)"
+run r4 "$work" usage audit clean --commit "$commit" --manifest buck --audit-run r4 --target "$T" --staging "$S" \
+  --clean-manifest "$work/fresh-b2.json" --confirm-manifest "$work/fresh-b2.json" --confirm-manifest "$work/fresh-b2.json"
+[ $rc = 1 ] && [ "$(act field "$T/ctl/audits/r4" verdict)" = fail ] && [ "$(act field "$T/ctl/audits/r4" differ)" = 1 ] &&
+  ok "r4: the same run, confirmed: one record, verdict fail" ||
+  fail "r4: exit $rc: $(cat "$work/r4.out"); $(cat "$T/ctl/audits/r4" 2> /dev/null)"
+# An audited manifest whose kept rows do not bind their entries gets no record: one whose row parts are not its entry's
+# (cut-b, audited against a clean build that made those parts, so that nothing waits for confirmation), and one whose
+# entries are version 1, as a Lake before entry version 2 wrote them (a version-1 entry is refused). The
+# control is r1: the same manifest at the current version records.
+cp "$work/cut-b.json" "$S/manifests/$commit/unbound.json"
+act v1manifest "$work/cut.json" "$S/manifests/$commit/v1.json"
+for b in unbound:cut-b v1:clean; do
+  run "r7-${b%%:*}" "$work" usage audit clean --commit "$commit" --manifest "${b%%:*}" --audit-run "r7-${b%%:*}" \
+    --target "$T" --staging "$S" --clean-manifest "$work/${b#*:}.json"
+  has "r7-${b%%:*}" "no record: the audited manifest does not bind its entries" && [ ! -e "$T/ctl/audits/r7-${b%%:*}" ] &&
+    ok "r7-${b%%:*}: no record for a manifest that does not bind its entries" ||
+    fail "r7-${b%%:*}: $(cat "$work/r7-${b%%:*}.out")"
+done
+# No record when the target's cutoff is on, or the staging store has no ctl/staging.
+T2=$work/target2/usage/v1
+run t2 "$work" usage control init --store "$T2"
+run r5 "$work" usage audit clean --commit "$commit" --manifest buck --audit-run r5 --target "$T2" --staging "$S" \
+  --clean-manifest "$work/clean.json"
+has r5 "no record: the target's cutoff is enabled" && [ ! -e "$T2/ctl/audits/r5" ] &&
+  ok "r5: no record when the target's cutoff is on" || fail "r5: $(cat "$work/r5.out")"
+S2=$work/staging2/usage/v1
+run s2 "$work" usage control init --store "$S2"
+mkdir -p "$S2/manifests/$commit"
+cp "$work/cut.json" "$S2/manifests/$commit/buck.json"
+run r6 "$work" usage audit clean --commit "$commit" --manifest buck --audit-run r6 --target "$T" --staging "$S2" \
+  --clean-manifest "$work/clean.json"
+has r6 "not a staging store" && [ ! -e "$T/ctl/audits/r6" ] && ok "r6: no record when the staging store has no ctl/staging" ||
+  fail "r6: $(cat "$work/r6.out")"
+
+# enable_refused NAME ID WHY: `enable --audit-run ID` refuses, naming WHY, and leaves ctl/cutoff as it was.
+enable_refused() {
+  local before
+  before=$(digest "$T/ctl/cutoff")
+  run "$1" "$work" usage control enable --audit-run "$2" --store "$T"
+  if [ $rc = 4 ] && has "$1" "refused: ctl/audits/$2" && has "$1" "$3" && [ "$(digest "$T/ctl/cutoff")" = "$before" ]
+  then ok "$1: enable refuses: $3"
+  else fail "$1: exit $rc: $(cat "$work/$1.out")"; fi
+}
+# plant ID CODE: a record ID made from r1's, changed by the Python CODE (as the dict `m`), written as a raw object.
+plant() { act edit "$rec" "$T/ctl/audits/$1" "m['run'] = '$1'; $2"; }
+plant e1 "m['run'] = 'someone-else'"
+enable_refused e1 e1 "run: the record is of run someone-else"
+plant e2 "m['target'] = '/elsewhere/usage/v1'"
+enable_refused e2 e2 "target:"
+plant e4 "m['compared'] = m['kept'] - 1"
+enable_refused e4 e4 "verdict: pass, but the counts do not pass"
+plant e4b "m['verdict'] = 'fail'"
+enable_refused e4b e4b "verdict: fail"
+plant e5 "m['staging'] = m['target']"
+enable_refused e5 e5 "staging:"
+plant e5b "m['stagingCreated'] = ''"
+enable_refused e5b e5b "stagingCreated:"
+plant e6 "m['toolchain'] = '$t0'"
+enable_refused e6 e6 "toolchain: the audit ran on $t0"
+plant e7 "m['at'] = '2000-01-01T00:00:00Z'"
+enable_refused e7 e7 "at: the record"
+enable_refused e8 nope "there is no such record"
+id=$(ctl "$T" store)
+g=$(ctl "$T" generation)
+run en1 "$work" usage control enable --audit-run r1 --store "$T"
+if [ $rc = 0 ] && [ "$(ctl "$T" enabled)" = true ] && [ "$(ctl "$T" generation)" = $((g + 1)) ] &&
+    [ "$(ctl "$T" store)" = "$id" ] && [ "$(ctl "$T" reason)" = "audit run r1 passed" ]
+then ok "en1: the qualifying record re-enables: generation $((g + 1)), the store identity kept"
+else fail "en1: exit $rc: $(cat "$work/en1.out"); ctl/cutoff: $(cat "$T/ctl/cutoff")"; fi
+# A record that answers an earlier disable (r1 answered generation $g; a new disable raises it) refuses, also when it was
+# written after the new disable, so that only the generation check can refuse it.
+run t-off2 "$work" usage control disable --reason again --toolchain $t0 --store "$T"
+sleep 1
+plant e3 "m['at'] = '$(date -u +%Y-%m-%dT%H:%M:%SZ)'"
+enable_refused e3 e3 "disableGeneration:"
+# An audit of a run that kept nothing passes by no count: a planted record with kept 0, compared 0 and verdict pass.
+plant e10 "m['kept'] = 0; m['compared'] = 0; m['disableGeneration'] = $(ctl "$T" generation); \
+m['disableAt'] = '$(ctl "$T" at)'; m['at'] = '$(date -u +%Y-%m-%dT%H:%M:%SZ)'"
+enable_refused e10 e10 "verdict: pass, but the counts do not pass (kept 0, compared 0"
+# Check 3's time half alone: a record of the disable in force in every way but its time.
+plant e11 "m['disableGeneration'] = $(ctl "$T" generation); m['disableAt'] = '2000-01-01T00:00:00Z'; \
+m['at'] = '$(date -u +%Y-%m-%dT%H:%M:%SZ)'"
+enable_refused e11 e11 "disableAt:"
+
+# The stale verdict: the target's control moves while the audit runs. The audit's clean manifest is a FIFO that
+# `act.py fifo` opens once the audit reads it (after it read the target's control), then raises the target's
+# generation, then writes the manifest: the record says `stale`, whatever the counts.
+T3=$work/target3/usage/v1
+run t3-init "$work" usage control init --store "$T3"
+run t3-off "$work" usage control disable --reason planted --toolchain $t0 --store "$T3"
+mkfifo "$work/clean.fifo"
+(cd "$work" && "$LAKE" usage audit clean --commit "$commit" --manifest buck --audit-run r8 --target "$T3" \
+  --staging "$S" --clean-manifest "$work/clean.fifo") > "$work/r8.out" 2>&1 &
+audit=$!
+act fifo "$work/clean.fifo" "$T3/ctl/cutoff" "$work/clean.json" || fail "r8: the FIFO was never read"
+wait $audit && rc=0 || rc=$?
+[ "$(act field "$T3/ctl/audits/r8" verdict 2> /dev/null)" = stale ] && [ "$(act field "$T3/ctl/audits/r8" kept)" = 3 ] &&
+  ok "r8: the target's control moved during the audit: verdict stale" ||
+  fail "r8: exit $rc: $(cat "$work/r8.out"); record: $(cat "$T3/ctl/audits/r8" 2> /dev/null)"
+
+## Ingestion of the merge-queue sample
+
+st=$(fresh_store i)
+gi=$(ctl "$st" generation)
+act evidence "$store" "$work/b2.dec" 77 1 "$commit" "$gi" "$githash" "$work/ev.json" || fail "the evidence"
+act edit "$work/ev.json" "$work/ev-b.json" \
+  'f = m["modules"]["B"]["fresh"]; [p.__setitem__("olean", "0" * 63 + "1") for p in f]'
+act edit "$work/ev.json" "$work/ev-nd.json" 'm["modules"]["B"]["fresh"][1]["olean"] = "0" * 63 + "2"'
+act edit "$work/ev.json" "$work/ev-entry.json" 'm["modules"]["B"]["entry"] = m["modules"]["C"]["entry"]'
+act edit "$work/ev.json" "$work/ev-tc.json" 'm["toolchain"] = "x"'
+ingest() { local name=$1; shift; run "$name" "$work" usage audit ingest --store "$st" --toolchain "$githash" "$@"; }
+before=$(digest "$st/ctl/cutoff")
+ingest i1 --evidence "$work/ev.json" --commit "$commit" --run 77 --attempt 1
+[ $rc = 0 ] && has i1 "3 kept modules recompiled, 0 differ" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i1: a sample whose fresh compiles are the kept entries: nothing written" || fail "i1: exit $rc: $(cat "$work/i1.out")"
+ingest i5 --evidence "$work/ev-nd.json" --commit "$commit" --run 77 --attempt 1
+[ $rc = 0 ] && has i5 "usage audit: nondeterministic: B: olean" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i5: fresh compiles that differ from each other: nothing written" || fail "i5: exit $rc: $(cat "$work/i5.out")"
+ingest i6 --evidence "$work/ev-entry.json" --commit "$commit" --run 77 --attempt 1
+has i6 "usage audit: not comparable: B: its entry" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i6: an entry that is not the module's, read from the store, is not comparable" || fail "i6: $(cat "$work/i6.out")"
+ingest i7 --evidence "$work/ev-tc.json" --commit "$commit" --run 77 --attempt 1
+[ $rc = 4 ] && has i7 "it is the evidence of toolchain x, not $githash" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i7: evidence of another toolchain than the workflow's is refused whole" || fail "i7: exit $rc: $(cat "$work/i7.out")"
+# A kept entry at version 1, as a Lake before entry version 2 wrote it, is refused when read: B is not comparable and
+# nothing is written. The control is i1: the same module's entry at the current version compares.
+b_v1=$(act v1entry "$st" "$(act field "$work/ev.json" modules B entry)")
+act edit "$work/ev.json" "$work/ev-v1.json" "m['modules']['B']['entry'] = '$b_v1'"
+ingest i8 --evidence "$work/ev-v1.json" --commit "$commit" --run 77 --attempt 1
+[ $rc = 0 ] && has i8 "usage audit: not comparable: B: its entry $b_v1 has version 1" &&
+  has i8 "2 kept modules recompiled, 0 differ" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i8: a version-1 entry is refused: B not comparable, nothing written" || fail "i8: exit $rc: $(cat "$work/i8.out")"
+for bad in "--run 78 --attempt 1 --commit $commit" "--run 77 --attempt 2 --commit $commit" \
+    "--run 77 --attempt 1 --commit 1111111111111111111111111111111111111111"; do
+  # shellcheck disable=SC2086
+  ingest i4 --evidence "$work/ev-b.json" $bad
+  [ $rc = 4 ] && has i4 "refused:" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+    ok "i4: evidence of another run, attempt or commit is refused ($bad)" || fail "i4 ($bad): exit $rc: $(cat "$work/i4.out")"
+done
+ingest i2 --evidence "$work/ev-b.json" --commit "$commit" --run 77 --attempt 1
+if [ $rc = 1 ] && has i2 "usage audit: differs: B: olean (confirmed)" && [ "$(ctl "$st" enabled)" = false ] &&
+    [ "$(ctl "$st" generation)" = $((gi + 1)) ] && grep -q ingested <<< "$(ctl "$st" reason)"
+then ok "i2: a mismatch both fresh compiles agree on disables, generation $((gi + 1))"
+else fail "i2: exit $rc: $(cat "$work/i2.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
+before=$(digest "$st/ctl/cutoff")
+ingest i3 --evidence "$work/ev-b.json" --commit "$commit" --run 77 --attempt 1
+[ $rc = 4 ] && has i3 "made under control generation $gi" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i3: the same claim replayed after the disable changes nothing" || fail "i3: exit $rc: $(cat "$work/i3.out")"
+
+## On a shared store (a fake Cloud Storage bucket, `../usageSharedStore/fake_cache.py`): `auditor` may read and write
+## the target stores and the staging store.
+
+bucket=$work/bucket
+mkdir -p "$bucket"
+cat > "$work/policy.json" <<'EOF'
+{"tokens": {"auditor-token": {"name": "auditor", "read": ["lake-usage/", "lake-staging/"],
+  "write": ["lake-usage/", "lake-staging/"]}}, "anonymous": {"name": "anonymous", "read": []}}
+EOF
+echo '{}' > "$work/faults.json"
+python3 ../usageSharedStore/fake_cache.py --root "$bucket" --port-file "$work/port" --policy "$work/policy.json" \
+  --faults "$work/faults.json" > "$work/requests.log" 2>&1 &
+server=$!
+trap 'kill $server 2> /dev/null || true' EXIT
+for _ in $(seq 100); do [ -s "$work/port" ] && break; sleep 0.1; done
+base=http://127.0.0.1:$(cat "$work/port")
+srun() {
+  local name=$1
+  shift
+  rc=0
+  (cd "$work" && LAKE_CACHE_TOKEN_CMD="echo auditor-token" "$LAKE" "$@") > "$work/$name.out" 2>&1 || rc=$?
+}
+fault() { printf '%s' "$1" > "$work/faults.json"; }
+
+# A confirmed wrong keep whose disable loses a race on the shared `ctl/cutoff` (another writer first): a disable that
+# expects no generation tries again on the control read anew, and here the other writer's object is no control, so it
+# cannot: the audit says the cutoff was not turned off (UNKNOWN), and exits 5, not 1.
+u1=$base/lake-usage/t1/usage/v1
+srun s1-init usage control init --store "$u1"
+fault '{"race": {"lake-usage/t1/usage/v1/ctl/cutoff": ["other", 1]}}'
+srun s1 usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$u1"
+fault '{}'
+if [ $rc = 5 ] && has s1 "usage audit: differs: B: olean (confirmed)" && has s1 "usage control: UNKNOWN:" &&
+    ! act field "$bucket/lake-usage/t1/usage/v1/ctl/cutoff" enabled > /dev/null 2>&1
+then ok "s1: a confirmed mismatch whose disable another writer beat with no control exits 5"
+else fail "s1: exit $rc: $(cat "$work/s1.out")"; fi
+# The same race where the other writer's object is a control (one generation later, still on): the disable tries
+# again on it and turns it off one generation later still: exit 1.
+u1r=$base/lake-usage/t1r/usage/v1
+srun s1r-init usage control init --store "$u1r"
+c1r=$bucket/lake-usage/t1r/usage/v1/ctl/cutoff
+g1r=$(act field "$c1r" generation)
+python3 - "$c1r" "$work/faults.json" <<'EOF'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["generation"] += 1
+c["reason"] = "another writer"
+body = json.dumps(c, sort_keys=True, separators=(",", ":"))
+json.dump({"win": {"lake-usage/t1r/usage/v1/ctl/cutoff": [body, 1]}}, open(sys.argv[2], "w"))
+EOF
+srun s1r usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$u1r"
+fault '{}'
+if [ $rc = 1 ] && [ "$(act field "$c1r" enabled)" = false ] && [ "$(act field "$c1r" generation)" = $((g1r + 2)) ]
+then ok "s1r: the disable lost to another writer's control, tried again on it, and turned it off: exit 1"
+else fail "s1r: exit $rc (generation was $g1r): $(cat "$work/s1r.out"); ctl/cutoff: $(cat "$c1r" 2> /dev/null)"; fi
+# Control: the same audit with no race turns the shared cutoff off and exits 1.
+u1b=$base/lake-usage/t1b/usage/v1
+srun s1b-init usage control init --store "$u1b"
+srun s1b usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$u1b"
+[ $rc = 1 ] && [ "$(act field "$bucket/lake-usage/t1b/usage/v1/ctl/cutoff" enabled)" = false ] &&
+  ok "s1b: with no race the shared cutoff goes off: exit 1" || fail "s1b: exit $rc: $(cat "$work/s1b.out")"
+
+# The record on a shared target is created once: another writer's object at its name (generation match 0 fails, 412)
+# refuses it (4) and stays. Control: the next run records.
+u2=$base/lake-usage/t2/usage/v1
+us=$base/lake-staging/usage/v1
+srun s2-init usage control init --store "$u2"
+srun s2-off usage control disable --reason planted --toolchain $t0 --store "$u2"
+srun s2-staging usage control init --store "$us"
+mkdir -p "$bucket/lake-staging/usage/v1/manifests/$commit"
+cp "$work/cut.json" "$bucket/lake-staging/usage/v1/manifests/$commit/buck.json"
+printf '{"attempt":"1","commit":"%s","nonce":"5eed5eed5eed5eed5eed5eed5eed5eed","run":"9","v":1}' "$commit" \
+  > "$bucket/lake-staging/usage/v1/ctl/staging"
+sleep 1
+fault '{"race": {"lake-usage/t2/usage/v1/ctl/audits/rs1": ["other", 1]}}'
+srun s2 usage audit clean --commit "$commit" --manifest buck --audit-run rs1 --target "$u2" --staging "$us" \
+  --clean-manifest "$work/clean.json"
+fault '{}'
+[ $rc = 4 ] && has s2 "ctl/audits/rs1 is there already" &&
+  [ "$(cat "$bucket/lake-usage/t2/usage/v1/ctl/audits/rs1")" = '["other"]' ] &&
+  ok "s2: a shared record another writer created first is refused (4) and stays" ||
+  fail "s2: exit $rc: $(cat "$work/s2.out")"
+srun s2b usage audit clean --commit "$commit" --manifest buck --audit-run rs2 --target "$u2" --staging "$us" \
+  --clean-manifest "$work/clean.json"
+[ $rc = 0 ] && [ "$(act field "$bucket/lake-usage/t2/usage/v1/ctl/audits/rs2" verdict)" = pass ] &&
+  [ "$(act field "$bucket/lake-usage/t2/usage/v1/ctl/audits/rs2" target)" = "$u2" ] &&
+  ok "s2b: with no race the shared record is created: verdict pass" || fail "s2b: exit $rc: $(cat "$work/s2b.out")"
+
+# Two writers create the shared control at once: the one that loses (412) adopts the winner's identity, and every later
+# write keeps it.
+u3=$base/lake-usage/t3/usage/v1
+winner=abcdefabcdefabcdefabcdefabcdef01
+fault "{\"win\": {\"lake-usage/t3/usage/v1/ctl/cutoff\": [\"{\\\"at\\\":null,\\\"commit\\\":null,\\\"enabled\\\":true,\\\"generation\\\":0,\\\"reason\\\":null,\\\"store\\\":\\\"$winner\\\",\\\"toolchain\\\":null}\", 1]}}"
+srun s3 usage control init --json --store "$u3"
+fault '{}'
+[ $rc = 0 ] && [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["store"])' "$work/s3.out")" = "$winner" ] &&
+  ok "s3: the initializer that lost the create adopts the winner's identity" || fail "s3: exit $rc: $(cat "$work/s3.out")"
+srun s3b usage control disable --reason r --store "$u3"
+[ $rc = 0 ] && [ "$(act field "$bucket/lake-usage/t3/usage/v1/ctl/cutoff" store)" = "$winner" ] &&
+  [ "$(act field "$bucket/lake-usage/t3/usage/v1/ctl/cutoff" generation)" = 1 ] &&
+  ok "s3b: the next write keeps the winner's identity" || fail "s3b: exit $rc: $(cat "$work/s3b.out")"
+
+if [ $fails -gt 0 ]; then
+  echo "$fails checks failed"
+  exit 1
+fi
+echo "all checks passed"

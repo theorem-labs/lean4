@@ -434,15 +434,46 @@ private unsafe def evalFilePathUnsafe (stx : Syntax) : TermElabM System.FilePath
 @[implemented_by evalFilePathUnsafe]
 private opaque evalFilePath (stx : Syntax) : TermElabM System.FilePath
 
+/-- `path` as a message shows it, and whether it stays in the working directory as written: `.` dropped, each `..`
+cancelled against the component before it; an absolute path, or one that climbs out, is outside. -/
+private def normalizeIncluded (path : System.FilePath) : String × Bool := Id.run do
+  if path.isAbsolute then return (path.toString, false)
+  let mut out : Array String := #[]
+  for c in path.components do
+    if c == "" || c == "." then continue
+    if c == ".." && !out.isEmpty && out.back! != ".." then out := out.pop
+    else out := out.push c
+  return ("/".intercalate out.toList, out[0]? != some "..")
+
+/-- Whether the real path of `path` (symbolic links resolved) lies in the real path of the working directory, the
+package: a link inside the package that names a file outside it is outside, and a path that does not resolve is
+outside, so strict mode fails closed (LINUX-2693, S3Accept's IncludeLink). Run only in a strict compile: the
+working directory and the resolution are observations a compile's key does not determine, so a strict module that
+includes a file compiles on every build. Not judged by strict mode as file accesses: it judges the read by this
+answer. -/
+private def realInPackage (path : System.FilePath) : IO Bool := IO.withoutBoundaryObservation do
+  let root ← IO.FS.realPath (← IO.currentDir)
+  let real? ← try some <$> IO.FS.realPath path catch _ => pure none
+  let some real := real? | return false
+  let (rc, fc) := (root.components, real.components)
+  return rc.length < fc.length && fc.take rc.length == rc
+
 @[builtin_term_elab includeStr] def elabIncludeStr : TermElab
   | `(include_str $path:term), _ => do
     let path ← evalFilePath path
     let ctx ← readThe Lean.Core.Context
-    let srcPath := System.FilePath.mk ctx.fileName
-    let some srcDir := srcPath.parent
-      | throwError "cannot compute parent directory of `{srcPath}`"
+    -- The path is relative to the directory of the source file. A relative file name with no directory (e.g., Lake
+    -- hands `lean` the path of a package's root-level module, `Foo.lean`, relative to the package's directory, where
+    -- it runs) is in the working directory.
+    let srcDir := (System.FilePath.mk ctx.fileName).parent.getD "."
     let path := srcDir / path
-    mkStrLit <$> IO.FS.readFile path
+    -- The package is the directory `lean` runs in, where Lake runs it: strict mode (`usage.strict`) forbids a file
+    -- outside it, as written or through a symbolic link, and judges the read here in place of the read's own
+    -- observation; a compile that is not strict reads no more than the file
+    let (shown, inPackage) := normalizeIncluded path
+    let inPackage ← if inPackage && (← getOptions).getBool `usage.strict then realInPackage path else pure inPackage
+    unless inPackage do IO.observeBoundary "includeStr" shown
+    mkStrLit <$> IO.withoutBoundaryObservation (IO.FS.readFile path)
   | _, _ => throwUnsupportedSyntax
 
 @[builtin_term_elab Lean.Parser.Term.namedPattern] def elabNamedPatternErr : TermElab := fun stx _ =>

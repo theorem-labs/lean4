@@ -97,7 +97,7 @@ partial def compileParserExpr (e : Expr) : MetaM Expr := do
         -- synthesize a new `[combinatorAttr c]`
         let some value ← pure cinfo.value?
           | throwError "don't know how to generate {ctx.varName} for non-definition `{e}`"
-        unless (env.getModuleIdxFor? c).isNone || force do
+        unless (env.getModuleHandleFor? c).isNone || force do
           throwError "refusing to generate code for imported parser declaration `{c}`; use `@[run_parser_attribute_hooks]` on its definition instead."
         let value ← compileParserExpr <| replaceParserTy ctx value
         let ty ← forallTelescope cinfo.type fun params _ =>

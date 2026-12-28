@@ -46,9 +46,9 @@ def mkIRData (env : Environment) : IO ModuleData := do
   -- in `setImportedEntries`
   let irEntries := exportIREntries env
   let irExtNames := irEntries.map (·.1)
-  let modEntries := (← mkModuleData env .private).entries.filter (!irExtNames.contains ·.1)
+  let modEntries := (← mkModuleData env .private).entriesRaw.filter (!irExtNames.contains ·.1)
   return { env.header with
-    entries := irEntries ++ modEntries
+    entriesSealed := .mk (irEntries ++ modEntries)
     constants := default
     constNames := default
     -- make sure to include all names in case only `.ir` is loaded
@@ -70,12 +70,16 @@ def setConfigOption (opts : Options) (arg : String) : IO Options := do
     else
       throw <| .userError s!"unknown option '{name}'"
 
+@[noinline]
 public def main (args : List String) : IO UInt32 := do
   let setupFile::irFile::c::optArgs := args | do
     IO.println s!"usage: leanir <setup.json> <output.ir> <output.c> [--stat] <-Dopt=val>..."
     return 1
 
-  let setup ← ModuleSetup.load setupFile
+  -- a toolchain entry of the setup's `importArts` names its files under this toolchain's own `lib/lean`, and a setup
+  -- with `toolchainByName` has the loader take each module it does not name from there by its name
+  let libDir ← getLibDir (← getBuildDir)
+  let setup ← IO.ofExcept <| (← ModuleSetup.load setupFile).resolveToolchainArts libDir
   let modName := setup.name
 
   let mut printStats := false
@@ -94,7 +98,8 @@ public def main (args : List String) : IO UInt32 := do
     -- `importAll` so we have access to all private data
     let imports := #[{ module := modName, importAll := true : Import }]
     let (_, s) ← importModulesCore (globalLevel := .exported) (loadIRSig := true)
-      (arts := setup.importArts) imports |>.run
+      (arts := setup.importArts) (artsComplete := setup.importArtsComplete)
+      (toolchainLibDir? := if setup.toolchainByName then some libDir else none) imports |>.run
     let s := { s with moduleNameMap := s.moduleNameMap.modify modName fun m => { m with irPhases := .runtime } }
     -- level exported because otherwise we would try to load the current module's `.ir`
     finalizeImport (leakEnv := true) (loadExts := false) (level := .exported) (loadIRSig := true) s imports opts
@@ -102,8 +107,8 @@ public def main (args : List String) : IO UInt32 := do
   let env := env.setModulePackage setup.package?
 
   let initExt {α β σ} [Inhabited σ] (ext : PersistentEnvExtension α β σ) (env : Environment) : IO Environment := do
-    let s := ext.toEnvExtension.getState env
-    let newState ← ext.addImportedFn s.importedEntries { env := env, opts := {} }
+    let s := ext.toEnvExtension.getStateRaw env
+    let newState ← ext.addImportedFn (ext.importCallbackInput s.importedEntriesRaw) { env := env, opts := {} }
     -- unlogged: nothing has been recorded against this environment yet
     return ext.toEnvExtension.setState (asyncMode := .sync) (log := .unlogged) env { s with state := newState }
 
@@ -112,10 +117,10 @@ public def main (args : List String) : IO UInt32 := do
   let env ← initExt classExtension env
   let env ← initExt Meta.Match.Extension.extension env
 
-  let some modIdx := env.getModuleIdx? modName
+  let some modIdx := env.getModuleHandle? modName
     | throw <| IO.userError s!"module '{modName}' not found"
 
-  let decls := impureSigExt.getModuleEntries env modIdx
+  let decls := impureSigExt.getModuleEntriesRaw env modIdx
   let decls := decls.filter (isExtern env ·.name)
   let env := decls.foldl (fun env decl => impureSigExt.addEntry env decl) env
   let env := decls.foldl (fun env decl => setDeclPublic env decl.name) env
@@ -123,20 +128,20 @@ public def main (args : List String) : IO UInt32 := do
   -- Fill `declMapExt` with functions compiled already in `lean` so the set of "local" decls is
   -- unchanged and also for calculation of `extraConstNames` above
   -- TODO: we do manually-added externs only as others need more state sync around ground exprs etc
-  let is := Lean.IR.declMapExt.toEnvExtension.getState env
+  let is := Lean.IR.declMapExt.toEnvExtension.getStateRaw env
   let unbox : Name → Name
     | .str f "_boxed" => f
     | f => f
-  let newState :=  is.importedEntries[modIdx]!.foldl (fun (decls, m) d => if isExtern env (unbox d.name) then (d::decls, m.insert d.name d) else (decls, m)) is.state
+  let newState := is.importedEntriesRaw[modIdx.idx]!.foldl (fun (decls, m) d => if isExtern env (unbox d.name) then (d::decls, .pure (m.get.insert d.name d)) else (decls, m)) is.state
   let env := Lean.IR.declMapExt.toEnvExtension.setState (asyncMode := .sync) env { is with state := newState }
 
-  let some mod := env.header.moduleData[modIdx]? | unreachable!
+  let some mod := env.header.moduleData[modIdx.idx]? | unreachable!
   -- Make sure we record the actual IR dependencies, not ourselves
   let env := { env with base.private.header.imports := mod.imports }
   let _ : MonadExceptOf _ CoreM := MonadAlwaysExcept.except
   let res? ← EIO.toBaseIO <| Core.CoreM.run (ctx := { fileName := irFile, fileMap := default, options := opts })
       (s := { env }) try
-    let decls := postponedCompileDeclsExt.getModuleEntries env modIdx
+    let decls := postponedCompileDeclsExt.getModuleEntriesRaw env modIdx
     -- Load postponed decls and iterate over them, removing each entry to avoid infinite recursion.
     -- NOTE: `decls` is in the original order of declarations so initializing and managing the
     -- extension would not be necessary for that, we could just leave it empty. However, there are

@@ -1115,11 +1115,16 @@ def mkMatcherAuxDefinition (name : Name) (type : Expr) (value : Expr) (isSplitte
       -- matcher bodies should always be exported, if not private anyway
       withExporting do
         addDecl decl
-      -- If `matcher` is not private, mark it `[instance_reducible]` so that TC synthesis
-      -- can unfold it. Matchers aren't strictly type class instances, but TC instances often
-      -- contain `match` expressions in their bodies (e.g. `instance : Decidable (match ...)`),
-      -- and these matchers must unfold at `.instances` transparency to compare instance terms.
-      unless isPrivateName name do
+      -- Mark `matcher` `[instance_reducible]` so that TC synthesis can unfold it. Matchers aren't
+      -- strictly type class instances, but TC instances often contain `match` expressions in their
+      -- bodies (e.g. `instance : Decidable (match ...)`), and these matchers must unfold at
+      -- `.instances` transparency to compare instance terms. Outside the module system, a private
+      -- matcher belongs to a `private` declaration and keeps the default status. In a module, every
+      -- auxiliary declaration made outside an exported context is private (`mkAuxDeclName`),
+      -- including the matchers made in proofs and in unexposed bodies, so privacy does not tell
+      -- them apart there: such a matcher gets the status the same matcher gets in a non-module
+      -- file, and stays private. Splitters are private in either case and keep the default status.
+      unless isSplitter || isPrivateName name && !env.header.isModule do
         setReducibilityStatus name .instanceReducible
       unless isSplitter do
         modifyEnv fun env => matcherExt.modifyState env fun s => s.insert key name

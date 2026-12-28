@@ -1,0 +1,5 @@
+12
+first run: recording false, helper used false
+12
+second run: recording true, helper used true
+second run's trace asks const helper semantic: true

@@ -243,7 +243,7 @@ def module (checked : flag true) (xs : TSyntaxArray ``Parser.inline) : DocM (Inl
   let n := mkIdentFrom' s x
   if checked then
     let env ← getEnv
-    if x != env.mainModule && x ∉ env.header.moduleNames then
+    if x != env.mainModule && (env.getModuleHandle? x).isNone then
       let ss := similarNames x env.header.moduleNames
       let ref ← getRef
       let unchecked : Option Meta.Hint.Suggestion ←

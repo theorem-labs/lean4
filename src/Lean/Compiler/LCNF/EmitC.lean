@@ -1009,7 +1009,7 @@ def emitInitFn (phases : IRPhases) : EmitM Unit := do
   let impInitFns ← env.imports.filterMapM fun imp => do
     if phases != .all && imp.isMeta != (phases == .comptime) then
       return none
-    let some idx := env.getModuleIdx? imp.module
+    let some idx := env.getModuleHandle? imp.module
       | throwError "(internal) import without module index" -- should be unreachable
     let pkg? := env.getModulePackageByIdx? idx
     let fn := mkModuleInitializationFunctionName (phases := if phases == .all then .all else if imp.isMeta then .runtime else phases) imp.module pkg?
@@ -1054,7 +1054,7 @@ def emitInitFn (phases : IRPhases) : EmitM Unit := do
 def emitLegacyInitFn : EmitM Unit := do
   let env ← getEnv
   let impInitFns ← env.imports.filterMapM fun imp => do
-    let some idx := env.getModuleIdx? imp.module
+    let some idx := env.getModuleHandle? imp.module
       | throwError "(internal) import without module index" -- should be unreachable
     let pkg? := env.getModulePackageByIdx? idx
     let fn := mkModuleInitializationFunctionName imp.module pkg?

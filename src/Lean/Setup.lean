@@ -62,20 +62,74 @@ structure ModuleHeader where
   isModule : Bool
   deriving Repr, Inhabited, ToJson, FromJson
 
+/-- Where the files of an import's {lit}`ImportArtifacts` entry are. -/
+inductive ImportOrigin where
+  /-- Files of the build, each at its own path. -/
+  | workspace
+  /--
+  Files of the toolchain that runs the compile, each at its path relative to that toolchain's {lit}`lib/lean`, so that
+  a setup names them the same way wherever the toolchain is installed.
+  -/
+  | toolchain
+  deriving Inhabited, BEq, Repr
+
+instance : ToJson ImportOrigin := ⟨fun
+  | .workspace => "workspace"
+  | .toolchain => "toolchain"⟩
+
+instance : FromJson ImportOrigin := ⟨fun j => do
+  match ← j.getStr? with
+  | "workspace" => return .workspace
+  | "toolchain" => return .toolchain
+  | s => throw s!"unknown import origin {s.quote}"⟩
+
 /--
 Module data files used for an {lit}`import` statement.
-This structure is designed for efficient JSON serialization.
+This structure is designed for efficient JSON serialization: an array of the two arrays
+{lit}`[[olean, oleanServer?, oleanPrivate?], [irSig, ir?]]`, or, when it names the module's contribution record or the
+files' origin, the object {lit}`{"arts": <those arrays>, "contrib": <path>, "origin": <origin>}` with each optional key
+present only when set.
 -/
 structure ImportArtifacts where
-  ofArrays ::
-    /--
-    Two nested arrays of variable size: {lit}`#[#[olean, oleanServer?, oleanPrivate?], #[irSig, ir?]]`
-    -/
-    toArrays : Array (Array System.FilePath)
+  /--
+  Two nested arrays of variable size: {lit}`#[#[olean, oleanServer?, oleanPrivate?], #[irSig, ir?]]`
+  -/
+  toArrays : Array (Array System.FilePath)
+  /-- The module's contribution record ({lit}`.qcontrib`), which a usage decision reads instead of its {lit}`.olean`. -/
+  contrib? : Option System.FilePath := none
+  /-- Where the files are; {lean}`none` in a setup that does not say (one without {lit}`importArtsComplete`). -/
+  origin? : Option ImportOrigin := none
   deriving Repr, Inhabited
 
-instance : ToJson ImportArtifacts := ⟨(toJson ·.toArrays)⟩
-instance : FromJson ImportArtifacts := ⟨(.ofArrays <$> fromJson? ·)⟩
+def ImportArtifacts.ofArrays (toArrays : Array (Array System.FilePath)) : ImportArtifacts := { toArrays }
+
+instance : ToJson ImportArtifacts := ⟨fun arts =>
+  if arts.contrib?.isNone && arts.origin?.isNone then toJson arts.toArrays
+  else Json.mkObj <| [("arts", toJson arts.toArrays)] ++
+    (arts.contrib?.map fun c => [("contrib", toJson c)]).getD [] ++
+    (arts.origin?.map fun o => [("origin", toJson o)]).getD []⟩
+
+instance : FromJson ImportArtifacts := ⟨fun j => match j with
+  | .arr _ => .ofArrays <$> fromJson? j
+  | _ => return {
+      toArrays := ← j.getObjValAs? _ "arts"
+      contrib? := ← j.getObjValAs? (Option System.FilePath) "contrib"
+      origin? := ← j.getObjValAs? (Option ImportOrigin) "origin" }⟩
+
+/--
+The entry {lit}`arts` with each path of an {name}`ImportOrigin.toolchain` entry, which is relative to the toolchain's
+{lit}`lib/lean`, put under {lit}`libDir`, the {lit}`lib/lean` of the toolchain that loads them. Fails on an absolute
+path there: it would not name a file of that toolchain.
+-/
+def ImportArtifacts.resolveToolchain (libDir : System.FilePath) (arts : ImportArtifacts) :
+    Except String ImportArtifacts := do
+  unless arts.origin? == some .toolchain do return arts
+  let under (p : System.FilePath) : Except String System.FilePath :=
+    if p.isAbsolute then throw s!"the toolchain file {p} of an import is not relative to the toolchain's lib/lean"
+    else return libDir / p
+  return { arts with
+    toArrays := ← arts.toArrays.mapM (·.mapM under)
+    contrib? := ← arts.contrib?.mapM under }
 
 def ImportArtifacts.olean? (arts : ImportArtifacts) : Option System.FilePath :=
   arts.toArrays[0]?.bind (·[0]?)
@@ -209,11 +263,62 @@ structure ModuleSetup where
   plugins : Array Plugin := #[]
   /-- Additional options for the module. -/
   options : LeanOptions := {}
-  deriving Repr, Inhabited, ToJson, FromJson
+  /--
+  Whether {lit}`importArts` names every module the compile loads: the transitive closure of its imports, the
+  toolchain's modules and {lit}`Init`'s implicit import included, each entry with its {lit}`origin?`.
+  Then a module it does not name fails the compile, where without it the loader finds that module through the search
+  path ({lit}`LEAN_PATH`, which a build's library directories can shadow).
+  -/
+  importArtsComplete : Bool := false
+  /--
+  With {lit}`importArtsComplete`, {lean}`some true`: {lit}`importArts` names every module of the workspace that the
+  compile loads, and none of the toolchain's. A module it does not name is the toolchain's: the loader takes it by its
+  name from the {lit}`lib/lean` of the {lit}`lean` that runs, never from the search path, and fails when that
+  directory has no {lit}`.olean` of it. The writer (Lake) binds the toolchain by its identity, not by a list of its
+  files. {lean}`none` (left out of the JSON) is {lean}`false`.
+  -/
+  toolchainByName? : Option Bool := none
+  deriving Repr, Inhabited, ToJson
 
-/-- Load a {lean}`ModuleSetup` from a JSON file. -/
-def ModuleSetup.load (path : System.FilePath) : IO ModuleSetup := do
-  let contents ← IO.FS.readFile path
+/-- Whether the setup names only the workspace's modules and the loader takes the others from the toolchain by name
+({lit}`ModuleSetup.toolchainByName?`). -/
+def ModuleSetup.toolchainByName (s : ModuleSetup) : Bool :=
+  s.importArtsComplete && s.toolchainByName? == some true
+
+/-- A setup's JSON, as {name}`ModuleSetup`'s {name}`ToJson` writes it; {lit}`importArtsComplete` may be left out, and
+then is {lean}`false`. -/
+instance : FromJson ModuleSetup := ⟨fun j => do
+  let field {α : Type} [FromJson α] (k : String) : Except String α :=
+    (j.getObjValAs? α k).mapError (s!"ModuleSetup.{k}: " ++ ·)
+  let complete : Option Bool ← field "importArtsComplete"
+  return {
+    name := ← field "name"
+    package? := ← field "package"
+    isModule := ← field "isModule"
+    imports? := ← field "imports"
+    importArts := ← field "importArts"
+    dynlibs := ← field "dynlibs"
+    plugins := ← field "plugins"
+    options := ← field "options"
+    importArtsComplete := complete.getD false
+    toolchainByName? := ← field "toolchainByName" }⟩
+
+/--
+The setup {lit}`s` with the paths of its {lit}`toolchain` entries put under {lit}`libDir`, the {lit}`lib/lean` of the
+toolchain that loads them ({lit}`ImportArtifacts.resolveToolchain`).
+-/
+def ModuleSetup.resolveToolchainArts (libDir : System.FilePath) (s : ModuleSetup) : Except String ModuleSetup := do
+  let mut arts : NameMap ImportArtifacts := {}
+  for (n, a) in s.importArts do
+    arts := arts.insert n (← a.resolveToolchain libDir)
+  return { s with importArts := arts }
+
+/-- The {lean}`ModuleSetup` that {lean}`contents`, the text of the JSON file {lean}`path`, holds. -/
+def ModuleSetup.ofText (path : System.FilePath) (contents : String) : IO ModuleSetup :=
   match Json.parse contents >>= fromJson? with
   | .ok info => pure info
   | .error msg => throw <| IO.userError s!"failed to load header from {path}: {msg}"
+
+/-- Load a {lean}`ModuleSetup` from a JSON file. -/
+def ModuleSetup.load (path : System.FilePath) : IO ModuleSetup := do
+  ofText path (← IO.FS.readFile path)

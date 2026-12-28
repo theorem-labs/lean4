@@ -58,7 +58,7 @@ def saveConst (declName : Name) : M Unit := do
 
 /-- Returns `true` if `declName` is in the module being compiled. -/
 def inCurrentModule (declName : Name) : CoreM Bool := do
-  return ((← getEnv).getModuleIdxFor? declName).isNone
+  return ((← getEnv).getModuleHandleFor? declName).isNone
 
 def isEligible (declName : Name) : M Bool := do
   if declName.hasMacroScopes then

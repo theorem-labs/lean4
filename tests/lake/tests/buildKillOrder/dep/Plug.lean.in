@@ -1,0 +1,12 @@
+import Lean
+open Lean Elab Term
+
+/-! The plugin of version @V@ (`row.sh` writes `Plug.lean` from this file). -/
+
+/-- The bytes of the plugin's shared library hold this tag. -/
+def versionTag : String := "plug-version-@V@"
+
+def version : Nat := @V@
+
+/-- The version of the plugin library that the elaborator runs from. -/
+elab "plug_version" : term => return mkNatLit version

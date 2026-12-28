@@ -7,6 +7,7 @@ module
 prelude
 public import Lean.Attributes
 import Lean.Util.CollectLevelParams
+import all Lean.Environment  -- for the raw state reader of the class readers below
 public section
 namespace Lean
 
@@ -75,12 +76,16 @@ builtin_initialize classExtension : SimplePersistentEnvExtension ClassEntry Clas
   }
 
 /-- Return `true` if `n` is the name of type class in the given environment. -/
+@[noinline]
 def isClass (env : Environment) (n : Name) : Bool :=
-  (classExtension.getState env).outParamMap.contains n
+  -- usage selector: privateConst; class: exact
+  noteSigPrivate n <| (PersistentEnvExtension.getStateRaw classExtension env).2.get.outParamMap.contains n
 
 /-- If `declName` is a class, return the position of its `outParams`. -/
+@[noinline]
 def getOutParamPositions? (env : Environment) (declName : Name) : Option (Array Nat) :=
-  (classExtension.getState env).outParamMap.find? declName
+  -- usage selector: privateConst; class: exact
+  noteSigPrivate declName <| (PersistentEnvExtension.getStateRaw classExtension env).2.get.outParamMap.find? declName
 
 /-- Return `true` if the given `declName` is a type class with output parameters. -/
 def hasOutParams (env : Environment) (declName : Name) : Bool :=
@@ -89,8 +94,11 @@ def hasOutParams (env : Environment) (declName : Name) : Bool :=
   | none => false
 
 /-- If `declName` is a class, return the positions of universe level parameters that only appear in output parameter types. -/
+@[noinline]
 def getOutLevelParamPositions? (env : Environment) (declName : Name) : Option (Array Nat) :=
-  (classExtension.getState env).outLevelParamMap.find? declName
+  -- usage selector: privateConst; class: exact
+  noteSigPrivate declName <|
+    (PersistentEnvExtension.getStateRaw classExtension env).2.get.outLevelParamMap.find? declName
 
 /--
   Auxiliary function for collection the position class `outParams`, and

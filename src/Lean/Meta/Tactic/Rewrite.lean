@@ -45,6 +45,15 @@ def _root_.Lean.MVarId.rewrite (mvarId : MVarId) (e : Expr) (heq : Expr)
             throwError "Invalid rewrite argument: The pattern to be substituted is a metavariable (`{lhs}`) in this equality{indentExpr heqType}"
           let e ← instantiateMVars e
           let eAbst ← withConfig (fun oldConfig => { config, oldConfig with }) <| kabstract e lhs config.occs
+          /- Only when no occurrence is found: a module can have two equal matchers for one `match`,
+          a private and a public one, where a non-module file has one, so a pattern built with one of
+          them does not find the other. -/
+          let eAbst ← if eAbst.hasLooseBVars then pure eAbst else do
+            let eAbst ← withConfig (fun oldConfig => { config, oldConfig with }) <|
+              kabstractEqualMatchers e lhs config.occs
+            if eAbst.hasLooseBVars then
+              trace[Meta.Tactic.rewrite.equalMatchers] "found the pattern only with a module's equal matchers{indentExpr lhs}"
+            pure eAbst
           unless eAbst.hasLooseBVars do
             let (tgt, pat) ← withConfig (fun oldConfig => { config, oldConfig with }) <|
               addPPExplicitToExposeDiff e lhs
@@ -101,5 +110,7 @@ def _root_.Lean.MVarId.rewrite (mvarId : MVarId) (e : Expr) (heq : Expr)
       cont heq heqType
     | none =>
       cont heq heqType
+
+builtin_initialize registerTraceClass `Meta.Tactic.rewrite.equalMatchers
 
 end Lean.Meta

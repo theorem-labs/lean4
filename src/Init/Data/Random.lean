@@ -138,6 +138,7 @@ state.
 This state can be seeded using `IO.setRandSeed`.
 -/
 def IO.rand (lo hi : Nat) : BaseIO Nat := do
+  IO.observeBoundary "random" "IO.rand"
   let gen ← IO.stdGenRef.get
   let (r, gen) := randNat gen lo hi
   IO.stdGenRef.set gen

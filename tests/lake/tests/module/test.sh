@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 source ../common.sh
 
+# A module whose trace changed goes to the decision, which keeps it if it used nothing that changed, as every importer
+# here (none declares anything). A rebuild check then asks for either a compile or a keep (`Kept M (N questions hold)`
+# with `-v`), which the decision makes only when the module's trace changed.
+# test_rebuilt MOD: building MOD compiles it, or the decision keeps it
+test_rebuilt() {
+  if lake_out build "$1" -v; then rc=$?; else rc=$?; fi
+  if ! grep -qF "Built $1" produced.out; then
+    match_text "Kept $1 (" produced.out
+  else
+    match_text "Built $1" produced.out
+  fi
+  return $rc
+}
+
 ./clean.sh
 
 # ---
@@ -27,62 +41,82 @@ test_run build ErrorTest.CrossPackageImportAll
 # Test cross-package `import all` is allowed when `allowImportAll = true` is set
 test_run build Test.CrossPackageImportAll
 
-# Tests importing of a module's private segment
+# Tests importing of a module's private segment. Each check names the files of `Test.Generated.Module` by their path
+# under the build directory (`Generated/Module.*`): the setup also lists the toolchain's imports, among them
+# `Init/Grind/Module.olean.private`, which a bare `Module.olean.private` matches.
 # should not not be imported by a plain `import` in a module
 test_run build Test.Module.Import
-test_cmd_fails grep -F "TModule.olean.private" .lake/build/ir/Test/Module/Import.setup.json
+test_exp -f .lake/build/ir/Test/Module/Import.setup.json
+test_cmd_fails grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/Import.setup.json
 test_run build Test.Module.PublicImport
-test_cmd_fails grep -F "Module.olean.private" .lake/build/ir/Test/Module/PublicImport.setup.json
+test_exp -f .lake/build/ir/Test/Module/PublicImport.setup.json
+test_cmd_fails grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/PublicImport.setup.json
 # should be imported by an `import all` in a module
 test_run build Test.Module.ImportAll
-test_cmd grep -F "Module.olean.private" .lake/build/ir/Test/Module/ImportAll.setup.json
+test_cmd grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/ImportAll.setup.json
 # including promoted imports
 test_run build Test.Module.PromoteImport
-test_cmd grep -F "Module.olean.private" .lake/build/ir/Test/Module/PromoteImport.setup.json
+test_cmd grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/PromoteImport.setup.json
 test_run build Test.Module.PromoteTransImport
-test_cmd grep -F "Module.olean.private" .lake/build/ir/Test/Module/PromoteTransImport.setup.json
+test_cmd grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/PromoteTransImport.setup.json
 # an `import all` should not be demoted by a `meta import`
 # and `meta import` should still propagate through transitive imports
 test_run build Test.Module.PromoteMetaImport
 test_cmd grep -F "ImportImport.olean.private" .lake/build/ir/Test/Module/PromoteMetaImport.setup.json
-test_cmd grep -F "Module.ir" .lake/build/ir/Test/Module/PromoteMetaImport.setup.json
+test_cmd grep -F "Generated/Module.ir" .lake/build/ir/Test/Module/PromoteMetaImport.setup.json
 # an `import all` of a module should not block a later transitive `meta import` of it
 # from propagating meta reachability to that module's own non-exported imports
 test_run build Test.Module.MetaRevisitAll
 test_cmd grep -F "ImportImport.olean.private" .lake/build/ir/Test/Module/MetaRevisitAll.setup.json
-test_cmd grep -F "Module.olean" .lake/build/ir/Test/Module/MetaRevisitAll.setup.json
+test_cmd grep -F "Generated/Module.olean" .lake/build/ir/Test/Module/MetaRevisitAll.setup.json
 # and likewise when the `import all` is itself transitive
 test_run build Test.Module.MetaRevisitTransAll
-test_cmd grep -F "Module.olean" .lake/build/ir/Test/Module/MetaRevisitTransAll.setup.json
+test_cmd grep -F "Generated/Module.olean" .lake/build/ir/Test/Module/MetaRevisitTransAll.setup.json
 # should be imported by a non-module
 test_run build Test.NonModule.Import
-test_cmd grep -F "Module.olean.private" .lake/build/ir/Test/NonModule/Import.setup.json
+test_cmd grep -F "Generated/Module.olean.private" .lake/build/ir/Test/NonModule/Import.setup.json
+# and so should every module that a non-module reaches through other imports, also a module's private import
+test_run build Test.NonModule.ImportModuleImport
+test_cmd grep -F "Generated/Module.olean.private" .lake/build/ir/Test/NonModule/ImportModuleImport.setup.json
 # should not be imported by a module transitive import of a private `import all`
 test_run build Test.Module.ImportImportAll
-test_cmd_fails grep -F "Module.olean.private" .lake/build/ir/Test/Module/ImportImportAll.setup.json
+test_exp -f .lake/build/ir/Test/Module/ImportImportAll.setup.json
+test_cmd_fails grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/ImportImportAll.setup.json
 # should not be imported by an `import all` of a private module `import`
 test_run build Test.Module.ImportAllImport
-test_cmd_fails grep -F "Module.olean.private" .lake/build/ir/Test/Module/ImportAllImport.setup.json
+test_exp -f .lake/build/ir/Test/Module/ImportAllImport.setup.json
+test_cmd_fails grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/ImportAllImport.setup.json
+# nor by a `meta import` of a module that has it by `import all`: the `meta import` reaches it, at the public level, as
+# the `import all` does not pass on through an import that is not one
+test_run build Test.Module.MetaImportImportAll
+test_cmd grep -F "Generated/Module.ir" .lake/build/ir/Test/Module/MetaImportImportAll.setup.json
+test_cmd_fails grep -F "Generated/Module.olean.private" .lake/build/ir/Test/Module/MetaImportImportAll.setup.json
 
 # Tests that the transitive module import of a private import does not include its artifacts
 test_run build Test.Module.ImportImport
-test_cmd_fails grep -F "Module.olean" .lake/build/ir/Test/Module/ImportImport.setup.json
+test_exp -f .lake/build/ir/Test/Module/ImportImport.setup.json
+test_cmd_fails grep -F "Generated/Module.olean" .lake/build/ir/Test/Module/ImportImport.setup.json
 
 # Tests that `meta import` properly includes transitive import artifacts
 # IR should be included for a transitive `public meta import`
 test_run build Test.Module.ImportPublicMetaImport
-test_cmd grep -F "Module.ir" .lake/build/ir/Test/Module/ImportPublicMetaImport.setup.json
+test_cmd grep -F "Generated/Module.ir" .lake/build/ir/Test/Module/ImportPublicMetaImport.setup.json
+# and for the private imports of a module that a transitive `public meta import` reaches: the `meta import` passes
+# its requirement on beyond the importer's direct imports
+test_run build Test.Module.ImportPublicMetaImportImport
+test_cmd grep -F "Generated/Module.olean" .lake/build/ir/Test/Module/ImportPublicMetaImportImport.setup.json
 # IR should be included for private imports of a `meta import`ed module
 # https://github.com/leanprover/lean4/issues/13419
 test_run build Test.Module.MetaImportImport
-test_cmd grep -F "Module.ir" .lake/build/ir/Test/Module/MetaImportImport.setup.json
+test_cmd grep -F "Generated/Module.ir" .lake/build/ir/Test/Module/MetaImportImport.setup.json
 # IR should be included when a module is re-visited with `needsMeta`
 # (reached via both a non-meta and a meta path)
 test_run build Test.Module.MetaRevisit
-test_cmd grep -F "Module.ir" .lake/build/ir/Test/Module/MetaRevisit.setup.json
+test_cmd grep -F "Generated/Module.ir" .lake/build/ir/Test/Module/MetaRevisit.setup.json
 # IR should not be included for a transitive private `meta import`
 test_run build Test.Module.ImportMetaImport
-test_cmd_fails grep -F "Module.ir" .lake/build/ir/Test/Module/ImportMetaImport.setup.json
+test_exp -f .lake/build/ir/Test/Module/ImportMetaImport.setup.json
+test_cmd_fails grep -F "Generated/Module.ir" .lake/build/ir/Test/Module/ImportMetaImport.setup.json
 
 # Build all tests before making an edit
 test_run build
@@ -95,18 +129,18 @@ test_out "Built Test.Generated.Module" build Test.Generated.Module -v
 new_hash=$(cat .lake/build/lib/lean/Test/Generated/Module.olean.hash)
 test_exp $old_hash != $new_hash
 # should trigger a rebuild on a module direct `import`
-test_out "Built Test.Module.Import" build Test.Module.Import -v
-test_out "Built Test.Module.PublicImport" build Test.Module.PublicImport -v
+test_rebuilt Test.Module.Import
+test_rebuilt Test.Module.PublicImport
 # should trigger a rebuild on a direct `import all`
-test_out "Built Test.Module.ImportAll" build Test.Module.ImportAll -v
+test_rebuilt Test.Module.ImportAll
 # should trigger a rebuild for a non-module direct import
-test_out "Built Test.NonModule.Import" build Test.NonModule.Import -v
+test_rebuilt Test.NonModule.Import
 # should not trigger a rebuild on a module transitive private `import`
 test_run build Test.Module.ImportImport --no-build
 # should trigger a rebuild on an `import all` of a transitive private `import`
-test_out "Built Test.Module.ImportAllImport" build Test.Module.ImportAllImport -v
+test_rebuilt Test.Module.ImportAllImport
 # should trigger a rebuild for a non-module transitive import
-test_out "Built Test.NonModule.ImportModuleImport" build Test.NonModule.ImportModuleImport -v
+test_rebuilt Test.NonModule.ImportModuleImport
 
 # Build all tests before making an edit
 test_run build
@@ -124,17 +158,17 @@ test_exp $old_hash != $new_hash
 # should not trigger a rebuild on a module direct `import`
 test_run build Test.Module.Import Test.Module.PublicImport --no-build
 # should trigger a rebuild on a direct `import all`
-test_out "Built Test.Module.ImportAll" build Test.Module.ImportAll -v
-test_out "Built Test.Module.PromoteImport" build Test.Module.PromoteImport -v
+test_rebuilt Test.Module.ImportAll
+test_rebuilt Test.Module.PromoteImport
 # should trigger a rebuild for a non-module direct import
-test_out "Built Test.NonModule.Import" build Test.NonModule.Import -v
+test_rebuilt Test.NonModule.Import
 # should not trigger a rebuild on an `import all` of a transitive private `import`
 test_run build Test.Module.ImportAllImport --no-build
 # should trigger a rebuild on an `import all` of a transitive private `import all`
-test_out "Built Test.Module.ImportAllImportAll" build Test.Module.ImportAllImportAll -v
-test_out "Built Test.Module.PromoteTransImport" build Test.Module.PromoteTransImport -v
+test_rebuilt Test.Module.ImportAllImportAll
+test_rebuilt Test.Module.PromoteTransImport
 # should trigger a rebuild for a non-module transitive import
-test_out "Built Test.NonModule.ImportModuleImport" build Test.NonModule.ImportModuleImport -v
+test_rebuilt Test.NonModule.ImportModuleImport
 
 # Build all tests before making an edit
 test_run build
@@ -149,11 +183,11 @@ test_exp $old_hash != $new_hash
 # should not trigger a rebuild on a direct module `import`
 test_run build Test.Module.Import Test.Module.PublicImport --no-build
 # should trigger a rebuild on a direct `import all`
-test_out "Built Test.Module.ImportAll" build Test.Module.ImportAll -v
+test_rebuilt Test.Module.ImportAll
 # should trigger a rebuild for a non-module direct import
-test_out "Built Test.NonModule.Import" build Test.NonModule.Import -v
+test_rebuilt Test.NonModule.Import
 # should trigger a rebuild for a non-module transitive import
-test_out "Built Test.NonModule.ImportModuleImport" build Test.NonModule.ImportModuleImport -v
+test_rebuilt Test.NonModule.ImportModuleImport
 
 # Build all tests before making an edit
 test_run build
@@ -171,26 +205,26 @@ test_exp $old_hash != $new_hash
 # should not trigger a rebuild on a direct module `import`
 test_run build Test.Module.Import Test.Module.PublicImport --no-build
 # should trigger a rebuild on a direct `meta import`
-test_out "Built Test.Module.MetaImport" build Test.Module.MetaImport -v
-test_out "Built Test.Module.PublicMetaImport" build Test.Module.PublicMetaImport -v
+test_rebuilt Test.Module.MetaImport
+test_rebuilt Test.Module.PublicMetaImport
 # should trigger a rebuild on a `meta import` of a transitive `public import`
-test_out "Built Test.Module.MetaImportPublicImport" build Test.Module.MetaImportPublicImport -v
+test_rebuilt Test.Module.MetaImportPublicImport
 # should trigger a rebuild on a `meta import` of a transitive private `import`
-test_out "Built Test.Module.MetaImportImport" build Test.Module.MetaImportImport -v
+test_rebuilt Test.Module.MetaImportImport
 # should trigger a rebuild on module transitive import of a `public meta import`
-test_out "Built Test.Module.ImportPublicMetaImport" build Test.Module.ImportPublicMetaImport -v
+test_rebuilt Test.Module.ImportPublicMetaImport
 # should not trigger a rebuild on module transitive import of a private `meta import`
 test_run build Test.Module.ImportMetaImport --no-build
 # should trigger a rebuild on a direct `import all`
-test_out "Built Test.Module.ImportAll" build Test.Module.ImportAll -v
+test_rebuilt Test.Module.ImportAll
 # should not trigger a rebuild on an `import all` of a transitive private `import`
 test_run build Test.Module.ImportAllImport --no-build
 # should trigger a rebuild on a `import all` of a private `meta import`
-test_out "Built Test.Module.ImportAllMetaImport" build Test.Module.ImportAllMetaImport -v
+test_rebuilt Test.Module.ImportAllMetaImport
 # should trigger a rebuild for a non-module direct import
-test_out "Built Test.NonModule.Import" build Test.NonModule.Import -v
+test_rebuilt Test.NonModule.Import
 # should trigger a rebuild for a non-module transitive import
-test_out "Built Test.NonModule.ImportModuleImport" build Test.NonModule.ImportModuleImport -v
+test_rebuilt Test.NonModule.ImportModuleImport
 
 # Cleanup
 rm -f produced*

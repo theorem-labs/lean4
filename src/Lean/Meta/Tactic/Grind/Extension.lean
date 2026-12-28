@@ -6,6 +6,8 @@ Authors: Leonardo de Moura
 module
 prelude
 public import Lean.Meta.Tactic.Grind.Theorems
+public import Lean.Util.ModuleUsage.TreeRegistry
+import Lean.Util.UsedByChecks
 public section
 namespace Lean.Meta.Grind
 
@@ -189,8 +191,10 @@ def ExtensionState.addEntry (s : ExtensionState) (e : Entry) : ExtensionState :=
   | .ematch thm => { s with ematch := s.ematch.insert thm }
   | .inj thm => { s with inj := s.inj.insert thm }
 
-def mkExtension (name : Name := by exact decl_name%) : IO Extension :=
-  registerSimpleScopedEnvExtension {
+/-- `mkExtension`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function the
+import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+private builtin_initialize grindRegistration : FixedRegistration Name Extension ←
+  fixScopedRegistration fun name => SimpleScopedEnvExtension.Descr.toScoped {
     name     := name
     initial  := {}
     addEntry := ExtensionState.addEntry
@@ -205,6 +209,13 @@ def mkExtension (name : Name := by exact decl_name%) : IO Extension :=
       if isPrivateName declName then ⟨none, none, some e⟩
       else .uniform (some e)
   }
+
+/-- The extension of a grind set, registered as indexed (LINUX-4034). A workspace's set keeps its precision
+(`grindRegistration`). -/
+@[noinline, nospecialize]
+def mkExtension (name : Name := by exact decl_name%) : IO Extension := do
+  ModuleUsage.registerIndexedExtension { name }
+  grindRegistration.register name
 
 /--
 `grind` is parametrized by a collection of `ExtensionState`. The motivation is to allow

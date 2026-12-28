@@ -1,0 +1,11 @@
+diff --git a/src/lake/Lake/CLI/Serve.lean b/src/lake/Lake/CLI/Serve.lean
+--- a/src/lake/Lake/CLI/Serve.lean
++++ b/src/lake/Lake/CLI/Serve.lean
+@@ -63,6 +63,7 @@
+       Please restart the server after fixing the error above.\n"
+     return 1
+   else
++    let loadConfig := {loadConfig with lakeEnv.enableArtifactCache? := some false}
+     let some ws ← loadWorkspace loadConfig |>.toBaseIO buildConfig.toLogConfig
+       | eprint! "Failed to load the Lake workspace.\n"
+         return 1

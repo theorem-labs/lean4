@@ -165,6 +165,8 @@ instance : Coe SuggestionText Suggestion where
 /--
 A packet of information about a "Try this" suggestion
 that we store in the infotree for the associated code action to retrieve.
+
+Custom info consumers should use `tryThisInfos` to include deferred error-hint suggestions.
 -/
 structure TryThisInfo : Type where
   /-- Suggestion edit as it will be applied to the editor document. -/
@@ -178,6 +180,32 @@ structure TryThisInfo : Type where
   -/
   suggestion : Suggestion
   deriving TypeName
+
+/--
+Deferred suggestions from an error hint that `MessageData.deferredHint` makes. The producer runs when
+a consumer reads the suggestions, not when elaboration constructs an error that it may discard.
+
+Use `tryThisInfos` to read custom info values containing either eager or deferred suggestions.
+-/
+structure LazyTryThisInfo where
+  get : BaseIO (Array TryThisInfo)
+  deriving TypeName
+
+/-- Reads eager or deferred "Try this" suggestions from a custom info value. -/
+def tryThisInfos (value : Dynamic) : BaseIO (Array TryThisInfo) := do
+  if let some info := value.get? TryThisInfo then
+    return #[info]
+  if let some info := value.get? LazyTryThisInfo then
+    return ← info.get
+  return #[]
+
+/--
+The tag of a hint that `MessageData.deferredHint` or `MessageData.deferredHint'` makes: a lazy
+message that makes the hint each time it is read. The hint can hold
+suggestion widgets, whose editor ranges `Language.Lean.PosShift.mapMessageData` moves; it leaves
+the content of other lazy messages as it is.
+-/
+def deferredHintTag : Name := `Lean.Meta.Tactic.TryThis.deferredHint
 
 /-! # Formatting -/
 

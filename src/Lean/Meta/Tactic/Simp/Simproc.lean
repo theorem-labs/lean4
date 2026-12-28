@@ -8,6 +8,8 @@ module
 prelude
 public import Lean.Compiler.InitAttr
 public import Lean.Meta.Tactic.Simp.Types
+import Lean.Util.UsedByChecks
+import Lean.Util.ModuleUsage.TreeRegistry
 
 public section
 
@@ -47,7 +49,7 @@ def SimprocDecl.lt (decl₁ decl₂ : SimprocDecl) : Bool :=
   Name.quickLt decl₁.declName decl₂.declName
 
 builtin_initialize simprocDeclExt : PersistentEnvExtension SimprocDecl SimprocDecl SimprocDeclExtState ←
-  registerPersistentEnvExtension {
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, pureImport := some true }) {
     mkInitial       := return { builtin := (← builtinSimprocDeclsRef.get).keys }
     addImportedFn   := fun _ => return { builtin := (← builtinSimprocDeclsRef.get).keys }
     addEntryFn      := fun s d => { s with newEntries := s.newEntries.insert d.declName d.keys }
@@ -58,7 +60,7 @@ builtin_initialize simprocDeclExt : PersistentEnvExtension SimprocDecl SimprocDe
 
 def getSimprocDeclKeys? (declName : Name) : CoreM (Option (Array SimpTheoremKey)) := do
   let env ← getEnv
-  let keys? ← match env.getModuleIdxFor? declName with
+  let keys? ← match env.getModuleHandleFor? declName with
     | some modIdx => do
       let some decl := (simprocDeclExt.getModuleEntries env modIdx).binSearch { declName, keys := #[] } SimprocDecl.lt
         | pure none
@@ -97,7 +99,7 @@ def registerBuiltinDSimproc (declName : Name) (key : Array SimpTheoremKey) (proc
 
 def registerSimproc (declName : Name) (keys : Array SimpTheoremKey) : CoreM Unit := do
   let env ← getEnv
-  unless (env.getModuleIdxFor? declName).isNone do
+  unless (env.getModuleHandleFor? declName).isNone do
     throwError "Invalid simproc declaration `{.ofConstName declName}`: This function is declared in an imported module"
   if (← isSimproc declName) then
     throwError "Invalid simproc declaration `{.ofConstName declName}`: This simproc has already been declared"
@@ -221,14 +223,36 @@ def SimprocEntry.tryD (s : SimprocEntry) (numExtraArgs : Nat) (e : Expr) : SimpM
   | .inr proc => return (← proc e).addExtraArgs extraArgs
 
 /--
+Records each candidate in `cs` from position `i` as returned by a retrieval on the tree `tree` (`noteTreeReturned`,
+for the self-check of reads by key), and each one that `erased` does not hold as a simproc that runs
+(`noteSimprocTried`): its code decides the step even when it declines, and may read the simp context. The candidates
+after the one that rewrites are recorded too, which only makes the usage data select more. Called once per retrieval
+(`simprocCore`, `dsimprocCore`), so their loops stay the stock code with the stock cell reuse; it allocates nothing.
+-/
+@[noinline] private partial def noteSimprocsTried (tree : UInt64) (erased : @& PHashSet Name) (i : Nat)
+    (cs : Array (SimprocEntry × Nat)) : Array (SimprocEntry × Nat) :=
+  if h : i < cs.size then
+    let n := cs[i].1.declName
+    let cs := noteTreeReturned tree n cs
+    let cs := if erased.contains n then cs else noteSimprocTried n cs
+    noteSimprocsTried tree erased (i + 1) cs
+  else
+    cs
+
+/--
 Runs the applicable simprocs in `s` on `e`, and returns as soon as one of them rewrites `e`.
 
 We must not keep going with the remaining candidates: they were selected for `e`, and the number of
 extra arguments recorded for each of them only makes sense for `e`. The simplifier looks up
 candidates afresh when it revisits the rewritten expression.
+
+`usageTree` is the tree `s` is (`Lean.usageTreeId`: a simproc set's `pre` or `post` trie, `0` for a set built in this
+module): the usage data records each index query with it (LINUX-4034).
 -/
-def simprocCore (post : Bool) (s : SimprocTree) (erased : PHashSet Name) (e : Expr) : SimpM Step := do
-  let candidates ← withSimpIndexConfig <| s.getMatchWithExtra e
+def simprocCore (post : Bool) (s : SimprocTree) (erased : PHashSet Name) (e : Expr) (usageTree : UInt64 := 0) :
+    SimpM Step := do
+  let candidates ← withSimpIndexConfig <| s.getMatchWithExtraIn e usageTree
+  let candidates := noteSimprocsTried usageTree erased 0 candidates
   if candidates.isEmpty then
     let tag := if post then "post" else "pre"
     trace[Debug.Meta.Tactic.simp] "no {tag}-simprocs found for {e}"
@@ -247,8 +271,10 @@ def simprocCore (post : Bool) (s : SimprocTree) (erased : PHashSet Name) (e : Ex
     return .continue
 
 /-- Similar to `simprocCore`, but for `DSimproc`s. -/
-def dsimprocCore (post : Bool) (s : SimprocTree) (erased : PHashSet Name) (e : Expr) : SimpM DStep := do
-  let candidates ← withSimpIndexConfig <| s.getMatchWithExtra e
+def dsimprocCore (post : Bool) (s : SimprocTree) (erased : PHashSet Name) (e : Expr) (usageTree : UInt64 := 0) :
+    SimpM DStep := do
+  let candidates ← withSimpIndexConfig <| s.getMatchWithExtraIn e usageTree
+  let candidates := noteSimprocsTried usageTree erased 0 candidates
   if candidates.isEmpty then
     let tag := if post then "post" else "pre"
     trace[Debug.Meta.Tactic.simp] "no {tag}-simprocs found for {e}"
@@ -279,7 +305,7 @@ def SimprocsArray.erase (ss : SimprocsArray) (declName : Name) : SimprocsArray :
   ss.map fun s => s.erase declName
 
 def SimprocsArray.isErased (ss : SimprocsArray) (declName : Name) : Bool :=
-  ss.any fun s => s.erased.contains declName
+  noteTreeName declName (ss.any fun s => s.erased.contains declName)
 
 def simprocArrayCore (post : Bool) (ss : SimprocsArray) (e : Expr) : SimpM Step := do
   let mut found := false
@@ -287,7 +313,8 @@ def simprocArrayCore (post : Bool) (ss : SimprocsArray) (e : Expr) : SimpM Step 
   let mut proof? : Option Expr := none
   let mut cache := true
   for s in ss do
-    match (← simprocCore (post := post) (if post then s.post else s.pre) s.erased e) with
+    match (← simprocCore (post := post) (if post then s.post else s.pre) s.erased e
+        (usageTree := usageTreeId s.usageTree (if post then 1 else 0))) with
     | .visit r => return .visit (← mkEqTransOptProofResult proof? cache r)
     | .done r =>  return .done (← mkEqTransOptProofResult proof? cache r)
     | .continue none => pure ()
@@ -305,7 +332,8 @@ def dsimprocArrayCore (post : Bool) (ss : SimprocsArray) (e : Expr) : SimpM DSte
   let mut found := false
   let mut e  := e
   for s in ss do
-    match (← dsimprocCore (post := post) (if post then s.post else s.pre) s.erased e) with
+    match (← dsimprocCore (post := post) (if post then s.post else s.pre) s.erased e
+        (usageTree := usageTreeId s.usageTree (if post then 1 else 0))) with
     | .visit eNew => return .visit eNew
     | .done eNew =>  return .done eNew
     | .continue none => pure ()
@@ -338,14 +366,16 @@ def userPostDSimprocs (s : SimprocsArray) : DSimproc := fun e => do
   unless simprocs.get (← getOptions) do return .continue
   dsimprocArrayCore (post := true) s e
 
-def mkSimprocExt (name : Name := by exact decl_name%) (ref? : Option (IO.Ref Simprocs)) : IO SimprocExtension :=
+def mkSimprocExt (name : Name := by exact decl_name%) (ref? : Option (IO.Ref Simprocs)) : IO SimprocExtension := do
+  ModuleUsage.registerIndexedExtension { name }
   registerScopedEnvExtension {
     name          := name
+    -- the tag the usage data records this set's queries with, kept by every update of the state (LINUX-4034)
     mkInitial     :=
       if let some ref := ref? then
-        ref.get
+        return { (← ref.get) with usageTree := usageTreeTag name }
       else
-        return {}
+        return { usageTree := usageTreeTag name }
     ofOLeanEntry  := fun _ => toSimprocEntry
     toOLeanEntry  := fun e => e.toSimprocOLeanEntry
     addEntry      := fun s e => s.addCore e.keys e.declName e.post e.proc

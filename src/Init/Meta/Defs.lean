@@ -32,9 +32,23 @@ def version.minor : Nat := version.getMinor ()
 private opaque version.getPatch (u : Unit) : Nat
 def version.patch : Nat := version.getPatch ()
 
-@[extern "lean_get_githash"]
+/-- The git commit the toolchain was built from, as the runtime gives it (`lean_get_githash`,
+`src/runtime/platform.cpp`). Every call records the read for the usage trace (`toolchainInfo`): a compile's result
+can depend on the githash, which the compiler's identity (`compilerDigest`) leaves out. -/
+@[never_extract, extern "lean_get_githash"]
 opaque getGithash (u : Unit) : String
-def githash : String := getGithash ()
+
+/-- The git commit the toolchain was built from. A function, not a constant, so that every read goes through
+`getGithash` and is recorded: `never_extract` keeps a caller's compile from computing a call once as a closed term,
+and `noinline` keeps the call to `getGithash` in this function. -/
+@[never_extract, noinline] def githash (_ : Unit := ()) : String :=
+  -- usage selector: closure; class: exact
+  getGithash ()
+
+/-- Whether the process read the githash before the usage recorder installed its hook (`lean_set_githash_read_hook`,
+`src/runtime/platform.cpp`), as a closed constant that a module initializer computes does. -/
+@[never_extract, extern "lean_githash_read_unhooked"]
+opaque githashReadUnhooked (u : Unit) : Bool
 
 @[extern "lean_version_get_is_release"]
 opaque version.getIsRelease (u : Unit) : Bool
@@ -54,13 +68,15 @@ def versionStringCore :=
       ".")
     (toString version.patch)
 
-def versionString :=
+/-- The version string; for a build that is neither a release nor described, it ends with the githash. A function,
+as `githash` is, so that its read of the githash is recorded on every call. -/
+@[never_extract, noinline] def versionString (_ : Unit := ()) : String :=
   if version.specialDesc ≠ "" then
     String.Internal.append (String.Internal.append versionStringCore "-") version.specialDesc
   else if version.isRelease then
     versionStringCore
   else
-    (String.Internal.append (String.Internal.append versionStringCore ", commit ") githash)
+    (String.Internal.append (String.Internal.append versionStringCore ", commit ") (githash ()))
 
 def origin :=
   "leanprover/lean4"

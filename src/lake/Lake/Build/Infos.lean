@@ -10,6 +10,7 @@ public import Lake.Build.Info
 public import Lake.Config.LeanExe
 public import Lake.Config.ExternLib
 public import Lake.Config.InputFile
+public import Lake.Build.ModuleReads
 meta import all Lake.Build.Data
 
 /-!
@@ -64,6 +65,11 @@ data_type input_dir : InputDir
 public structure ModuleImport extends Import where
   module? : Option Module
 
+/-- A source file's identity, including the status-change time (for `Module.sourceStampFile`). -/
+public def sourceStampIdentity (m : IO.FS.Metadata) : String :=
+  s!"{m.device} {m.inode} {m.byteSize} {m.modified.sec} {m.modified.nsec} \
+    {m.statusChanged.sec} {m.statusChanged.nsec}"
+
 /-- A module's source file path plus its parsed header. -/
 public structure ModuleInput where
   path : FilePath
@@ -84,14 +90,139 @@ builtin_facet imports : Module => Array Module
 public structure ModulePreSetup where
   trace : BuildTrace
   irSigTrace : BuildTrace
+  /--
+  The trace of every input of the module except its imports: the library's extra dependencies
+  (`needs`, `extraDepTargets`), the shared libraries it loads, the platform, the toolchain, the
+  source's contents, the options, the module's name, package and arguments, and the files its last
+  compile read (`reads`). Outputs produced for the same local trace differ only in the imports they
+  were produced against.
+  -/
+  localTrace : BuildTrace
+  /-- Typed action inputs are carried by the library's `needs` trace. -/
+  needsTrace : BuildTrace := .nil
   srcMTime : MTime
+  /-- The hash of the source's contents as Lake read them (see `Module.recFetchInput`). -/
+  srcHash : Hash
+  /-- The source's file stamp (`Lean.Toolchain.stampOf`: device, inode, size, modification and status-change times)
+  when the module's setup was made, before any compile read it; `none` when it could not be read. -/
+  srcStamp? : Option String := none
   srcFile : FilePath
   isModule : Bool
   directImports : Array ModuleImport
-  directImportArts : NameMap ImportArtifacts
   plugins : Array Dynlib
   dynlibs : Array Dynlib
   leanOptions : LeanOptions
+  /--
+  Whether the module's last compile observed only what its key determines (`Lake.ModuleReads`): the record the local
+  trace covers.
+  -/
+  reads : ModuleReads := {}
+  /--
+  Whether a compile of the module records the questions it asks (`--qkeys`). With `LAKE_USAGE_FIRST_QUESTIONS=0`
+  (`Lake.UsageContext.firstQuestions`) only a compile again does: this tree built the module before, so it has a trace
+  or a read record of it. A first compile then writes its contribution record alone: its outputs are reused for the same
+  inputs, and after any edit that reaches it the module compiles once more, with its questions. Taken once in a build,
+  before anything of the module is written, so that every request for the module's compile is one action.
+  -/
+  recordsQuestions : Bool := false
+  /--
+  Whether a compile on the build service that records its questions returns the full trace of them too (`--qtrace`):
+  none, as the build says (`Lake.UsageContext.fullTrace`). A replay takes it from the record that it makes again.
+  -/
+  fullTrace? : Option Bool := none
+  /-- `trace` and `localTrace` before the read record's trace is mixed in (`ModulePreSetup.tracesWith`). -/
+  traceNoReads : BuildTrace := .nil
+  localNoReads : BuildTrace := .nil
+  /-- `traceNoReads` and `localNoReads` before the Lean runtime's trace is mixed in (`ModulePreSetup.withRuntime`). -/
+  traceNoRuntime : BuildTrace := .nil
+  localNoRuntime : BuildTrace := .nil
+  /--
+  The Lean runtime digest (hex) that the key binds: the one the module's compile identity uses (C3; the local runtime
+  as `lean --runtime-digest` measures it), `none` when it cannot be measured (`ModulePreSetup.runtimeKeyTrace`).
+  -/
+  runtime? : Option String := none
+  /-- The value the key of an unmeasured runtime holds (`ModulePreSetup.runtimeKeyTrace`): unique to the Lake process. -/
+  runtimeNonce : String := ""
+  /-- The read record's trace that `trace` and `localTrace` hold (`ModulePreSetup.tracesWith`). -/
+  readsTrace? : Option BuildTrace := none
+  /--
+  Each `input_dir` that the module's library `needs`, with the sorted names of every entry it held (not only the files
+  its filter takes) when Lake took the module's trace, or `none` if it did not exist: the key holds them, so that a
+  compile's listing of exactly that directory is keyed (`Lake.ModuleReads.classify`).
+  -/
+  neededListings : Array (FilePath × Option (Array String)) := #[]
+  /--
+  The files the compile is handed besides its setup and imports, as Lake took them for the key, each with the hash of
+  its bytes then (`none` if Lake could not read it): each file of the library's `needs` (`LeanLib.neededInputFiles`),
+  whose hash the key holds, and each dynlib and plugin it loads, whose job's trace in the key stands for its bytes. The
+  compile is handed exactly these (no file listed again later), and gets no key if one holds other bytes when it runs
+  or after (`Module.buildLean`, `Module.buildRemote`).
+  -/
+  neededFiles : Array (FilePath × Option Hash) := #[]
+  libFiles : Array (FilePath × Option Hash) := #[]
+
+/--
+The module's trace and local trace with the read-record trace `readsTrace?` (`ModuleReads.trace?`) in place of its own:
+`traceNoReads` and `localNoReads`, then `readsTrace?`.
+-/
+public def ModulePreSetup.tracesWith (self : ModulePreSetup) (readsTrace? : Option BuildTrace) :
+    BuildTrace × BuildTrace :=
+  let f (t : BuildTrace) := readsTrace?.elim t t.mix
+  (f self.traceNoReads, f self.localNoReads)
+
+/-- The pre-setup with the read record `reads`, whose trace is `readsTrace?` (`ModuleReads.trace?`), in place of its
+own: its trace and local trace as `tracesWith` makes them. -/
+public def ModulePreSetup.withReads (self : ModulePreSetup) (reads : ModuleReads) (readsTrace? : Option BuildTrace) :
+    ModulePreSetup :=
+  let (trace, localTrace) := self.tracesWith readsTrace?
+  {self with trace, localTrace, reads, readsTrace?}
+
+/--
+The trace of the Lean runtime that a module's key binds (C3; plan task 4.21): the runtime digest its compile identity
+uses (`runtime? = some hex`), or, where the runtime cannot be measured (`none`), `nonce`, a value no other Lake process
+has, so that no saved trace, Lake cache entry or remote mapping matches the key and the module compiles. A compile on
+the build service also binds the SHA-256 of the launcher it runs through (`launcher?`), as its identity does
+(`CompileSpec.launcher?`): whatever the identity binds, the key binds, so neither a saved trace nor a Lake cache entry
+made through one launcher is reused through another. It is one node of the trace, with or without the launcher.
+-/
+public def ModulePreSetup.runtimeKeyTrace (runtime? : Option String) (nonce : String)
+    (launcher? : Option String := none) : BuildTrace :=
+  let launched (key caption : String) : BuildTrace := match launcher? with
+    | some l => .ofHash (pureHash s!"{key} launcher {l}") s!"{caption}, launcher {l}"
+    | none => .ofHash (pureHash key) caption
+  match runtime? with
+  | some d => launched d s!"Lean runtime {d}"
+  | none => launched s!"unmeasured {nonce}" "Lean runtime (unmeasured)"
+
+/--
+**The interface of the module's key to the runtime (plan task 4.21).** The module's input hash (`trace`, and its Lake
+cache key) is a function of the Lean runtime digest that its compile identity uses: this gives the pre-setup with its key
+computed again for the runtime digest `runtime?` (hex; `none` when it cannot be measured) and, for a compile on the
+build service, the launcher's SHA-256 `launcher?`. `traceNoReads` and `localNoReads` become the runtime-free traces
+with `runtimeKeyTrace runtime? nonce launcher?` mixed in, and `trace` and `localTrace` those with the read record's
+trace. `Module.recFetchPreSetup` computes the key with it for the local runtime; a caller that settles on another
+runtime after the route is chosen (the service's pinned runtime and launcher, `Module.fetchRemote`) calls it again
+before any restore or publication, and sets the job's trace to the result's `trace`.
+-/
+public def ModulePreSetup.withRuntime (self : ModulePreSetup) (runtime? : Option String)
+    (launcher? : Option String := none) : ModulePreSetup :=
+  let r := runtimeKeyTrace runtime? self.runtimeNonce launcher?
+  let self := {self with traceNoReads := self.traceNoRuntime.mix r, localNoReads := self.localNoRuntime.mix r, runtime?}
+  let (trace, localTrace) := self.tracesWith self.readsTrace?
+  {self with trace, localTrace}
+
+/--
+Whether the module's read record is known (`Lake.ModuleReads`): the one predicate every path asks before it keeps or
+restores the module across a changed input. A record that is not known (the record of a compile that observed something
+its key does not determine, or a record Lake lost or could not read) keys the module with a value no other build has,
+so nothing keeps it: a tree in service mode sends its request again, and the service's action digest decides, or, where
+that does not hold what the compile observed (`ModuleReads.outsideAction`), the service runs the action again; a tree
+outside service mode compiles it. Its caller is the restore from the Lake cache (`fetchFromCache?`, in
+`Module.recBuildElabArts`), whose hit is an exact replay, outside service mode; the decision keeps only entries that
+compiles with a known record wrote (`Module.recordEntry`).
+-/
+public def ModulePreSetup.readsKnown (self : ModulePreSetup) : Bool :=
+  self.reads.known
 
 /--
 The computed dynamic configuration of a module.

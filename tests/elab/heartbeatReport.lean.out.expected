@@ -1,0 +1,5 @@
+caught: header [thrown=1], rows thrown once: 1, over their budget: true
+ample: header [thrown=0], rows: 4, checked: true, all under a tenth of their budget: true, a row named x: true
+off: report written: false
+quoted: command rows: 2, all of five fields: true, name: «a\nb\tc\\d»
+tie: budgets in the command's row and its instance synthesis row: 100000 10000, then 100000 10000

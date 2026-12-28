@@ -10,6 +10,7 @@ public import Lake.Config.FacetConfig
 import Lake.Build.Job.Register
 import Lake.Build.Target.Fetch
 import Lake.Build.Common
+import Lake.Build.RemoteExec
 import Lake.Build.Infos
 
 namespace Lake
@@ -28,7 +29,9 @@ def LeanExe.recBuildExe (self : LeanExe) : FetchM (Job FilePath) :=
   infoJob.mapM fun info => do
     let args := self.exeOnlyLinkArgs ++ info.args
     addPureTrace self.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
-    buildLeanExeSync self.file info.objs info.libs args self.sharedLean
+    buildLeanExeSync self.file info.objs info.libs args self.sharedLean (prepare := do
+      fetchNativeFiles info.objs
+      fetchNativeLibraries info.libs)
 
 /-- The facet configuration for the builtin `LeanExe.exeFacet`. -/
 public def LeanExe.exeFacetConfig : LeanExeFacetConfig exeFacet :=

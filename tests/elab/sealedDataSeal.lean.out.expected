@@ -1,0 +1,22 @@
+accepted: the recording reader
+accepted: the sealed field
+accepted: building a ModuleData, stock `entries := xs`
+accepted: withEntries
+rejected: SealedData.get
+rejected: s.get
+rejected: anonymous constructor pattern
+rejected: SealedData.mk pattern
+rejected: numbered projection
+rejected: Subtype projection
+rejected: casesOn
+rejected: rec
+rejected: cases tactic
+rejected: the type as its value
+rejected: delta
+rejected: unfold
+rejected: SealedDataImpl
+rejected: the field's get
+rejected: structure pattern
+rejected: ModuleData.entriesRaw
+rejected: EnvironmentHeader.moduleDataSealed
+rejected: ImportedConsts.root

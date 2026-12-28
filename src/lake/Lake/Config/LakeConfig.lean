@@ -33,6 +33,8 @@ public configuration CacheServiceConfig where
   apiEndpoint : String := ""
   artifactEndpoint : String := ""
   revisionEndpoint : String := ""
+  /-- An `s3` service's usage store endpoint (`CacheService.withUsageEndpoint`); empty: it holds no usage store. -/
+  usageEndpoint : String := ""
   deriving Inhabited
 
 public configuration CacheConfig where

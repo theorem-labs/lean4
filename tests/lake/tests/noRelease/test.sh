@@ -25,7 +25,7 @@ git config user.name test
 git config user.email test@example.com
 git add --all
 git commit -m "initial commit"
-git tag release
+git -c tag.gpgSign=false tag release
 INIT_REV=`git rev-parse release`
 git commit --allow-empty -m "second commit"
 popd
@@ -82,7 +82,9 @@ echo "# TEST: Automatic cloud release unpacking"
 mkdir -p .lake/packages/dep/.lake/build
 test_out "packing" -d .lake/packages/dep pack
 test_exp -f .lake/packages/dep/.lake/release.tgz
-echo 4225503363911572621 > .lake/packages/dep/.lake/release.tgz.trace
+# A trace of the archive that counts with no build record: a restore's commit (PC14 r9, `traceCommitted`). A bare hash
+# trace (the oldest format) carries no commit, so Lake would fetch the release again
+echo '{"depHash":"4225503363911572621","commit":{"restored":true}}' > .lake/packages/dep/.lake/release.tgz.trace
 rm -rf .lake/packages/dep/.lake/build
 test_out "tar" build dep:release -v
 test_exp -d .lake/packages/dep/.lake/build
@@ -104,7 +106,7 @@ EOF
 # Test retagging
 echo "# TEST: Retagging"
 test_cmd git -C dep tag -d release
-test_cmd git -C dep tag release
+test_cmd git -c tag.gpgSign=false -C dep tag release
 NEW_REV=`git -C dep rev-parse release`
 test_exp ! "$INIT_REV" = "$NEW_REV"
 test_cmd_eq "$INIT_REV" git -C .lake/packages/dep rev-parse HEAD

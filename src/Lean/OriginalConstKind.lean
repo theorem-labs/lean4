@@ -23,10 +23,10 @@ is stored by `Lean.addDecl` and may be inaccurate if that function was circumven
 if the declaration was not found.
 -/
 public def getOriginalConstKind? (env : Environment) (declName : Name) : Option ConstantKind := do
-  -- Use `local` as for asynchronous decls from the current module, `findAsync?` below will yield
+  -- Use `local` as for asynchronous decls from the current module, `findConstKind?` below will yield
   -- the same result but potentially earlier (after `addConstAsync` instead of `addDecl`)
   privateConstKindsExt.find? (asyncMode := .local) env declName <|>
-    (env.setExporting false |>.findAsync? declName).map (·.kind)
+    (env.setExporting false).findConstKind? declName
 
 /--
 Checks whether the declaration was originally declared as a definition; see also

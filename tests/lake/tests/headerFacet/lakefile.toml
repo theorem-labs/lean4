@@ -1,0 +1,5 @@
+name = "test"
+
+[[lean_lib]]
+name = "T"
+globs = ["T.+"]

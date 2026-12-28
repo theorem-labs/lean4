@@ -103,6 +103,14 @@ private def getConstInfoNoEx? (declName : Name) (ignoreTransparency : Bool) : Me
     getUnfoldableConstNoEx? declName
 
 /--
+What `whnfCore` reads of the constant at a head to tell a recursor, a quotient, a definition and an axiom apart
+(`Environment.findConstHead`). An imported constant's lookup records a read of its statement alone. A caller that then
+reads a definition's value gets it with `getConstInfo`, which records the whole constant.
+-/
+@[inline] private def getConstHead (declName : Name) : MetaM ConstHead :=
+  return (← getEnv).findConstHead declName
+
+/--
 If `e` is of the form `Expr.const declName us`, executes `k info us` if
 - `declName` is in the `Environment` and (is unfoldable or `ignoreTransparency = true`)
 - `info` is the `ConstantInfo` associated with `declName`.
@@ -338,9 +346,9 @@ mutual
         | .mvar mvarId => return some mvarId
         | _ => getStuckMVar? e
       | .const fName _ =>
-        match (← getEnv).find? fName with
-        | some <| .recInfo recVal  => isRecStuck? recVal e.getAppArgs
-        | some <| .quotInfo recVal => isQuotRecStuck? recVal e.getAppArgs
+        match (← getConstHead fName) with
+        | .recursor recVal => isRecStuck? recVal e.getAppArgs
+        | .quot recVal => isQuotRecStuck? recVal e.getAppArgs
         | _  =>
           unless e.hasExprMVar do return none
           let args := e.getAppArgs
@@ -663,17 +671,16 @@ where
           | .stuck _      => pure e
           | .notMatcher   =>
             let .const cname lvls := f'.getAppFn | return e
-            let some cinfo := (← getEnv).find? cname | return e
-            match cinfo with
-            | .recInfo rec    => reduceRec rec lvls e.getAppArgs (fun _ => return e) (fun e => do recordUnfold cinfo.name; go e)
-            | .quotInfo rec   => reduceQuotRec rec e.getAppArgs (fun _ => return e) (fun e => do recordUnfold cinfo.name; go e)
-            | c@(.defnInfo _) => do
-              if (← isAuxDef c.name) then
-                recordUnfold c.name
-                deltaBetaDefinition c lvls e.getAppRevArgs (fun _ => return e) go
+            match (← getConstHead cname) with
+            | .recursor rec => reduceRec rec lvls e.getAppArgs (fun _ => return e) (fun e => do recordUnfold cname; go e)
+            | .quot rec => reduceQuotRec rec e.getAppArgs (fun _ => return e) (fun e => do recordUnfold cname; go e)
+            | .defn => do
+              if (← isAuxDef cname) then
+                recordUnfold cname
+                deltaBetaDefinition (← getConstInfo cname) lvls e.getAppRevArgs (fun _ => return e) go
               else
                 return e
-            | .axiomInfo val => recordUnfoldAxiom val.name; return e
+            | .«axiom» => recordUnfoldAxiom cname; return e
             | _ => return e
       | .proj _ i c =>
         let k (c : Expr) := do
@@ -963,13 +970,13 @@ def reduceRecMatcher? (e : Expr) : MetaM (Option Expr) := do
     | .reduced e => return e
     | _ =>
       let .const cname lvls := e.getAppFn | return none
-      let some cinfo := (← getEnv).find? cname | return none
-      match cinfo with
-      | .recInfo «rec»  => reduceRec «rec» lvls e.getAppArgs (fun _ => pure none) (fun e => do recordUnfold cinfo.name; pure (some e))
-      | .quotInfo «rec» => reduceQuotRec «rec» e.getAppArgs (fun _ => pure none) (fun e => do recordUnfold cinfo.name; pure (some e))
-      | c@(.defnInfo _) =>
-        if (← isAuxDef c.name) then
-          deltaBetaDefinition c lvls e.getAppRevArgs (fun _ => pure none) (fun e => do recordUnfold c.name; pure (some e))
+      match (← getConstHead cname) with
+      | .recursor «rec» => reduceRec «rec» lvls e.getAppArgs (fun _ => pure none) (fun e => do recordUnfold cname; pure (some e))
+      | .quot «rec» => reduceQuotRec «rec» e.getAppArgs (fun _ => pure none) (fun e => do recordUnfold cname; pure (some e))
+      | .defn =>
+        if (← isAuxDef cname) then
+          deltaBetaDefinition (← getConstInfo cname) lvls e.getAppRevArgs (fun _ => pure none)
+            (fun e => do recordUnfold cname; pure (some e))
         else
           return none
       | _ => return none

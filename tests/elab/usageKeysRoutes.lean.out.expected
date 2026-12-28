@@ -1,0 +1,6 @@
+planted plantedRoute reported: true
+unlisted routes: []
+listed names that are no route: []
+unknown kinds: []
+grind and instance-table routes: [Lean.Meta.Grind.getDefaultExtensionState whole, Lean.Meta.Grind.getOnlyExtensionState whole, Lean.Meta.Grind.getLiaExtensions whole, Lean.Meta.Grind.mkDefaultParams whole, Lean.Meta.Grind.mkOnlyParams whole, Lean.Meta.getGlobalInstancesIndex whole, Lean.Meta.instanceExtension whole, Lean.Meta.getGlobalInstancesByKey keyed, Lean.Meta.Grind.getExtensions field, Lean.Meta.Grind.Context.extensions field, Lean.Elab.Tactic.Grind.Context.params field, Lean.ModuleUsage.LocalCompiled.insts none, Lean.Meta.Grind.instInhabitedExtensionState none, Lean.Meta.Grind.instInhabitedExtensionState.default none, Lean.Meta.Grind.instEmptyCollectionTheorems none, Lean.Meta.Grind.instInhabitedTheorems none, Lean.Meta.Grind.instInhabitedTheorems.default none, Lean.Meta.Grind.Theorems.mkEmpty none, Lean.Meta.instInhabitedInstances none, Lean.Meta.instInhabitedInstances.default none, Lean.Meta.instInhabitedInstanceEntry none, Lean.Meta.instInhabitedInstanceEntry.default none, Lean.Meta.instBEqInstanceEntry none, Lean.Meta.instToFormatInstanceEntry none, plantedSimpGrindField field]
+grind and instance-table fields that code in SimpM reaches: [plantedSimpGrindField]

@@ -74,7 +74,7 @@ macro "big_structure " name:ident n:num : command => do
       return res
 
     unsafe def $(id "roundtrip") (s : $name) : IO Nat := do
-      let data : ModuleData := { (default : ModuleData) with entries := #[(`entry, #[unsafeCast s])] }
+      let data : ModuleData := (default : ModuleData).withEntries #[(`entry, #[unsafeCast s])]
       saveModuleData $(quote file) `CtorManyFields data
       let (data, region) ← readModuleData $(quote file)
       let some (_, #[entry]) := data.entries[0]? | throw (IO.userError "missing entry")

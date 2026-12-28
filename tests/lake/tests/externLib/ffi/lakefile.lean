@@ -12,7 +12,7 @@ target ffi.o pkg : FilePath := do
   let oFile := pkg.buildDir / "c" / "ffi.o"
   let srcJob ← inputTextFile <| pkg.dir / "ffi.c"
   let weakArgs := #["-I", (← getLeanIncludeDir).toString]
-  buildO oFile srcJob weakArgs #["-fPIC"] "cc" getLeanTrace
+  buildO oFile srcJob weakArgs #["-fPIC"] (← getLeanCc) getLeanTrace
 
 extern_lib libleanffi pkg := do
   let ffiO ← ffi.o.fetch

@@ -1,6 +1,8 @@
 module
 public import Lean
 
+/-! Tests structure fields, inheritance, projections, and structure-related diagnostics. -/
+
 public section
 
 open Lean
@@ -27,7 +29,7 @@ inductive D
   | mk (x y z : Nat) : D
 
 /--
-info: #[constants, quotInit, diagnostics, const2ModIdx, extensions, irBaseExts, extGens, trackedGen, header]
+info: #[constants, quotInit, diagnostics, allImportedConstsRaw, importedExtraConsts, extensions, irBaseExts, extGens, trackedGen, header]
 #[toS2, toS1, x, y, z, toS3, w, s]
 (some [S4.toS2, S2.toS1])
 #[S2, S3]

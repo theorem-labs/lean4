@@ -41,13 +41,19 @@ abbrev LabelExtensionMap := Std.HashMap Name LabelExtension
 /-- Store the current `LabelExtension`s. -/
 builtin_initialize labelExtensionMapRef : IO.Ref LabelExtensionMap ← IO.mkRef {}
 
-/-- Helper function for `registerLabelAttr`. -/
-def mkLabelExt (name : Name := by exact decl_name%) : IO LabelExtension :=
-  registerSimpleScopedEnvExtension {
+/-- `mkLabelExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function the
+import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+private builtin_initialize labelRegistration : FixedRegistration Name LabelExtension ←
+  fixScopedRegistration fun name => SimpleScopedEnvExtension.Descr.toScoped {
     name     := name
     initial  := #[]
     addEntry := fun d e => if d.contains e then d else d.push e
   }
+
+/-- Helper function for `registerLabelAttr`. A workspace's label set keeps its precision (`labelRegistration`). -/
+@[noinline, nospecialize]
+def mkLabelExt (name : Name := by exact decl_name%) : IO LabelExtension :=
+  labelRegistration.register name
 
 /-- Helper function for `registerLabelAttr`. -/
 def mkLabelAttr (attrName : Name) (attrDescr : String) (ext : LabelExtension)

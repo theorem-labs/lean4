@@ -1370,7 +1370,7 @@ def emitInitFn (mod : LLVM.Module llvmctx) (builder : LLVM.Builder llvmctx) : M 
   env.imports.forM fun import_ => do
     let builtin ← LLVM.getParam initFn 0
     let world ← callLeanIOMkWorld builder
-    let some idx := env.getModuleIdx? import_.module
+    let some idx := env.getModuleHandle? import_.module
       | throw "(internal) import without module index" -- should be unreachable
     let pkg? := env.getModulePackageByIdx? idx
     let res ← callModInitFn builder import_.module pkg? builtin world ("res_" ++ import_.module.mangle)

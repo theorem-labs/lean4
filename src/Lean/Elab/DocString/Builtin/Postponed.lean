@@ -134,10 +134,9 @@ Each deferred check is paired with the module it was recorded in.
 private def collect (env : Environment) (inPackage : Name → Bool) :
     Array (Name × DeferredCheck) := Id.run do
   let mut out := #[]
-  for i in [0:env.header.moduleNames.size] do
-    let mod := env.header.moduleNames[i]!
-    if inPackage mod then
-      out := out ++ (deferredCheckExt.getModuleEntries env i).map (mod, ·)
+  for i in env.header.moduleIdxs do
+    if inPackage i.module then
+      out := out ++ (deferredCheckExt.getModuleEntries env i).map (i.module, ·)
   let mod := env.mainModule
   if inPackage mod then
     out := out ++ (deferredCheckExt.getState env).map (mod, ·)
@@ -156,11 +155,10 @@ def run (inPackage : Name → Bool) (shouldCheck : DeferredCheck → CoreM Bool 
   let env ← getEnv
   let handlers := handlerExt.getState env
   let builtins ← builtinHandlers.get
-  let moduleNames : NameSet := env.header.moduleNames.foldl (·.insert ·) {}
   let mut failures := #[]
   for (mod, c) in collect env inPackage do
     unless (← shouldCheck c) do continue
-    let missing := c.imports.filter (!moduleNames.contains ·)
+    let missing := c.imports.filter fun m => (env.getModuleHandle? m).isNone
     if !missing.isEmpty then
       failures := failures.push (mod, c,
         m!"the check requires {missing.toList} to be imported, but they are not")

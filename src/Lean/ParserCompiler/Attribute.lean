@@ -20,13 +20,22 @@ structure CombinatorAttribute where
   deriving Inhabited
 -- TODO(Sebastian): We'll probably want priority support here at some point
 
+/-- `registerCombinatorAttribute`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`):
+every function the import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+private builtin_initialize combinatorRegistration :
+    FixedRegistration Name (SimplePersistentEnvExtension (Name × Name) (NameMap Name)) ←
+  fixPersistentRegistration (α := Name × Name) (β := Name × Name) (σ := List (Name × Name) × Thunk (NameMap Name)) fun ref =>
+    return (SimplePersistentEnvExtensionDescr.toRegistration (α := Name × Name) (σ := NameMap Name) {
+        name            := ref,
+        addImportedFn   := mkStateFromImportedEntries (fun s p => s.insert p.1 p.2) {},
+        addEntryFn      := fun (s : NameMap Name) (p : Name × Name) => s.insert p.1 p.2,
+      }, fun ext => return ext)
+
+/-- A combinator attribute. A workspace's keeps its precision (`combinatorRegistration`). -/
+@[noinline, nospecialize]
 def registerCombinatorAttribute (name : Name) (descr : String) (ref : Name := by exact decl_name%)
     : IO CombinatorAttribute := do
-  let ext : SimplePersistentEnvExtension (Name × Name) (NameMap Name) ← registerSimplePersistentEnvExtension {
-    name            := ref,
-    addImportedFn   := mkStateFromImportedEntries (fun s p => s.insert p.1 p.2) {},
-    addEntryFn      := fun (s : NameMap Name) (p : Name × Name) => s.insert p.1 p.2,
-  }
+  let ext ← combinatorRegistration.register ref
   let attrImpl : AttributeImpl := {
     ref   := ref,
     name  := name,

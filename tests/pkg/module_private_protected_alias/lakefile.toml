@@ -1,0 +1,5 @@
+name = "module_private_protected_alias"
+
+[[lean_lib]]
+name = "AliasP"
+roots = ["AliasP.A", "AliasP.B"]

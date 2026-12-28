@@ -1,0 +1,81 @@
+# The public routes to a keyed index's state (LINUX-4034, R2): every public declaration that returns a simp set, simprocs,
+# grind theorems, the instance table or a context holding them without taking one, by name and kind:
+#   whole   it reads the environment's state through a public getter, or the running simp set through its whole-read
+#           accessor (`Simp.getSimpTheorems`, `noteTreeWhole`), and records a whole read of the index (`readStates`;
+#           cause public-getter): a reader through it compiles again on any change of the index
+#   named   a `whole` route whose result type names no keyed type (found by reading its code): the census cannot find
+#           it, and checks only that it is a declaration
+#   field   a projection or a monad accessor that hands back a state its holder already has; code reaches a keyed
+#           state through it only while a keyed tactic runs it: a grind callback, which the cause library-callback reads
+#           whole, or a simproc, which reaches the running simp set only through its recorded readers (the sealed
+#           `Simp.Context`, LINUX-4034's seal)
+#   none    it reads no imported index state: a default or an empty set, a type class instance on the entries, the
+#           module's own entries, or a builtin table of the toolchain
+#   keyed   it reads the index by a recorded query (`noteTreeKeyed`) and hands back only the entries that query returns,
+#           which the usage writer's self-check covers: a reader through it compiles again only when an entry its query
+#           can return changes (cases tk_inst_bykey_* in usageCutoffTreeKeys)
+# A row is `NAME KIND [| CALL [| CHANGE]]`. CALL is a `MetaM` term that reaches the state through a `whole` or `named`
+# route, for its generated case in usageCutoffTreeKeys (`tk_route_<NAME, dots as _>`, B must compile again, cause
+# public-getter); without one the case calls NAME itself. CHANGE is Lean text (`\n` a line break) that adds an entry to
+# the index the route reads, in the case's state 1; without one a simp lemma, a grind theorem and an instance. `field`
+# and `none` rows have no case, and `keyed` rows have their own.
+# tests/elab/usageKeysRoutes.lean fails on a public declaration of that shape that this list does not name, and on a
+# name here that is no such declaration. The pull request body copies this list.
+Lean.Meta.getSimpTheorems whole
+Lean.Meta.getSEvalTheorems whole | Meta.getSEvalTheorems | @[seval] theorem myK_s (x : Nat) : myK x 7 = x := rfl
+Lean.Meta.SimpExtension.getTheorems whole | SimpExtension.getTheorems simpExtension
+Lean.Meta.Simp.Context.mkDefault whole | Simp.Context.mkDefault
+Lean.Meta.Simp.mkSEvalContext whole | Simp.mkSEvalContext | @[seval] theorem myK_s (x : Nat) : myK x 7 = x := rfl
+Lean.Meta.Simp.getSimprocs whole | Simp.getSimprocs | simproc_decl myK_sp (myK _ _) := fun _ => return .continue\nattribute [simproc] myK_sp
+Lean.Meta.Simp.getSEvalSimprocs whole | Simp.getSEvalSimprocs | simproc_decl myK_sp (myK _ _) := fun _ => return .continue\nattribute [sevalproc] myK_sp
+Lean.Meta.Simp.SimprocExtension.getSimprocs whole | Simp.SimprocExtension.getSimprocs Simp.simprocExtension | simproc_decl myK_sp (myK _ _) := fun _ => return .continue\nattribute [simproc] myK_sp
+Lean.Meta.Grind.getDefaultExtensionState whole
+Lean.Meta.Grind.getOnlyExtensionState whole
+Lean.Meta.Grind.getLiaExtensions whole
+Lean.Meta.Grind.getNormTheorems whole | Grind.getNormTheorems | @[grind norm] theorem myK_n (x : Nat) : myK x 6 = x := rfl
+Lean.Meta.Grind.getSimprocs whole | Grind.getSimprocs | simproc_decl myK_sp (myK _ _) := fun _ => return .continue\nattribute [sevalproc] myK_sp
+Lean.Meta.Grind.getSimpContext whole | Grind.getSimpContext {} | @[grind norm] theorem myK_n (x : Nat) : myK x 6 = x := rfl
+Lean.Meta.Grind.mkDefaultParams whole | Grind.mkDefaultParams {}
+Lean.Meta.Grind.mkOnlyParams whole | Grind.mkOnlyParams {}
+Lean.Elab.Tactic.Do.SpecAttr.getSpecSimpTheorems whole | Lean.Elab.Tactic.Do.SpecAttr.getSpecSimpTheorems | @[mvcgen_simp] theorem myK_m (x : Nat) : myK x 5 = x := rfl
+Lean.Meta.Split.getSimpMatchContext none
+Lean.Meta.SplitIf.getSimpContext none
+Lean.Meta.getGlobalInstancesIndex whole
+Lean.Meta.instanceExtension whole | return instanceExtension.getState (← getEnv)
+Lean.Meta.getErasedInstances named
+Lean.Meta.getGlobalInstancesByKey keyed
+Lean.Meta.Simp.getContext field
+# `Simp.getSimpTheorems` reads the running set whole; its own case is tk_seal_whole_get (a simproc in B's simp), while
+# the generated case reaches it in a context of the default set, which `getSimpTheorems` reads whole too
+Lean.Meta.Simp.getSimpTheorems whole | return (← Simp.SimpM.run (← Simp.mkContext {} (Array.singleton (← getSimpTheorems)) (← getSimpCongrTheorems)) (k := Simp.getSimpTheorems)).1
+Lean.Meta.SimpAll.State.ctx field
+Lean.Meta.SimpAll.State.simprocs field
+Lean.Elab.Tactic.ElabSimpArgsResult.ctx field
+Lean.Elab.Tactic.ElabSimpArgsResult.simprocs field
+Lean.Elab.Tactic.Do.Context.simpCtx field
+Lean.Elab.Tactic.Do.Context.simprocs field
+Lean.Meta.Grind.getExtensions field
+Lean.Meta.Grind.Context.extensions field
+Lean.Meta.Grind.Context.simp field
+Lean.Elab.Tactic.Grind.Context.params field
+Lean.ModuleUsage.LocalCompiled.insts none
+Lean.Meta.Simp.builtinSimprocsRef none
+Lean.Meta.Simp.builtinSEvalprocsRef none
+Lean.Meta.instInhabitedSimpTheorems none
+Lean.Meta.instInhabitedSimpTheorems.default none
+Lean.Meta.Simp.instInhabitedContext none
+Lean.Meta.Simp.instInhabitedContext.default none
+Lean.Meta.Simp.instInhabitedSimprocs none
+Lean.Meta.Simp.instInhabitedSimprocs.default none
+Lean.Meta.Grind.instInhabitedExtensionState none
+Lean.Meta.Grind.instInhabitedExtensionState.default none
+Lean.Meta.Grind.instEmptyCollectionTheorems none
+Lean.Meta.Grind.instInhabitedTheorems none
+Lean.Meta.Grind.instInhabitedTheorems.default none
+Lean.Meta.Grind.Theorems.mkEmpty none
+Lean.Meta.instInhabitedInstances none
+Lean.Meta.instInhabitedInstances.default none
+Lean.Meta.instInhabitedInstanceEntry none
+Lean.Meta.instInhabitedInstanceEntry.default none
+Lean.Meta.instBEqInstanceEntry none
+Lean.Meta.instToFormatInstanceEntry none

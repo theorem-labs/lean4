@@ -11,6 +11,7 @@ meta import Lean.Parser.Module
 import Lean.Compiler.ModPkgExt
 public import Lean.DeprecatedModule
 import Init.Data.String.Modify
+import Lean.Util.ReadRecord
 
 public section
 
@@ -87,7 +88,7 @@ def checkDeprecatedImports
     if ignoreDeprecatedImports.contains imp.module then
       messages
     else
-    match env.getModuleIdx? imp.module with
+    match env.getModuleHandle? imp.module with
     | some idx =>
       match env.getDeprecatedModuleByIdx? idx with
       | some entry =>
@@ -144,6 +145,10 @@ def processHeaderCore
     (trustLevel : UInt32 := 0) (plugins : Array Plugin := #[]) (leakEnv := false)
     (mainModule := Name.anonymous) (package? : Option PkgId := none)
     (arts : NameMap ImportArtifacts := {})
+    -- `ModuleSetup.importArtsComplete`: `arts` names every module the import loads
+    (artsComplete := false)
+    -- `ModuleSetup.toolchainByName?`: with `artsComplete`, a module `arts` does not name comes from this `lib/lean`
+    (toolchainLibDir? : Option System.FilePath := none)
     (headerStx? : Option HeaderSyntax := none)
     (origHeaderStx? : Option HeaderSyntax := none)
     : IO (Environment × MessageLog) := do
@@ -154,15 +159,29 @@ def processHeaderCore
       .exported
   else
     .private
+  -- Imported-read recording starts before the imports load: while they load, extension hooks (`addImportedFn`, which
+  -- runs attribute `afterImport` handlers and scoped extensions' `ofOLeanEntry`) read imported data through `ctx.env`,
+  -- and what a hook reads reaches every importer, not only the readers of its extension's state: a hook can throw,
+  -- failing the import, or set process state that later code reads without recording a read of the extension. The
+  -- reads the import machinery itself makes go through unrecorded accessors. The guards start with it, for the offer
+  -- level too (`enableUsageGuards`): the readers the hooks run then refuse what a full recording's refuse.
+  if ← sealInputsEnabled then enableUsageGuards
+  if ← usageRecordingEnabled then enableUsageReads
+  if ← usageKeysRequested then enableUsageKeys
   let (env, messages) ← try
-    let env ←
-      importModules (leakEnv := leakEnv) (loadExts := true) (level := level)
-        imports opts trustLevel plugins arts
+    -- `importModules` tags its loader's own work as the header's in the read record (`lean --reads`)
+    let env ← importModules (leakEnv := leakEnv) (loadExts := true) (level := level)
+      (artsComplete := artsComplete) (toolchainLibDir? := toolchainLibDir?) imports opts trustLevel plugins arts
     pure (env, messages)
   catch e =>
     let env ← mkEmptyEnvironment
     let pos := inputCtx.fileMap.toPosition startPos
     pure (env, messages.add { fileName := inputCtx.fileName, data := toString e, pos := pos })
+  -- The heartbeats of this thread count from the end of the import (LINUX-2693): what the import allocated depends on
+  -- every imported module, so a count that included it would change with any of them, read or not, and a kept module
+  -- would replay a count a fresh compile does not print. A task of the pool starts its own count at zero
+  -- (`run_task`); this resets the thread that imported, on which the frontend goes on.
+  IO.setNumHeartbeats 0
   let env := env.setMainModule mainModule |>.setModulePackage package?
   let messages := checkDeprecatedImports env imports opts inputCtx startPos messages headerStx? origHeaderStx?
   let messages := checkModuleNamePortability mainModule inputCtx startPos messages

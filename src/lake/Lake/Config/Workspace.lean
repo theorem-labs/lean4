@@ -34,6 +34,16 @@ public def computeLakeCache (pkg : Package) (lakeEnv : Lake.Env) : Cache :=
   else
     lakeEnv.lakeCache?.getD ⟨pkg.lakeDir / "cache"⟩
 
+/--
+The cache root of the usage store ({lit}`Lake.Usage.Store.local`): the one every toolchain shares ({lit}`LAKE_CACHE_DIR`,
+else the user's cache directory, {lit}`Lake.Env.lakeSystemCache?`), never the per-toolchain cache that elan gives
+({lit}`cacheOfToolchain?`), so that a store survives a toolchain change that keeps the compiler (task 1.16): its entries
+are bound by the compiler digest in their identity, not by where they are stored. Without a system cache, the
+workspace's own cache.
+-/
+public def usageStoreCache (lakeEnv : Lake.Env) (lakeCache : Cache) : Cache :=
+  lakeEnv.lakeSystemCache?.getD lakeCache
+
 public structure Workspace.Raw : Type where
   /-- The detected {lean}`Lake.Env` of the workspace. -/
   lakeEnv : Lake.Env
@@ -275,11 +285,14 @@ public def isLocalModule (mod : Name) (self : Workspace) : Bool :=
 public def isBuildableModule (mod : Name) (self : Workspace) : Bool :=
   self.packages.any fun pkg => pkg.isBuildableModule mod
 
-/-- Locate the named, buildable, importable, local module in the workspace. -/
+/--
+Locate the named, buildable, importable, local module in the workspace (the first package, in workspace order, that
+has it).
+-/
 public protected def findModule? (mod : Name) (self : Workspace) : Option Module :=
   self.packages.findSome? (·.findModule? mod)
 
-/-- For each package in the workspace, locate the named, buildable, importable, local module. -/
+/-- For each package in the workspace, in order, locate the named, buildable, importable, local module. -/
 public protected def findModules (mod : Name) (self : Workspace) : Array Module :=
   self.packages.filterMap (·.findModule? mod)
 

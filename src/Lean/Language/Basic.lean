@@ -14,6 +14,7 @@ prelude
 public import Lean.Parser.Types
 public import Lean.Util.Trace
 import Lean.Elab.InfoTree.Basic
+import Lean.Util.UsedByChecks
 
 public section
 
@@ -129,9 +130,10 @@ deriving Nonempty, Inhabited
 def SnapshotTask.ofIO (stx? : Option Syntax) (cancelTk? : Option IO.CancelToken)
     (reportingRange : SnapshotTask.ReportingRange := SnapshotTask.defaultReportingRange stx?) (act : BaseIO α) :
     BaseIO (SnapshotTask α) := do
+  let cmd ← usageCommand
   return {
     stx?, reportingRange, cancelTk?
-    task := (← BaseIO.asTask act)
+    task := (← BaseIO.asTask (withUsageCommand cmd act))
   }
 
 /-- Creates a finished snapshot task. -/
@@ -155,9 +157,10 @@ def SnapshotTask.map (t : SnapshotTask α) (f : α → β) (stx? : Option Syntax
 def SnapshotTask.bindIO (t : SnapshotTask α) (act : α → BaseIO (SnapshotTask β))
     (stx? : Option Syntax := t.stx?) (reportingRange : SnapshotTask.ReportingRange := t.reportingRange)
     (cancelTk? : Option IO.CancelToken) (sync := false) : BaseIO (SnapshotTask β) := do
+  let cmd ← usageCommand
   return {
     stx?, reportingRange, cancelTk?
-    task := (← BaseIO.bindTask (sync := sync) t.task fun a => (·.task) <$> (act a))
+    task := (← BaseIO.bindTask (sync := sync) t.task fun a => withUsageCommand cmd ((·.task) <$> (act a)))
   }
 
 /-- Synchronously waits on the result of the task. -/

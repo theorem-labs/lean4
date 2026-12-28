@@ -8,6 +8,7 @@ module
 prelude
 public import Lake.Load.Config
 public import Lake.Config.Workspace
+import Lake.Config.MountCache
 import Lake.Load.Resolve
 import Lake.Load.Package
 import Lake.Load.Lean.Eval
@@ -27,8 +28,12 @@ namespace Lake
 **For internal use only.**
 Load a `Workspace` for a Lake package by elaborating its configuration file.
 Does not resolve dependencies.
+
+With `LAKE_CACHE_PER_MOUNT` and no `LAKE_CACHE_DIR`, the workspace's cache is the shared cache of its mount
+(`mountCache?`), if Lake finds one. With `useCache`, on a shared cache this process holds the shared lock
+(`holdCacheLock`) from here to its end, and may start the hourly eviction (`startCacheEviction`).
 -/
-public def loadWorkspaceRoot (config : LoadConfig) : LogIO Workspace := do
+public def loadWorkspaceRoot (config : LoadConfig) (useCache := true) : LogIO Workspace := do
   Lean.searchPathRef.set config.lakeEnv.leanSearchPath
   let lakeConfig ← loadLakeConfig config.lakeEnv
   let config := {config with pkgIdx := 0}
@@ -37,9 +42,19 @@ public def loadWorkspaceRoot (config : LoadConfig) : LogIO Workspace := do
   let root := mkPackage config fileCfg 0
   have wsIdx_root : root.wsIdx = 0 := wsIdx_mkPackage
   let facetConfigs := fileCfg.facetDecls.foldl (·.insert ·.config) initFacetConfigs
+  let mut lakeEnv := config.lakeEnv
+  let mut lakeCache := computeLakeCache root lakeEnv
+  if lakeEnv.cachePerMount && !lakeEnv.cacheDirSet && !root.bootstrap then
+    if let some cache ← mountCache? root.dir then
+      lakeEnv := {lakeEnv with lakeCache? := some cache}
+      lakeCache := cache
+  if useCache then
+    startCacheEviction lakeEnv lakeCache
+    if let .error e ← (holdCacheLock lakeCache).toBaseIO then
+      error s!"could not take the shared lock of the Lake cache '{lakeCache.dir}': {e}"
   return {
-    lakeEnv := config.lakeEnv
-    lakeCache := computeLakeCache root config.lakeEnv
+    lakeEnv
+    lakeCache
     lakeConfig
     lakeArgs? := config.lakeArgs?
     facetConfigs

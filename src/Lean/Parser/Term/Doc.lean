@@ -32,7 +32,7 @@ declaration are easily accessible.
 builtin_initialize recommendedSpellingByNameExt
     : PersistentEnvExtension (Name × Array RecommendedSpelling) (RecommendedSpelling × Array Name)
         (NameMap (Array RecommendedSpelling)) ←
-  registerPersistentEnvExtension {
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, pureImport := some true }) {
     mkInitial := pure {},
     addImportedFn := fun _ => pure {},
     addEntryFn := fun es (rec, xs) => xs.foldl (init := es) fun es x => es.insert x (es.getD x #[] |>.push rec),
@@ -44,7 +44,7 @@ builtin_initialize recommendedSpellingByNameExt
 containing every recommended spelling exactly once. -/
 builtin_initialize recommendedSpellingExt
     : PersistentEnvExtension RecommendedSpelling RecommendedSpelling (Array RecommendedSpelling) ←
-  registerPersistentEnvExtension {
+  registerPersistentEnvExtensionWithPolicy (usagePolicy := { stateImports := false, pureImport := some true }) {
     mkInitial := pure {},
     addImportedFn := fun _ => pure {},
     addEntryFn := Array.push,
@@ -60,7 +60,7 @@ def addRecommendedSpelling (env : Environment) (rec : RecommendedSpelling) (name
 def getRecommendedSpellingsForName (env : Environment) (declName : Name) :
     Array RecommendedSpelling := Id.run do
   let mut spellings := #[]
-  for modArr in recommendedSpellingByNameExt.toEnvExtension.getState env |>.importedEntries do
+  for modArr in recommendedSpellingByNameExt.nonEmptyImportedEntries env do
     if let some (_, strs) := modArr.binSearch (declName, #[]) (Name.quickLt ·.1 ·.1) then
       spellings := spellings ++ strs
   if let some strs := recommendedSpellingByNameExt.getState env |>.find? declName then

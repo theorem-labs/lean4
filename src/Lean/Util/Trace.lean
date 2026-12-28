@@ -226,14 +226,14 @@ invocations, which is the common case."
 @[inline] private def withStartStop [Monad m] [MonadLiftT BaseIO m] (opts : Options) (act : m α) :
     m (α × Float × Float) := do
   if trace.profiler.useHeartbeats.get opts then
-    let start ← IO.getNumHeartbeats
+    let start ← IO.getNumHeartbeatsUnobserved
     let a ← act
-    let stop ← IO.getNumHeartbeats
+    let stop ← IO.getNumHeartbeatsUnobserved
     return (a, start.toFloat, stop.toFloat)
   else
-    let start ← IO.monoNanosNow
+    let start ← IO.monoNanosNowUnobserved
     let a ← act
-    let stop ← IO.monoNanosNow
+    let stop ← IO.monoNanosNowUnobserved
     return (a, start.toFloat / 1000000000, stop.toFloat / 1000000000)
 
 @[inline] def trace.profiler.threshold.unitAdjusted (o : Options) : Float :=

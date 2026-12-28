@@ -137,6 +137,10 @@ def startsWithFollowedByNumber (s p : String) : Bool :=
 def isSpecThmLikeSuffix (fieldName : Name) (s : String) : Bool :=
   s == s!"{fieldName}_spec" || startsWithFollowedByNumber s s!"{fieldName}_spec_"
 
+/-- Whether `isSpecThmLikeSuffix` can hold of `s` for some field: a test of the end of `s` alone. -/
+def endsLikeSpecThmSuffix (s : String) : Bool :=
+  s.back.isDigit || s.endsWith "_spec"
+
 /--
 The spec theorem theorem for an instance can be private even if the instance itself is not.
 So un-private the name here when looking for a declaration, and finally check if it matches.
@@ -144,6 +148,8 @@ Cf. `Lean.Meta.declFromEqLikeName`. Maybe worth collecting this logic in a centr
 -/
 def isSpecThmNameFor (env : Environment) (name : Name) : Option Name := do
   let .str p s := name | none
+  -- This runs for each candidate of each name resolution, and nearly all of them end here, without a lookup.
+  guard (endsLikeSpecThmSuffix s)
   [p, privateToUserName p].firstM fun p => do
       let attrData ← methodSpecsAttr.getParam? env p
       for fieldName in getStructureFields env attrData.clsName do

@@ -98,5 +98,7 @@ Lean.Elab.runFrontend (input : String) (opts : Lean.Options) (fileName : String)
   (trustLevel : UInt32 := 0) (oleanFileName? ileanFileName? : Option System.FilePath := none)
   (jsonOutput : Bool := false) (errorOnKinds : Array Lean.Name := #[]) (plugins : Array Lean.Plugin := #[])
   (printStats : Bool := false) (setup? : Option Lean.ModuleSetup := none)
-  (incrSaveFileName? incrLoadFileName? incrHeaderSaveFileName? : Option System.FilePath := none) :
+  (incrSaveFileName? incrLoadFileName? incrHeaderSaveFileName? qtraceFileName? qcontribFileName? qtimesFileName? :
+    Option System.FilePath := none)
+  (qtraceIdentity? : Option ByteArray := none) (codegen : Lean.Environment → IO Unit := fun x => pure ()) :
   IO (Option Lean.Environment)

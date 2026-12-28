@@ -292,8 +292,10 @@ abbrev SymSimpExtension := SimpleScopedEnvExtension Theorem Theorems
 def SymSimpExtension.getTheorems (ext : SymSimpExtension) : CoreM Theorems :=
   return ext.getState (← getEnv)
 
-def mkSymSimpExt (name : Name := by exact decl_name%) : IO SymSimpExtension :=
-  registerSimpleScopedEnvExtension {
+/-- `mkSymSimpExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function
+the import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+private builtin_initialize symSimpRegistration : FixedRegistration Name SymSimpExtension ←
+  fixScopedRegistration fun name => SimpleScopedEnvExtension.Descr.toScoped {
     name     := name
     initial  := {}
     addEntry := fun thms thm => thms.insert thm
@@ -304,6 +306,11 @@ def mkSymSimpExt (name : Name := by exact decl_name%) : IO SymSimpExtension :=
         else .uniform (some thm)
       | _ => .uniform (some thm)
   }
+
+/-- The extension of a symbolic simp set. A workspace's set keeps its precision (`symSimpRegistration`). -/
+@[noinline, nospecialize]
+def mkSymSimpExt (name : Name := by exact decl_name%) : IO SymSimpExtension :=
+  symSimpRegistration.register name
 
 abbrev SymSimpExtensionMap := Std.HashMap Name SymSimpExtension
 

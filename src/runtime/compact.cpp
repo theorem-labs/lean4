@@ -30,7 +30,9 @@ Author: Leonardo de Moura
 #endif
 
 #define LEAN_COMPACTOR_INIT_SZ 1024*1024
-#define LEAN_MAX_SHARING_TABLE_INITIAL_SIZE 1024*1024
+// The max-sharing table grows with the module; reserving more only adds memset and page faults to
+// each `.olean` write, since a dense table zeroes all of its buckets.
+#define LEAN_MAX_SHARING_TABLE_INITIAL_SIZE 4096
 
 // uncomment to track the number of each kind of object in an .olean file
 // #define LEAN_TAG_COUNTERS
@@ -62,7 +64,7 @@ struct max_sharing_eq {
 
 
 struct object_compactor::max_sharing_table {
-    lean::unordered_set<max_sharing_key, max_sharing_hash, max_sharing_eq> m_table;
+    lean::dense_set<max_sharing_key, max_sharing_hash, max_sharing_eq> m_table;
     max_sharing_table(object_compactor * manager):
         m_table(LEAN_MAX_SHARING_TABLE_INITIAL_SIZE, max_sharing_hash(manager), max_sharing_eq(manager)) {
     }
@@ -257,7 +259,10 @@ object * object_compactor::copy_object(object * o, size_t sz) {
     void * mem = alloc(sz);
     memcpy(mem, o, sz);
     object * r = static_cast<object*>(mem);
-    lean_set_non_heap_header(r, sz, lean_ptr_tag(o), lean_ptr_other(o));
+    // Without mimalloc, a small object's size is the unaligned size it was allocated with (`lean_small_object_size`);
+    // record the 8-aligned size that `alloc` reserved and zero-filled, as builds with mimalloc do, which readers of
+    // compacted regions such as leantar require.
+    lean_set_non_heap_header(r, lean_align(sz, sizeof(void*)), lean_ptr_tag(o), lean_ptr_other(o));
     lean_assert(!lean_has_rc(r));
     lean_assert(lean_ptr_tag(r) == lean_ptr_tag(o));
     lean_assert(lean_ptr_other(r) == lean_ptr_other(o));

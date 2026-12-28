@@ -1,0 +1,34 @@
+# Cases that `MODULE_FIXTURES=1` skips, one per line: `CASE reason`; a line names a case with and without `:cache`.
+# Each cannot be written as `module` files for a reason of the module system itself, not of `modulize.py`: its state 0
+# fails to build, it observes data that a `module` importer outside the server is never given, or its state-1 edit is
+# one that a `module` importer cannot see, so that the path it checks is never taken.
+kern_thm_dup E's `decide +kernel` reduces `Acc.rec` on the imported theorem `tA`, which a module importer sees as an axiom (`Lean.addDecl` exports a module's theorem as one): state 0 fails
+kern_thm_dup_after the same as kern_thm_dup
+kern_thm_flip the same as kern_thm_dup
+kern_thm_trans the same as kern_thm_dup, through `F.g`
+kern_thm_third the same as kern_thm_trans
+dup_new_trans the same as kern_thm_trans
+rd_thm_annotations B reads the proof of A's theorem `p`, which a module importer sees as an axiom: state 0 fails (`missing theorem`)
+rd_thm_fold B reads the proof of A's theorem `p`, which a module importer sees as an axiom with no value: B's message never changes
+rf_found_binder B reads the proof of A's theorem `observed`, which a module importer sees as an axiom: state 0 fails (`no theorem`)
+rf_found_binder_control the same as rf_found_binder
+rf_found_reached the same as rf_found_binder
+rf_pos_only A adds `val` with `addDecl` in `run_meta`, so a module exports it as an axiom (`@[expose]` covers elaborated definitions only): B's `rfl` proof fails in state 0
+rf_pos_content the same as rf_pos_only
+rf_specentries B counts A's specialization-cache entries, which a module does not export: state 0 fails (`specialization cache changed`)
+rf_specentries_control the same as rf_specentries
+rf_allentries the same as rf_specentries, through `ModuleData.entries`
+rd_range B reads the declaration range of A's `f`, which a module exports only to `.olean.server`: state 0 fails (`missing f range`)
+rd_range_other the same as rd_range
+rd_doc B reads the docstring of A's `f`, which a module exports only to `.olean.server`: B reads `<none>` in both states
+rd_doc_first the same as rd_doc
+rd_doc_inherit the same as rd_doc, for `@[inherit_doc]`
+rd_doc_verso the same as rd_doc, for a Verso docstring
+rd_doc_other the same as rd_doc, for the unchanged `g`
+rd_trace the same as rd_doc
+rd_impentries the same as rd_doc, for a tactic extension's docstring
+rd_moddoc B reads A's module docstring, which a module exports only to `.olean.server`: B reads `#[]` in both states
+rd_moddoc_other the same as rd_moddoc
+rf_async_proof B checks the docstring of A's `f`, which a module exports only to `.olean.server`: state 0 fails (`docstring changed`)
+rf_init_attr B reads A's `@[init]` through `isIOUnitRegularInitFn`, and a module exports no entry of a non-`meta` initializer's attribute (`InitAttr.lean`, `filterExport`): B builds in both states
+rf_noskip state 1 adds a docstring to A, which leaves A's exported `.olean` unchanged: B is not stale, so no decision of B looks for the entry whose absence the case checks

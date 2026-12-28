@@ -1,0 +1,2 @@
+first: compiled, trace written: true
+second: refused (lean: Second: a second recorded compile in one process: usage recording records one compile per process), trace written: false

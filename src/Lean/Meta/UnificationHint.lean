@@ -7,6 +7,7 @@ module
 
 prelude
 public import Lean.Meta.SynthInstance
+import Lean.Util.UsedByChecks
 
 public section
 
@@ -35,7 +36,9 @@ def UnificationHints.add (hints : UnificationHints) (e : UnificationHintEntry) :
   { hints with discrTree := hints.discrTree.insertKeyValue e.keys e.val }
 
 builtin_initialize unificationHintExtension : SimpleScopedEnvExtension UnificationHintEntry UnificationHints ←
-  registerSimpleScopedEnvExtension {
+  -- tableDigestM includes every exported hint.
+  registerSimpleScopedEnvExtensionWithPolicy
+      (usagePolicy := { «scoped» := true, stateImports := false, moduleEntries := false }) {
     addEntry := UnificationHints.add
     initial  := {}
     trackGen := true
@@ -113,6 +116,8 @@ def tryUnificationHints (t s : Expr) : MetaM Bool := do
     return false
   let hints ← getRecordedHints
   let candidates ← withConfigWithKey config <| hints.discrTree.getMatch t
+  -- Inside a compile, the hints that apply are recorded (`recordHintsIfCompiling`).
+  unless candidates.isEmpty do recordHintsIfCompiling (← getOptionsUnrestricted) candidates
   for candidate in candidates do
     if (← tryCandidate candidate) then
       return true

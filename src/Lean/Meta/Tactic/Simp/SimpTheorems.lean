@@ -7,12 +7,16 @@ module
 prelude
 public import Lean.Meta.DiscrTree.Main
 public import Lean.Meta.Tactic.AuxLemma
+public import Lean.DeclKeyedMap
+public import Lean.ScopedEnvExtension
 public import Lean.DocString
 import Lean.Meta.AppBuilder
 import Lean.Meta.Eqns
 import Lean.Meta.WHNF
 public import Init.Data.Format.Macro
 import Lean.ExtraModUses
+public import Lean.Util.ModuleUsage.TreeRegistry
+import Lean.Util.UsedByChecks
 public section
 
 /-!
@@ -101,6 +105,17 @@ def Origin.key : Origin → Name
 def Origin.converse : Origin → Option Origin
   | .decl declName phase inv => some (.decl declName phase (not inv))
   | _ => none
+
+/-- The identity under which the tree recorder notes a simp theorem that a retrieval returned (`noteOriginReturned`):
+the hash of its origin's key mixed with its orientation, so that a theorem a module adds in the converse orientation of
+an imported entry (`simp [← thm]`) is never taken for that entry, nor the reverse (LINUX-4034). -/
+def Origin.returnedId (o : Origin) : UInt64 :=
+  mixHash (hash o.key) (match o with | .decl _ _ true => 2 | _ => 1)
+
+/-- Records that a retrieval on the tree `tree` returned the theorem of origin `o`, by its identity (`returnedId`), for
+the self-check of reads by key (`noteTreeReturnedId`); nothing for `tree = 0`. -/
+@[inline] def noteOriginReturned {α : Type _} (tree : UInt64) (o : Origin) (x : α) : α :=
+  noteTreeReturnedId tree o.returnedId x
 
 instance : BEq Origin where
   beq a b := match a, b with
@@ -593,13 +608,56 @@ def mkSimpEntryOfDeclToUnfold (declName : Name) : MetaM (Array SimpEntry) := do
 
 abbrev SimpTheoremTree := DiscrTree SimpTheorem
 
+/-- Compares origins by name hash, for binary search. -/
+def Origin.quickLt : Origin → Origin → Bool
+  | .decl n₁ _ inv₁, .decl n₂ _ inv₂ => Name.quickLt n₁ n₂ || (n₁ == n₂ && !inv₁ && inv₂)
+  | .decl .., _ => true
+  | _, .decl .. => false
+  | a, b => Name.quickLt a.key b.key
+
+instance : ImportedDeclKeyedMap.Key Origin where
+  declName := Origin.key
+  lt := Origin.quickLt
+
+/--
+The origins of the theorems in a simp set (`SimpTheorems.lemmaNames`). Imported origins are
+represented as an `ImportedDeclKeyedMap`.
+-/
+structure SimpLemmaNames extends DeclKeyedMap Origin Unit
+  deriving Inhabited
+
+namespace SimpLemmaNames
+
+def contains (s : SimpLemmaNames) (o : Origin) : Bool :=
+  s.toDeclKeyedMap.contains o
+
+def insert (s : SimpLemmaNames) (o : Origin) : SimpLemmaNames :=
+  ⟨s.toDeclKeyedMap.insert o ()⟩
+
+def erase (s : SimpLemmaNames) (o : Origin) : SimpLemmaNames :=
+  ⟨s.toDeclKeyedMap.erase o⟩
+
+def isEmpty (s : SimpLemmaNames) : Bool :=
+  s.toDeclKeyedMap.isEmpty
+
+@[inline] def foldM [Monad m] (f : β → Origin → m β) (init : β) (s : SimpLemmaNames) : m β :=
+  s.toDeclKeyedMap.foldM (fun b o _ => f b o) init
+
+@[inline] def fold (f : β → Origin → β) (init : β) (s : SimpLemmaNames) : β :=
+  Id.run <| s.foldM (pure <| f · ·) init
+
+def toList (s : SimpLemmaNames) : List Origin :=
+  s.fold (init := []) fun l o => o :: l
+
+end SimpLemmaNames
+
 /--
 The theorems in a simp set.
 -/
 structure SimpTheorems where
   pre          : SimpTheoremTree := DiscrTree.empty
   post         : SimpTheoremTree := DiscrTree.empty
-  lemmaNames   : PHashSet Origin := {}
+  lemmaNames   : SimpLemmaNames := {}
   /--
   Constants (and let-declaration `FVarId`) to unfold.
   When `zetaDelta := false`, the simplifier will expand a let-declaration if it is in this set.
@@ -607,13 +665,25 @@ structure SimpTheorems where
   toUnfold     : PHashSet Name := {}
   erased       : PHashSet Origin := {}
   toUnfoldThms : PHashMap Name (Array Name) := {}
+  /-- The hash of the name of the simp extension whose state this is (`Lean.usageTreeId`), set once the import has
+  folded in the imported entries (`mkSimpExt`) and kept by every update; `0` for a set built here (`simp only [...]`)
+  and during that fold. The usage data records each query of `pre` and `post` with its tree (LINUX-4034). A scalar, so
+  it adds no allocation. -/
+  usageTree    : UInt64 := 0
   deriving Inhabited
 
+/-- `noteTreeName n x` when `d` holds an extension's entries (`usageTree ≠ 0`): a set built here holds only this
+module's own entries, and the import's fold of an extension's entries is no read of the module. -/
+@[inline] private def SimpTheorems.noteEntryName {α : Type} (d : SimpTheorems) (n : Name) (x : α) : α :=
+  if d.usageTree != 0 then noteTreeName n x else x
+
+/-- Erases `thmId`, and for a declaration its equation theorems: it looks up the declaration's equation list, and
+records the name it asks about. -/
 partial def SimpTheorems.eraseCore (d : SimpTheorems) (thmId : Origin) : SimpTheorems :=
   let d := { d with erased := d.erased.insert thmId, lemmaNames := d.lemmaNames.erase thmId }
   if let .decl declName .. := thmId then
     let d := { d with toUnfold := d.toUnfold.erase declName }
-    if let some thms := d.toUnfoldThms.find? declName then
+    if let some thms := d.noteEntryName declName (d.toUnfoldThms.find? declName) then
       let dummy := true
       thms.foldl (init := d) (eraseCore · <| .decl · dummy (inv := false))
     else
@@ -622,7 +692,7 @@ partial def SimpTheorems.eraseCore (d : SimpTheorems) (thmId : Origin) : SimpThe
     d
 
 private def eraseIfExists (d : SimpTheorems) (thmId : Origin) : SimpTheorems :=
-  if d.lemmaNames.contains thmId then
+  if d.noteEntryName thmId.key (d.lemmaNames.contains thmId) then
     d.eraseCore thmId
   else
     d
@@ -648,7 +718,7 @@ def SimpTheorems.addSimpTheorem (d : SimpTheorems) (e : SimpTheorem) : SimpTheor
   else
     { d with pre := d.pre.insertKeyValue e.keys e, lemmaNames := updateLemmaNames d.lemmaNames }
 where
-  updateLemmaNames (s : PHashSet Origin) : PHashSet Origin :=
+  updateLemmaNames (s : SimpLemmaNames) : SimpLemmaNames :=
     s.insert e.origin
 
 def SimpTheorems.addDeclToUnfoldCore (d : SimpTheorems) (declName : Name) : SimpTheorems :=
@@ -660,13 +730,15 @@ def SimpTheorems.addLetDeclToUnfold (d : SimpTheorems) (fvarId : FVarId) : SimpT
 
 /-- Return `true` if `declName` is tagged to be unfolded using `unfoldDefinition?` (i.e., without using equational theorems). -/
 def SimpTheorems.isDeclToUnfold (d : SimpTheorems) (declName : Name) : Bool :=
-  d.toUnfold.contains declName
+  noteTreeName declName (d.toUnfold.contains declName)
 
+/-- Whether the local definition `fvarId` is to unfold. Records the name it asks about, as `isDeclToUnfold` does: an
+imported `toUnfold` entry of that name would make it `true`. -/
 def SimpTheorems.isLetDeclToUnfold (d : SimpTheorems) (fvarId : FVarId) : Bool :=
-  d.toUnfold.contains fvarId.name -- See comment at `addLetDeclToUnfold`
+  noteTreeName fvarId.name (d.toUnfold.contains fvarId.name) -- See comment at `addLetDeclToUnfold`
 
 def SimpTheorems.isLemma (d : SimpTheorems) (thmId : Origin) : Bool :=
-  d.lemmaNames.contains thmId
+  noteTreeName thmId.key (d.lemmaNames.contains thmId)
 
 /-- Register the equational theorems for the given definition. -/
 def SimpTheorems.registerDeclToUnfoldThms (d : SimpTheorems) (declName : Name) (eqThms : Array Name) : SimpTheorems :=
@@ -676,7 +748,7 @@ def SimpTheorems.erase [Monad m] [MonadLog m] [AddMessageContext m] [MonadOption
     (d : SimpTheorems) (thmId : Origin) : m SimpTheorems := do
   if d.isLemma thmId ||
     match thmId with
-    | .decl declName .. => d.isDeclToUnfold declName || d.toUnfoldThms.contains declName
+    | .decl declName .. => d.isDeclToUnfold declName || noteTreeName declName (d.toUnfoldThms.contains declName)
     | _ => false
   then
     return d.eraseCore thmId
@@ -694,6 +766,67 @@ def SimpTheorems.addSimpEntry (d : SimpTheorems) (e : SimpEntry) : SimpTheorems 
   | .thm e => d.addSimpTheorem e
   | .toUnfold n => d.addDeclToUnfoldCore n
   | .toUnfoldThms n thms => d.registerDeclToUnfoldThms n thms
+
+/--
+The global simp entries of a module, preprocessed and stored in its olean so that importing them does
+not require adding each entry (see `registerSimpleScopedEnvExtensionWithSummaries`).
+-/
+structure SimpModuleSummary where
+  pre      : Array (DiscrTree.Key × DiscrTree.Trie SimpTheorem)
+  post     : Array (DiscrTree.Key × DiscrTree.Trie SimpTheorem)
+  /-- The origins of theorems owned by the module (see `ImportedDeclKeyedMap.sortOwned`). -/
+  owned    : Array Origin
+  /-- The origins of the remaining theorems. -/
+  foreign  : Array Origin
+  /-- The constants of theorems added in the backward direction. -/
+  backward : Array Name
+  /-- The entries other than theorems, in order. -/
+  rest     : Array SimpEntry
+  deriving Inhabited
+
+/-- Preprocesses the global simp entries the current module exports. -/
+def SimpModuleSummary.ofEntries (env : Environment) (es : Array SimpEntry) :
+    SimpModuleSummary := Id.run do
+  let mut pre := #[]
+  let mut post := #[]
+  let mut owned := #[]
+  let mut foreign := #[]
+  let mut backward := #[]
+  let mut rest := #[]
+  for e in es do
+    let .thm t := e | rest := rest.push e; continue
+    if t.post then post := post.push (t.keys, t) else pre := pre.push (t.keys, t)
+    if let .decl n _ inv := t.origin then
+      if inv then
+        backward := backward.push n
+      if ImportedDeclKeyedMap.isOwned env n then
+        owned := owned.push (t.origin, ())
+        continue
+    foreign := foreign.push t.origin
+  return {
+    pre := DiscrTree.moduleRootsOf pre, post := DiscrTree.moduleRootsOf post
+    owned := (ImportedDeclKeyedMap.sortOwned owned).1, foreign, backward, rest }
+
+/--
+Adds the global entries of all imported modules to the empty simp set `d`, as `addSimpEntry` would.
+-/
+def SimpModuleSummary.addImported (d : SimpTheorems)
+    (mods : Array (Option SimpModuleSummary × Array (ScopedEnvExtension.Entry SimpEntry))) :
+    ImportM SimpTheorems := do
+  let idxs := mods.filterMap (·.1)
+  let imported := ImportedDeclKeyedMap.ofModules (← read).env.toKernelEnv.constants.map₁
+    (mods.map fun (idx?, _) => (idx?.map (·.owned) |>.getD #[], #[])) (idxs.map ((·.foreign, #[])))
+  if idxs.any (·.backward.any fun n => imported.contains (.decl n (inv := false))) then
+    -- Adding a theorem erases its converse (`eraseFwdIfBwd`), so we add all entries in order. This
+    -- does not happen in core, which has no backward simp theorems, or in Mathlib.
+    return mods.foldl (init := d) fun d (_, es) => es.foldl (init := d) fun d e => match e with
+      | .global e => d.addSimpEntry e
+      | _ => d
+  let d := { d with
+    pre := DiscrTree.ofModuleRoots (idxs.map (·.pre))
+    post := DiscrTree.ofModuleRoots (idxs.map (·.post))
+    lemmaNames := { imported } }
+  return idxs.foldl (init := d) fun d idx => idx.rest.foldl SimpTheorems.addSimpEntry d
 
 /--
 `simp [foo]` should undo a previous `attribute @[-simp] foo`.
@@ -728,11 +861,16 @@ def addSimpTheorem (ext : SimpExtension) (declName : Name) (post : Bool) (inv : 
   for simpThm in simpThms do
     ext.add (SimpEntry.thm simpThm) attrKind
 
-
-def mkSimpExt (name : Name := by exact decl_name%) : IO SimpExtension :=
-  registerSimpleScopedEnvExtension {
+/-- `mkSimpExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function the
+import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+private builtin_initialize simpRegistration : FixedRegistration Name SimpExtension ←
+  fixScopedRegistrationWithSummaries (summarize := SimpModuleSummary.ofEntries)
+      (addImported := SimpModuleSummary.addImported) fun name => {
     name     := name
     initial  := {}
+    -- the tag the usage data records this set's queries with, kept by every update of the state (LINUX-4034); set
+    -- after the import's fold of the imported entries, which so records no name a reader asks about (`noteEntryName`)
+    finalizeImport := fun d => { d with usageTree := usageTreeTag name }
     addEntry := fun d e => d.addSimpEntry e
     exportEntry? := fun _ e =>
       -- export only annotations on public decls
@@ -745,6 +883,13 @@ def mkSimpExt (name : Name := by exact decl_name%) : IO SimpExtension :=
       if isPrivateName declName then ⟨none, none, some e⟩
       else .uniform (some e)
   }
+
+/-- The extension of a simp set, registered as indexed (LINUX-4034). A workspace's set keeps its precision
+(`simpRegistration`). -/
+@[noinline, nospecialize]
+def mkSimpExt (name : Name := by exact decl_name%) : IO SimpExtension := do
+  ModuleUsage.registerIndexedExtension { name }
+  simpRegistration.register name
 
 abbrev SimpExtensionMap := Std.HashMap Name SimpExtension
 
@@ -786,7 +931,7 @@ def SimpTheoremsArray.eraseTheorem (thmsArray : SimpTheoremsArray) (thmId : Orig
   thmsArray.map fun thms => thms.eraseCore thmId
 
 def SimpTheoremsArray.isErased (thmsArray : SimpTheoremsArray) (thmId : Origin) : Bool :=
-  thmsArray.any fun thms => thms.erased.contains thmId
+  noteTreeName thmId.key (thmsArray.any fun thms => thms.erased.contains thmId)
 
 def SimpTheoremsArray.isDeclToUnfold (thmsArray : SimpTheoremsArray) (declName : Name) : Bool :=
   thmsArray.any fun thms => thms.isDeclToUnfold declName

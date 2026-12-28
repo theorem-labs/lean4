@@ -286,7 +286,7 @@ def Thread.new (name : String) : Thread := {
 def Profile.export (name : String) (startTime : Float) (traceStates : Array TraceState)
     (opts : Options) : IO Profile := do
   let tids := traceStates.groupByKey (·.tid)
-  let stopTime := (← IO.monoNanosNow).toFloat / 1000000000
+  let stopTime := (← IO.monoNanosNowUnobserved).toFloat / 1000000000
   let threads ← tids.toArray.qsort (fun (t1, _) (t2, _) => t1 < t2) |>.mapM fun (tid, traceStates) => do
     let mut thread := { Thread.new (if tid = 0 then name else toString tid) with isMainThread := tid = 0 }
     let traces := traceStates.map (·.traces.toArray)

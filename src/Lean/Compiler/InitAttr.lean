@@ -8,9 +8,11 @@ module
 prelude
 public import Lean.AddDecl
 public import Lean.Elab.InfoTree.Main
+import Lean.Util.ModuleUsage.StrictBase
 import Init.Data.Range.Polymorphic.Stream
 import Lean.Compiler.NameMangling
-import Lean.Compiler.ModPkgExt
+import all Lean.Compiler.ModPkgExt  -- for `getModulePackageByIdxRaw?`
+import all Lean.Environment  -- for the raw readers of the init-attribute runner and the snapshot probe below
 
 public section
 
@@ -63,10 +65,15 @@ unsafe def registerInitAttrUnsafe (attrName : Name) (runAfterImport : Bool) (ref
         match getIOTypeArg initDecl.type with
         | none => throwError "initialization function `{initFnName}` must have type of the form `IO <type>`"
         | some initTypeArg =>
-          if decl.type == initTypeArg then pure initFnName
+          if decl.type == initTypeArg then
+            ModuleUsage.Strict.noteInit declName decl.type initFnName
+            pure initFnName
           else throwError "initialization function `{initFnName}` type mismatch"
       | none =>
-        if isIOUnit decl.type then pure Name.anonymous
+        if isIOUnit decl.type then
+          -- an `initialize do …` with no value: the declaration is the action
+          ModuleUsage.Strict.noteInit declName decl.type declName
+          pure Name.anonymous
         else throwError "initialization function must have type `IO Unit`"
     -- Save `meta initialize` in .olean; `initialize`s of any kind will be stored in .ir by
     -- `exportIREntries` analogously to `Lean.IR.declMapExt` so we can run them when meta-imported,
@@ -157,13 +164,13 @@ def declareBuiltin (forDecl : Name) (value : Expr) : CoreM Unit :=
     IO.ofExcept (setBuiltinInitAttr (← getEnv) name) >>= setEnv
 
 private unsafe def runInitAttrForMod
-    (env : Environment) (opts : Options) (mod : EffectiveImport) (modIdx : Nat) : IO Unit := do
+    (env : Environment) (opts : Options) (mod : EffectiveImport) (modIdx : ModuleHandle) : IO Unit := do
   let initRuntime := Elab.inServer.get opts || mod.irPhases != .runtime
 
   -- any native Lean code reachable by the interpreter (i.e. from shared
   -- libraries with their corresponding module in the Environment) must
   -- first be initialized
-  let pkg? := env.getModulePackageByIdx? modIdx
+  let pkg? := env.getModulePackageByIdxRaw? modIdx
   if env.header.isModule then
     let initializedRuntime ← pure initRuntime <&&> runModInit (phases := .runtime) mod.module pkg?
     let initializedComptime ← runModInit (phases := .comptime) mod.module pkg?
@@ -178,13 +185,13 @@ private unsafe def runInitAttrForMod
   if (← interpretedModInits.get).contains mod.module then
     return
   interpretedModInits.modify (·.insert mod.module)
-  let modEntries := regularInitAttr.ext.getModuleEntries env modIdx
+  let modEntries := regularInitAttr.ext.getModuleEntriesRaw env modIdx
   -- `getModuleIREntries` is identical to `getModuleEntries` if we loaded only one of
   -- .olean (from `meta initialize`)/.ir (`initialize` via transitive `meta import`)
   -- so deduplicate (these lists should be very short).
   -- If we have both, we should not need to worry about their relative ordering as `meta` and
   -- non-`meta` initialize should not have interdependencies.
-  let modEntries := modEntries ++ (regularInitAttr.ext.getModuleIREntries env modIdx).filter (!modEntries.contains ·)
+  let modEntries := modEntries ++ (regularInitAttr.ext.getModuleIREntriesRaw env modIdx).filter (!modEntries.contains ·)
   for (decl, initDecl) in modEntries do
     if !initRuntime && getIRPhases env decl == .runtime then
       continue
@@ -199,8 +206,9 @@ private unsafe def runInitAttrForMod
 private unsafe def runInitAttrs (env : Environment) (opts : Options) : IO Unit := do
   if !(← isInitializerExecutionEnabled) then
     throw <| IO.userError "`enableInitializersExecution` must be run before calling `importModules (loadExts := true)`"
-  for mod in env.header.modules, modIdx in 0...* do
-    runInitAttrForMod env opts mod modIdx
+  -- the `inits` question of every compile covers what this runs, so its walk of the modules records nothing
+  for mod in env.header.modulesRaw, modIdx in env.header.moduleIdxsRaw do
+    withInitializingModule mod.module (runInitAttrForMod env opts mod modIdx)
 
 /--
 Like `runInitAttrs`, but walks only the given module indices. Used by `--incr-load`: the indices
@@ -209,25 +217,43 @@ dep-region pages for modules without `[init]` work. Assumes the host process has
 initialized the saved env's native `builtin_initialize` side effects (typically because the
 statically-linked Lean runtime ran them at startup) and skips `runModInit` for the omitted modules.
 -/
+@[noinline]
 unsafe def runInitAttrsForModules
     (env : Environment) (modIdxs : Array Nat) (opts : Options) : IO Unit := do
   if !(← isInitializerExecutionEnabled) then
     throw <| IO.userError "`enableInitializersExecution` must be run before reusing a `--incr-load` snapshot"
   for modIdx in modIdxs do
-    if h : modIdx < env.header.modules.size then
-      runInitAttrForMod env opts env.header.modules[modIdx] modIdx
+    if h : modIdx < env.header.modulesRaw.size then
+      let mod := env.header.modulesRaw[modIdx]
+      withInitializingModule mod.module (runInitAttrForMod env opts mod (env.header.moduleIdxAt! modIdx))
 
 /--
-Returns the indices of modules in `env.header.modules` whose `regularInitAttr` has non-empty
-entries. Computed at `--incr-(header-)save` time and consumed by `runInitAttrsForModules` on
-`--incr-load`.
+`getRegularInitAttrModIdxs` without its record of a read of each module's entries (`noteUsageModule`), for the
+`--incr-save` snapshot, which reconstructs import initialization.
+
+A read through this records nothing. Only the usage writer, the recording functions of this file, and these precise
+readers, which `import all` this file, may call it: the snapshot writer of `runFrontend` (`Elab/Frontend.lean`).
+-/
+private def getRegularInitAttrModIdxsRaw (env : Environment) : Array Nat := Id.run do
+  let mut idxs := Array.emptyWithCapacity env.header.moduleIdxsRaw.size
+  for modIdx in env.header.moduleIdxsRaw do
+    if !(regularInitAttr.ext.getModuleEntriesRaw env modIdx).isEmpty
+        || !(regularInitAttr.ext.getModuleIREntriesRaw env modIdx).isEmpty then
+      idxs := idxs.push modIdx.idx
+  idxs
+
+/--
+Returns the positions of the modules in `env.header.modules` whose `regularInitAttr` has non-empty
+entries. These reads are recorded, the module list's with them (`EnvironmentHeader.moduleIdxs`); the snapshot writer
+uses `getRegularInitAttrModIdxsRaw`.
 -/
 def getRegularInitAttrModIdxs (env : Environment) : Array Nat := Id.run do
-  let mut idxs := Array.emptyWithCapacity env.header.modules.size
-  for modIdx in 0...env.header.modules.size do
+  let modIdxs := env.header.moduleIdxs
+  let mut idxs := Array.emptyWithCapacity modIdxs.size
+  for modIdx in modIdxs do
     if !(regularInitAttr.ext.getModuleEntries env modIdx).isEmpty
         || !(regularInitAttr.ext.getModuleIREntries env modIdx).isEmpty then
-      idxs := idxs.push modIdx
+      idxs := idxs.push modIdx.toNat
   idxs
 
 end Lean

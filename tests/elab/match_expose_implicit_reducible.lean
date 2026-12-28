@@ -19,7 +19,7 @@ public abbrev boo : Nat → Nat
   | _ => 7
 
 /--
-info: private def foo.match_1.{u_1} : (motive : Nat → Sort u_1) →
+info: @[instance_reducible] private def foo.match_1.{u_1} : (motive : Nat → Sort u_1) →
   (x : Nat) →
     (Unit → motive 0) → (Unit → motive 1) → (Unit → motive 2) → ((x : Nat) → motive x.succ.succ.succ) → motive x :=
 fun motive x h_1 h_2 h_3 h_4 =>

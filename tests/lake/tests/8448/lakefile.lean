@@ -12,7 +12,7 @@ target a.o pkg : FilePath := do
   let srcJob ← a.c.fetch
   let oFile := pkg.buildDir / "a" / "a.o"
   let flags := #["-fPIC"]
-  buildO oFile srcJob flags
+  buildO oFile srcJob flags (compiler := ← getLeanCc)
 
 @[default_target]
 lean_lib A where

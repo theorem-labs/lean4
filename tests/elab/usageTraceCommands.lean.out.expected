@@ -1,0 +1,102 @@
+A.qcontrib: views #[plain], complete true, A.four in plain: true
+A.qtimes: a line per command: true
+command 0: open Lean Elab Command
+  const A.four exact
+  resolve A.four @privateConst
+  modEntries _private.Lean.Compiler.ModPkgExt.0.Lean.modPkgExt A
+  module A
+command 1: def b1 : Nat := A.one
+  const A.four exact
+  const A.one._unsafe_rec exact
+  const A.one exact
+  const A.one sig
+  const A.one exact @provider
+  resolve A.four @privateConst
+  resolve A.one._unsafe_rec @privateConst
+  resolve A.one._unsafe_rec
+  resolve A.one @privateConst
+  resolve A.one
+  entry Lean.Elab.Term.elabWithoutExpectedTypeAttr A.one
+  entry Lean.Linter.deprecatedAttr A.one mapFind
+  entry Lean.Elab.Term.elabAsElim A.one
+command 2: def b2 : Nat := A.two
+  const A.four exact
+  const A.two._unsafe_rec exact
+  const A.two exact
+  const A.two sig
+  const A.two exact @provider
+  resolve A.four @privateConst
+  resolve A.two._unsafe_rec @privateConst
+  resolve A.two._unsafe_rec
+  resolve A.two @privateConst
+  resolve A.two
+  entry Lean.Elab.Term.elabWithoutExpectedTypeAttr A.two
+  entry Lean.Linter.deprecatedAttr A.two mapFind
+  entry Lean.Elab.Term.elabAsElim A.two
+command 3: theorem b3 : A.one + A.two = 3 := by exact A.three
+  const A.four exact
+  const A.three sig
+  const A.one sig
+  const A.two sig
+  resolve A.four @privateConst
+  resolve A.three @privateConst
+  resolve A.three
+  resolve A.one @privateConst
+  resolve A.one
+  resolve A.two @privateConst
+  resolve A.two
+  entry Lean.Elab.Term.elabWithoutExpectedTypeAttr A.three
+  entry Lean.Elab.Term.elabWithoutExpectedTypeAttr A.one
+  entry Lean.Elab.Term.elabWithoutExpectedTypeAttr A.two
+  entry Lean.Linter.deprecatedAttr A.three mapFind
+  entry Lean.Linter.deprecatedAttr A.one mapFind
+  entry Lean.Linter.deprecatedAttr A.two mapFind
+  entry Lean.Elab.Term.elabAsElim A.three
+  entry Lean.Elab.Term.elabAsElim A.one
+  entry Lean.Elab.Term.elabAsElim A.two
+command 4: /-- first -/ def loc : Nat := 0
+  const A.four exact
+  const loc exact
+  const loc sig
+  resolve A.four @privateConst
+  resolve loc @privateConst
+  resolve loc
+  entry Lean.declRangeExt loc
+command 5: run_cmd do logInfo m!"{(← findDocString? (← getEnv) ``loc).getD ""}"
+  const A.four exact
+  const loc sig (local answer L1)
+  resolve A.four @privateConst
+  resolve loc @privateConst (local answer L2)
+  resolve loc (local answer L2)
+  entry _private.Lean.DocString.Extension.0.Lean.inheritDocStringExt loc
+  entry Lean.docStringExt loc (local answer L3)
+command 6: run_cmd addDocStringCore ``loc "second"
+  const A.four exact
+  const loc sig (local answer L1)
+  resolve A.four @privateConst
+  resolve loc @privateConst (local answer L2)
+  resolve loc (local answer L2)
+command 7: run_cmd do logInfo m!"{(← findDocString? (← getEnv) ``loc).getD ""}"
+  const A.four exact
+  const loc sig (local answer L1)
+  resolve A.four @privateConst
+  resolve loc @privateConst (local answer L2)
+  resolve loc (local answer L2)
+  entry _private.Lean.DocString.Extension.0.Lean.inheritDocStringExt loc
+  entry Lean.docStringExt loc (local answer L4)
+command 8: 
+  const A.four exact
+  resolve A.four @privateConst
+unattributed questions: 0
+D command 0: public def d1 (_ : Fin C.pub) : Nat := 0
+  const C.pub sig @publicConst
+  const C.pub sig
+D command 1: def d2 : Nat := C.hid
+  const C.hid exact
+  const C.hid sig
+  const C.hid exact @provider
+  const C.hid._unsafe_rec exact
+D command 2: 
+C.hid (a private body's lookup) through publicConst: false; C.pub (a public signature's lookup) through publicConst: true
+a constant a later command realizes has no local answer for an earlier command: true
+a later command's own-table entry changes the local answer of a statement: true

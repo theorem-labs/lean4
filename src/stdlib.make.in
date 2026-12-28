@@ -54,9 +54,13 @@ endif
 
 ifeq "${USE_LAKE}" "ON"
 
-# build in parallel
+# build in parallel; `LAKE_USAGE_CUTOFF=0` turns off the old usage cutoff of stage 0's Lake (`PREV_STAGE` for stage 1),
+# which still reads the switch; the Lake of this tree reads no such switch, so the setting does nothing for stage 2, and
+# the empty `LAKE_USAGE_KEEP` beside it says so to that Lake, which would warn of the old switch alone.
+# The C compiler of this build (`LEAN_CC`, CMake's C compiler) is outside the previous stage's native-tool bundle, so a
+# Lake of this tree builds every C object on every build and logs why (`Lake.Internal.nativeReuse`)
 Init:
-	LEAN_GITHASH=${LAKE_LEAN_GITHASH} ${PREV_STAGE}/bin/lake build -f ${CMAKE_BINARY_DIR}/lakefile.toml ${LEAN_EXTRA_LAKE_OPTS} $(LAKE_EXTRA_ARGS)
+	LEAN_GITHASH=${LAKE_LEAN_GITHASH} LAKE_USAGE_CUTOFF=0 LAKE_USAGE_KEEP= ${PREV_STAGE}/bin/lake build -f ${CMAKE_BINARY_DIR}/lakefile.toml ${LEAN_EXTRA_LAKE_OPTS} $(LAKE_EXTRA_ARGS)
 
 Std Lean LeanExport Lake Leanc LeanChecker LeanIR: Init
 
