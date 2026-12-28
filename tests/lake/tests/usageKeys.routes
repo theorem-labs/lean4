@@ -59,6 +59,10 @@ Lean.Meta.Grind.Context.extensions field
 Lean.Meta.Grind.Context.simp field
 Lean.Elab.Tactic.Grind.Context.params field
 Lean.ModuleUsage.LocalCompiled.insts none
+# The fields of a module's instance summary. Code has a summary only of the entries it gives, or by a recorded read.
+Lean.Meta.InstanceModuleSummary.roots none
+Lean.Meta.InstanceModuleSummary.owned none
+Lean.Meta.InstanceModuleSummary.foreign none
 Lean.Meta.Simp.builtinSimprocsRef none
 Lean.Meta.Simp.builtinSEvalprocsRef none
 Lean.Meta.instInhabitedSimpTheorems none

@@ -1628,6 +1628,10 @@ def siteGroups : List (SiteClass × String × List Name) := [
       environment to the `.olean`, `.qtrace` and `.qcontrib` writers (the table records' names among them); the \
       compile's own reads happen in the commands it elaborates, each recorded at its site", [
     `Lean.Elab.runFrontend]),
+  (.outputCallbacks, "the record writer asks for the code of an imported specialization (`sealedReadsOf` in \
+      src/Lean/Util/ModuleUsage.lean) after runFrontend took the compile's reads; that code is in the digest of the \
+      declaration that made the specialization, and the record asks that digest for each name in the outputs' code", [
+    `Lean.ModuleUsage.pushSpecializationNames?]),
   (.importMachinery, "the trace writer's reconstruction of a toolchain module's record parses that module's header \
       (`Lean.Parser.parseHeader`) to find its imports, as the header import does; it runs after the compile, with \
       recording done, and its output is a record, not a module's input", [
