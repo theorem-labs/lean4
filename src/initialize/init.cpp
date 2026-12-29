@@ -38,6 +38,19 @@ extern "C" object* initialize_Lean_MetavarContext(uint8_t);
 extern "C" object* initialize_Lean_Util_Profile(uint8_t);
 extern "C" object* initialize_Lean_Util_Trace(uint8_t);
 
+/* `Lean.Shell`'s LLVM back end: `initLLVM : IO Unit` and
+   `emitLLVM (env : Environment) (modName : Name) (filepath : FilePath) : IO Unit`. They are here and
+   not in `library/llvm.cpp` because this file is in `libleancpp.a` but not in Windows's
+   `libleancpp_1.a`: there their references would pull `Lean.Compiler.IR.EmitLLVM` and what it
+   imports into `libleanshared_1.dll`, which is near the limit of 65,535 exports. */
+extern "C" LEAN_EXPORT object * lean_init_llvm() {
+    return initialize_Lean_Compiler_IR_EmitLLVM(/*builtin*/ false);
+}
+extern "C" object * lean_ir_emit_llvm(object * env, object * mod_name, object * filepath);
+extern "C" LEAN_EXPORT object * lean_emit_llvm(object * env, object * mod_name, object * filepath) {
+    return lean_ir_emit_llvm(env, mod_name, filepath);
+}
+
 static bool g_initialized = false;
 
 /* Initializing `Lean` initializes every module it transitively imports, which makes the whole

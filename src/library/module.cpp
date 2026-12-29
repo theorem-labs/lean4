@@ -796,6 +796,9 @@ extern "C" LEAN_EXPORT obj_res lean_compacted_region_free(obj_arg region, object
     // names with them: after a free they would read unmapped memory, or take another object at a reused address for the
     // recorded one.
     if (usage_flags() != 0) return lean_io_result_mk_ok(lean_box(0));
+    // no thread walks its kept module handles meanwhile, and none does later (`drop_module_idxs`)
+    lock_guard<mutex> lock(region_free_mutex());
+    g_region_frees.fetch_add(1, std::memory_order_relaxed);
     if (is_mmap) {
         lean_runtime_module_data(buffer, false);
 #if defined(__has_feature)

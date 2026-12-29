@@ -1300,6 +1300,11 @@ private def reconstructedOf (exts : NameMap ExtInfo) (module : Name) (source bas
   let part (ext : String) : System.FilePath := ⟨base.toString ++ "." ++ ext⟩
   let parts ← readModuleDataPartsOfFile (part "olean")
   let irParts ← if (← (part "ir.sig").pathExists) then readModuleDataParts #[part "ir.sig", part "ir"] else pure #[]
+  -- Nothing looks into the parts before this: another module's part holds pointers into parts that are not loaded here
+  for chain in #[parts, irParts] do
+    for ((_, before), (_, after)) in chain.zip (chain.extract 1) do
+      unless after.follows before do
+        throw <| IO.userError s!"{after.filePath}: another module's part, not the one saved after {before.filePath}"
   let ext? (e : Name) := (exts.find? e).map (·.ext)
   let mut views : Array OwnData := #[]
   let some (main, _) := parts[0]? | throw <| IO.userError s!"{part "olean"}: no module data"

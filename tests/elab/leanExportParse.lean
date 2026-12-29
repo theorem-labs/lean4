@@ -1,18 +1,23 @@
 import LeanExport.Parse
 
 /-!
-Tests that the `LeanExport` NDJSON reader rejects malformed lines: trailing bytes after the JSON
-object, objects with duplicate keys, and an index of a name, level or expression that is bound
-twice.
+Tests that the `LeanExport` NDJSON reader rejects malformed lines: a first line that is no metadata line, a file
+cut after a whole record, trailing bytes after the JSON object, objects with duplicate keys, and an index of a
+name, level or expression that is bound twice.
 -/
 
-def parse (lines : List String) : IO Unit := do
-  let input := String.intercalate "\n" ("{}" :: lines) ++ "\n"
+def parseRaw (input : String) : IO Unit := do
   let buf ← IO.mkRef { data := input.toUTF8 : IO.FS.Stream.Buffer }
   let env ← LeanExport.parseStream (.ofBuffer buf)
   IO.println s!"ok: {env.constOrder}"
 
-/-- info: ok: #[] -/
+def parse (lines : List String) : IO Unit :=
+  parseRaw (String.intercalate "\n" ("{\"meta\":{}}" :: lines) ++ "\n")
+
+-- An export ends with a declaration record. One that ends with a name, a level or an expression was cut off.
+/--
+error: the export is cut: its last record is a name, a level or an expression, and a whole export ends with the declaration those belong to
+-/
 #guard_msgs in
 #eval parse [
   "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}",
@@ -79,3 +84,33 @@ def parse (lines : List String) : IO Unit := do
 #eval parse [
   "{\"ie\":0,\"bvar\":0}",
   "{\"ie\":0,\"bvar\":1}"]
+
+-- The first line is the export's metadata, and a file that has none is no export. Without this the reader takes
+-- any one-line file for the metadata line and reports an export with nothing in it.
+
+/-- error: the export is empty: it has no metadata line -/
+#guard_msgs in
+#eval parseRaw ""
+
+/-- error: the export's first line is no metadata line: it is not a JSON object -/
+#guard_msgs in
+#eval parseRaw "[1, 2]\n"
+
+/-- error: the export's first line is no metadata line: Invalid JSON: offset 0: unexpected input -/
+#guard_msgs in
+#eval parseRaw "hello\n"
+
+/-- error: the export's first line is no metadata line: it has no 'meta' field -/
+#guard_msgs in
+#eval parseRaw "{\"not\":\"an export\"}\n"
+
+-- A file whose metadata line is missing.
+/-- error: the export's first line is no metadata line: it has no 'meta' field -/
+#guard_msgs in
+#eval parseRaw "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"a\"}}\n{\"il\":1,\"succ\":0}\n"
+
+-- An export of its metadata line alone parses; it holds no declaration, which its reader decides what to do about
+-- (`leanchecker --from-export` refuses it).
+/-- info: ok: #[] -/
+#guard_msgs in
+#eval parseRaw "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"

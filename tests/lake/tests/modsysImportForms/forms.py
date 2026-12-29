@@ -371,6 +371,18 @@ def judge(d, work):
     if control:
         for c in control:
             print(f"FORMS-CONTROL: BAD: {c}")
+        # Under a toolchain that Lake did not verify, no build keeps any module ("This build compiles every module that
+        # it would otherwise reuse"), so the control root compiles again whatever its key: name that cause here, as the
+        # test cannot tell it from a real loss of the key.
+        for f in sorted(w.glob("*.out")):
+            for l in f.read_text(errors="replace").splitlines():
+                if "is not the one Lake verified" in l:
+                    print(f"FORMS-CONTROL: the toolchain of this build is not verified, which keeps no module at all: "
+                          f"{f.name}: {l.strip()}")
+                    break
+            else:
+                continue
+            break
     else:
         print("FORMS-CONTROL: OK: the question-only root had a key and was kept on the build with no change and after "
               "every edit")

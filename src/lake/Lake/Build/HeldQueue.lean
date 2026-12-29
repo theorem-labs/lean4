@@ -10,6 +10,7 @@ public import Lake.Build.Trace
 public import Lake.Build.Usage.Store
 public import Lake.Util.RemoteRecord
 public import Lake.Util.Sha256
+public import Lean.Data.PersistentArray
 public import Lean.Data.PersistentHashMap
 import Lake.Util.IO
 
@@ -100,8 +101,13 @@ out while its outputs' answers are due (`HeldWait.uses`), and the build ends onl
 (`second`), which a refused keep makes the build start, a keep waits for its answers.
 -/
 public structure HeldQueue where
-  /-- The outputs asked for and not yet sent to a worker. -/
-  pending : Array HeldFile := #[]
+  /-- What the keeps stand on that modules' own good traces handed out before the build asks (`asks`), the last keep
+  first. Nothing more is made of them until then (`HeldQueue.act`): a build that changes nothing hands out all of its
+  kept modules so, and asks nothing. -/
+  standing : List (Array HeldFile × Array HeldUse) := []
+  /-- The outputs asked for and not yet sent to a worker. No plain array: what lies in a cell that threads share counts
+  as shared for good, so each keep would copy the whole of it to add its outputs. -/
+  pending : Lean.PersistentArray HeldFile := {}
   /-- Whether the build asks the service at all (`sendHeldBatches`): it decided a keep itself, sent an action, or met a
   lost output. A build that only finds its saved traces good asks nothing. -/
   asks : Bool := false
@@ -141,7 +147,7 @@ path another one of the batch has, such as an older build's of the same module, 
 -/
 public def HeldQueue.takeBatch (q : HeldQueue) : Array HeldFile × HeldQueue := Id.run do
   let mut batch : Array HeldFile := #[]
-  let mut rest : Array HeldFile := #[]
+  let mut rest : Lean.PersistentArray HeldFile := {}
   let mut rels : Lean.PHashMap String Unit := {}
   for f in q.pending do
     if batch.size < q.bound && !rels.contains f.1 then
@@ -167,6 +173,16 @@ public def HeldQueue.hand (q : HeldQueue) (uses : Array HeldUse) : HeldQueue :=
     match waiting.find? u.digest with
     | some w => waiting.insert u.digest {w with uses := u :: w.uses}
     | none => waiting}
+
+/-- Notes that the build asks the service from now on (`asks`), and asks for what its `standing` keeps stand on, in the
+order in which they were handed out. Before that no output has an answer and there is no outage, so nothing refuses
+them here. -/
+public def HeldQueue.act (self : HeldQueue) : BaseIO HeldQueue := do
+  let standing := self.standing.reverse
+  let mut q := {self with asks := true, standing := []}
+  for (files, uses) in standing do
+    q := (← q.ask files).hand uses
+  return q
 
 /-- Gives the answer `a` to whoever waits for the output of `w`, and notes which keeps already handed out it refuses. -/
 public def HeldQueue.resolve (q : HeldQueue) (w : HeldWait) (a : HeldAnswer) : BaseIO HeldQueue := do

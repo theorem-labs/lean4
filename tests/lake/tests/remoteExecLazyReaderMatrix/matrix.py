@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import stat
 import struct
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -1084,7 +1085,8 @@ def main (paths : List String) : IO Unit := do
     with tempfile.TemporaryDirectory(dir=W) as d:
         script = Path(d) / 'Sources.lean'
         script.write_text(program)
-        lean = Path(os.environ['LEAN_SYSROOT']) / 'bin/lean'
+        # the toolchain under test: LEAN_SYSROOT, else the one whose `lean` is on PATH
+        lean = Path(os.environ.get('LEAN_SYSROOT') or Path(shutil.which('lean')).resolve().parents[1]) / 'bin/lean'
         text = subprocess.check_output([str(lean), '--run', str(script), *map(str, paths)], text=True)
     facts = [json.loads(line) for line in text.splitlines()]
     assert [record['path'] for record in facts] == list(map(str, paths)), facts

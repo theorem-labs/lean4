@@ -9,6 +9,7 @@ public import Lake.Build.Trace
 public import Std.Data.HashSet
 public import Std.Data.HashMap
 import Lean.Data.Json
+import Std.Time.DateTime.Timestamp
 public import Lean.Util.ReadRecord
 public import Lean.Util.ToolchainDigest
 public import Lake.Build.Usage.Files
@@ -434,12 +435,33 @@ public def ReadCheck.ofToolchain (roots : ReadRoots) (c : ReadCheck) : BaseIO Bo
 public def ReadCheck.ofLoader (c : ReadCheck) : Bool :=
   c.op == "dlsearch" || c.op == "loaded"
 
+/-- The SHA-256 of a toolchain's manifest, by the manifest's path, with the manifest's stamp when it was read. -/
+initialize manifestShaCache : IO.Ref (Std.HashMap String (String × String)) ← IO.mkRef {}
+
+/--
+What the check of a program of the toolchain at `root` that a compile started expects: the SHA-256 of the toolchain's
+manifest, which names its githash and the exact bytes of every file that it lists. The program's own bytes say too
+little: the process can read any file of its toolchain, and nothing records its reads, so `lean --version` prints a
+githash that lies in a library and not in `bin/lean`. `none` for a toolchain whose manifest cannot be read. The manifest
+is hashed once per process, and again when its stamp moved.
+-/
+def programExpect? (root : FilePath) : BaseIO (Option String) := do
+  let file := root / Lean.Toolchain.manifestFile
+  let some stamp ← Lean.Toolchain.stampOf file | return none
+  if let some (was, expect) := (← manifestShaCache.get)[file.toString]? then
+    if was == stamp then return some expect
+  let .ok bytes ← (Lean.Toolchain.fileSha256 file).toBaseIO | return none
+  let expect := s!"toolchain:{Lean.Toolchain.hex bytes}"
+  manifestShaCache.modify (·.insert file.toString (stamp, expect))
+  return some expect
+
 /--
 What the place of `c` says by itself: whether it holds (`some none`), or why it does not (`some why`); `none` when the
 object at its path decides. A check of a toolchain file is of the toolchain the compile ran on, so it holds only where a
 compile would run on that one now: with the build service on (`ReadRoots.image?`), only a check of its image; with it
-off, no check of an image. With the service on, no check of this machine's loader holds either (`ReadCheck.ofLoader`):
-the image has libraries of its own.
+off, no check of an image, and a check of a program that the compile started only if it expects the whole toolchain
+(`programExpect?`), so none that an older Lake recorded with the program's own bytes. With the service on, no check of
+this machine's loader holds either (`ReadCheck.ofLoader`): the image has libraries of its own.
 -/
 def ReadCheck.byPlace? (roots : ReadRoots) (c : ReadCheck) : BaseIO (Option (Option String)) := do
   if let some image := roots.image? then
@@ -448,6 +470,10 @@ def ReadCheck.byPlace? (roots : ReadRoots) (c : ReadCheck) : BaseIO (Option (Opt
         else some "was not read on the build service's image"
     if c.ofLoader then return some (some "was found by this machine's loader, not on the build service's image")
   else if c.expect.startsWith "image:" then return some (some "was read on an image of the build service")
+  else if c.op == "exec" && c.expect != "absent" then
+    if ← c.ofToolchain roots then
+      return some <| if (← programExpect? roots.toolchain) == some c.expect then none
+        else some "was started, and its toolchain is not known to be the same"
   return none
 
 /--
@@ -840,13 +866,15 @@ The verdict on an observation of the path `p` in the toolchain (`#[p, op, phases
 toolchain's manifest lists (`listed`, by its real path, `Lean.ReadRecord.filterEntries`), and on the build service
 (`identity` false), where the service's writer left out every such load and the paths name no file here, for any load
 by the import loader; `some (some c)`, keyed with the check `c`, where the observation tells what the compile saw: that
-a lookup found nothing, the kind an existence check found, the bytes an open or a digest read, or the bytes of a file it
-mapped, ran or loaded (`bytesCheck`). On the build service the paths name files of its image, so the check of each of
-these observations is of the image (`image?`), whose digest holds every byte of it; with no digest known there is no key.
+a lookup found nothing, the kind an existence check found, the bytes an open or a digest read, the bytes of a file it
+mapped or loaded (`bytesCheck`), or, for a program it started, the toolchain at `root?` (`programExpect?`). On the build
+service the paths name files of its image, so the check of each of these observations is of the image (`image?`), whose
+digest holds every byte of it; with no digest known there is no key.
 `none`, no key, for anything else. The verdict takes the lexical name `p`; a check names `cp`, the file as the compile
 spelled it (`spelledPath`).
 -/
-def toolchainVerdict (identity : Bool) (image? : Option String) (listed : Std.HashSet String) (dirs : IO.Ref (Std.HashMap String (Option String)))
+def toolchainVerdict (identity : Bool) (image? : Option String) (root? : Option String)
+    (listed : Std.HashSet String) (dirs : IO.Ref (Std.HashMap String (Option String)))
     (p cp op phases state dev ino created read : String) : IO (Option (Option ReadCheck)) := do
   if created == "1" then return none
   let keyedOp := Lean.ReadRecord.toolchainKeyedOps.contains op
@@ -865,7 +893,13 @@ def toolchainVerdict (identity : Bool) (image? : Option String) (listed : Std.Ha
   | "exists" => return some (some {path := cp, op, expect := s!"kind:{stateKind state}"})
   | "open" | "digest" =>
     return some (some {path := cp, op, expect := if read.isEmpty then s!"kind:{stateKind state}" else readExpect state read})
-  | "mmap" | "exec" | "dlopen" => return (← bytesCheck cp op state dev ino read).map some
+  | "exec" =>
+    -- the manifest names no bytes of a program that it does not list
+    let some real ← Lean.ReadRecord.realPathVia dirs p | return none
+    unless listed.contains real do return none
+    let some root := root? | return none
+    return (← programExpect? root).map fun expect => some ({path := cp, op, expect} : ReadCheck)
+  | "mmap" | "dlopen" => return (← bytesCheck cp op state dev ino read).map some
   | _ => return none
 
 /--
@@ -971,7 +1005,8 @@ public def ModuleReads.classify (j : Json) (inp : ReadInputs) : IO ReadVerdict :
       foreign? := foreign? <|> some (d?.getD k)
   let underRoot (p : String) : Bool := roots.any (isUnder · p)
   -- The files the manifest of the toolchain the record names lists, where it is the toolchain of the compile
-  let listed ← match (← accepted "sysroot").bind (·.back?) with
+  let root? := (← accepted "sysroot").bind (·.back?)
+  let listed ← match root? with
     | some root => listedFilesCached root
     | none => pure {}
   let dirs ← IO.mkRef ({} : Std.HashMap String (Option String))
@@ -1086,7 +1121,9 @@ public def ModuleReads.classify (j : Json) (inp : ReadInputs) : IO ReadVerdict :
       | some p, _ =>
         let cp := cp?.getD p
         if underRoot p then
-          match ← toolchainVerdict inp.identity inp.image? listed dirs p cp op phases state dev ino created read with
+          let verdict ←
+            toolchainVerdict inp.identity inp.image? root? listed dirs p cp op phases state dev ino created read
+          match verdict with
           | some c? =>
             if let some c := c? then
               checks := checks.push c
@@ -1373,5 +1410,90 @@ public def ModuleReads.ofServiceRecord (file : FilePath) (handed : Array (String
       verdict on every handed name"
   checkRecordFilter "service" j inp v plant
   return v
+
+/-! ## Files at Rest -/
+
+/-- An object as one stat gives it: its device and inode, and its state (`Lake.stateOf`). -/
+public abbrev FileObj := (UInt64 × UInt64) × String
+
+/-- The object `path` names now (following links), if any. -/
+public def fileObj? (path : FilePath) : BaseIO (Option FileObj) := do
+  match ← path.metadata.toBaseIO with
+  | .ok m => return some ((m.device, m.inode), stateOf m)
+  | .error _ => return none
+
+/--
+Whether `b` is the object `a` but for its status-change time and link count, which churn moves (a hard link to it or an
+unlink of another link, as another tree restoring from the same cache makes): the same device, inode, kind, size and
+modification time. A rewrite in place that keeps the size and modification time passes too: where Lake has nothing
+else to go by (a cache entry's stored stat, `Lake.entryIntact`), that is a boundary.
+-/
+public def FileObj.sameIgnoringStatus (a b : FileObj) : Bool :=
+  a.1 == b.1 && (a.2 == b.2 || onlyStatusDiffers a.2 b.2)
+
+/--
+The racily-clean window of a file whose status-change time is `t`, in nanoseconds (git's term): a file whose status
+changed within it of a stat may change again within the same timestamp tick with no change of its state, so a state
+taken then is not one Lake stores. The tick is the file system's: 20 ms where times have nanoseconds (the kernel keeps
+them in ticks of its clock, up to 10 ms at 100 Hz); where they have none, whole seconds (1 s, 2 s on FAT), or a minute
+where they fall on one.
+-/
+public def racyWindowNs (t : IO.FS.SystemTime) : Int :=
+  if t.nsec != 0 then 20000000
+  else if t.sec % 60 == 0 then 61000000000
+  else if t.sec % 2 == 0 then 2100000000
+  else 1100000000
+
+/-- `racyFor` of the time `t` of a change (a status change, or for a cache entry, a modification: `racyForEntry`). -/
+public def racyForTime (t : IO.FS.SystemTime) : BaseIO Int := do
+  let .ok now ← Std.Time.Timestamp.now.toBaseIO | return racyWindowNs t
+  let changed : Int := t.sec * 1000000000 + t.nsec.toNat
+  return racyWindowNs t - (now.toNanosecondsSinceUnixEpoch.val - changed)
+
+/--
+How much longer the file `m` describes is racily clean (`racyWindowNs`), in nanoseconds: positive while its status
+changed within the window of now (or after now, by a skewed clock), else zero or less.
+-/
+public def racyFor (m : IO.FS.Metadata) : BaseIO Int := racyForTime m.statusChanged
+
+/--
+`racyFor` for a cache entry, whose state Lake keys by its modification time (`entryStat`: churn, the hard links and
+unlinks of trees that restore from the cache, moves its status-change time and link count): its modification time's.
+-/
+public def racyForEntry (m : IO.FS.Metadata) : BaseIO Int := racyForTime m.modified
+
+/-- Whether the file `m` describes is racily clean (`racyFor`). -/
+public def isRacy (m : IO.FS.Metadata) : BaseIO Bool := return (← racyFor m) > 0
+
+/--
+`take`, a read of the bytes of `path`, with the object it read (`FileObj`) where the object was at rest around it: the
+same device, inode and state before and after, and its status not changed within `racyWindowNs` of the first stat
+(racily clean, `isRacy`). That is asked before the read: a read can take longer than the window, and a write during it
+could still be in the clock's tick of the last write before it. Where the two states differ, `take` runs again, up to
+twice more: a hard link to the file or an unlink of another link (another tree restoring from the same cache) moves its
+status-change time and costs one more read, not the object. `none` if no run saw the file at rest, or it is racy.
+-/
+@[specialize] public def withFileObj [Monad m] [MonadLiftT BaseIO m] (path : FilePath) (take : m α)
+    (churn := false) : m (α × Option FileObj) := do
+  -- With `churn` (a cache entry), links and unlinks may land during the read: only the status-change time and link
+  -- count may move, and raciness is the modification time's (`racyForEntry`)
+  let same (x y : Option FileObj) : Bool := match x, y with
+    | some x, some y => if churn then x.sameIgnoringStatus y else x == y
+    | none, none => true
+    | _, _ => false
+  let stat : BaseIO (Option FileObj × Bool) := do
+    let .ok m ← path.metadata.toBaseIO | return (none, true)
+    let left ← if churn then racyForEntry m else racyFor m
+    return (some ((m.device, m.inode), stateOf m), left > 0)
+  let mut (before, racy) ← stat
+  let mut a ← take
+  let mut after ← fileObj? path
+  for _ in [0:2] do
+    if same before after then break
+    (before, racy) ← stat
+    a ← take
+    after ← fileObj? path
+  if racy || !same before after then return (a, none)
+  return (a, after)
 
 end Lake

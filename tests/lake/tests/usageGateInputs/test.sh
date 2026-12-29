@@ -3,8 +3,9 @@
 # workspace (`../usageSharedStore/BuckWorld.lean`), recorded in a store directory that the gate's action holds:
 # `--graph-record`, the module's OneGraph record, which must bind COMPILE.json and the source bytes, and
 # `--part-digests`, the closure parts' digests Buck has bound, which the binding check takes instead of hashing. Each
-# row is judged from DECISION.json; each refusal row's control is the matching input, which keeps. The compile's
-# toolchain is a fixture the decision admits (`../usageContracts/fixture.lean`).
+# row is judged from DECISION.json; each refusal row's control is the matching input, which keeps. And the two refusals
+# that `lake build` has beside its decision: `LAKE_USAGE_KEEP=off`, and an entry the build service lost an output of. The
+# compile's toolchain is a fixture the decision admits (`../usageContracts/fixture.lean`).
 source ../common.sh
 here=$(pwd)
 work=$here/work
@@ -59,10 +60,22 @@ open(sys.argv[2], "w").write(json.dumps(r, sort_keys=True, separators=(",", ":")
 EOF
 }
 
-## --graph-record
-
 decide base
 expect base keep
+
+## The refusals that rest on no input of the compile, the same as `lake build`'s
+
+LAKE_USAGE_KEEP=off decide keep-off
+expect keep-off compile keep-off
+# The build service lost an output of the kept entry: the store marks the entry as retired (`retiredHeldEntryFile`)
+cp -r "$work/store" "$work/store-retired"
+mkdir -p "$work/store-retired/usage/v1/service-retired"
+: > "$work/store-retired/usage/v1/service-retired/$(usage_decision "$work/base.dec" M entry)"
+STORE=$work/store-retired/usage/v1 decide retired
+expect retired compile held-records
+
+## --graph-record
+
 record "$work/rec.json"
 decide rec --graph-record "$work/rec.json"
 expect rec keep

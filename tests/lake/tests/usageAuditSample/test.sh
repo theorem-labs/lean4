@@ -563,8 +563,8 @@ usage_kept "$work/s2.dec" S || fail "s2: S not kept (premise)"
 t0=$(date +%s%N); build s3 "$s" || fail "s3: the build failed"; base=$(( ($(date +%s%N) - t0) / 1000000 ))
 (cd "$s" && "$LAKE" usage audit sample --decisions "$work/s2.dec" --n 10 --seed 1 --json) > "$work/noblock.out" 2>&1 &
 apid=$!
-for _ in $(seq 1 300); do compgen -G "$s/.lake/audit/sample*/S/1" > /dev/null && break; sleep 0.1; done
-if compgen -G "$s/.lake/audit/sample*/S/1" > /dev/null; then
+for _ in $(seq 1 300); do glob_exists "$s/.lake/audit/sample*/S/1" && break; sleep 0.1; done
+if glob_exists "$s/.lake/audit/sample*/S/1"; then
   t0=$(date +%s%N); build s4 "$s" || fail "s4: the build failed"; took=$(( ($(date +%s%N) - t0) / 1000000 ))
   wait $apid && arc=0 || arc=$?
   if ! grep -q 'waiting for another Lake process' "$work/s4.out" && [ $took -lt $((base + 3000)) ]; then
@@ -586,8 +586,8 @@ for m in B C D S; do : > "$work/hold/$m.gather.hold"; done
 (cd "$s" && LAKE_TEST_HOLD_STAGE="$work/hold" "$LAKE" usage audit sample --decisions "$work/s2.dec" \
   --report "$work/gather.report") > "$work/gather.out" 2>&1 &
 apid=$!
-for _ in $(seq 1 600); do compgen -G "$work/hold/*.gather" > /dev/null && break; sleep 0.1; done
-if compgen -G "$work/hold/*.gather" > /dev/null; then
+for _ in $(seq 1 600); do glob_exists "$work/hold/*.gather" && break; sleep 0.1; done
+if glob_exists "$work/hold/*.gather"; then
   flock "$s/.lake/build.lock" sleep 6 &
   lpid=$!
   sleep 1

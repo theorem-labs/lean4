@@ -367,7 +367,11 @@ jobs:
                 "name": "Linux fsanitize",
                 // Always run on large if available, more reliable regarding timeouts.
                 // Building stage 2 with fsanitize needs > 32GB.
-                "os": large ? (target_stage >= 2 ? "nscloud-ubuntu-24.04-amd64-32x64" : "nscloud-ubuntu-24.04-amd64-8x16") : "ubuntu-latest",
+                // In theorem-labs/lean4's tag build, the 16-CPU, 62 GiB runner of the tsanitize job below. When
+                // src/stdlib_flags.h differs from stage0's, stage 1's `lean` crashes on stage 1's own `.olean` files (in
+                // `ParserExtension.OLeanEntry.toEntry`, importing Init), so this job tests stage 2, and the sanitized
+                // stage 1 compiles the whole library first: more than a 4-CPU, 16 GB runner can do.
+                "os": large ? (target_stage >= 2 ? "nscloud-ubuntu-24.04-amd64-32x64" : "nscloud-ubuntu-24.04-amd64-8x16") : (forkTag && theoremLabs ? "ubuntu-24.04-16core" : "ubuntu-latest"),
                 "enabled": level >= 2 || fsanitize,
                 "test": true,
                 // turn off custom allocator & symbolic functions to make LSAN do its magic
@@ -385,7 +389,9 @@ jobs:
                 // * treeMap2 is simply large and thus takes a lot of time
                 // * docparse times out as well
                 // * async_* are flakey at the moment, re-enable in the future
-                "CTEST_OPTIONS": "-E 'StackOverflow|interactive|async_select_channel|9366|elab/grind|pkg/|lake/|kernelMaxRecDepth|bench/|elab/try_|treeMap2|docparse/|async_'"
+                // * elab/sealedDataCensus, elab/sealedDataCensusTwice and elab/usageHeartbeatExact take 532, 525 and
+                //   470 s without the sanitizer, and go past ctest's limit of 1500 s with it; the other test jobs run them
+                "CTEST_OPTIONS": "-E 'StackOverflow|interactive|async_select_channel|9366|elab/grind|pkg/|lake/|kernelMaxRecDepth|bench/|elab/try_|treeMap2|docparse/|async_|elab/sealedDataCensus|elab/usageHeartbeatExact'"
               },
               {
                 "name": "Linux tsanitize",
@@ -411,7 +417,11 @@ jobs:
                 "os": "macos-15-intel",
                 "release": true,
                 "test": false,  // Tier 2 platform
-                "enabled": level >= 2,
+                // Not in theorem-labs/lean4: Homebrew builds no bottles for macOS on Intel (its Tier 3 since
+                // September 2026), so "Install Brew Packages" builds 27 formulae from source, `llvm` among them. Of
+                // the fork's last two tag builds, one failed in that step after 1 h 54 min and the other was still in
+                // it after 5 hours. The fork publishes no macOS build.
+                "enabled": level >= 2 && !theoremLabs,
                 "shell": "bash -euxo pipefail {0}",
                 "llvm-url": "https://github.com/leanprover/lean-llvm/releases/download/23.1.1/lean-llvm-x86_64-apple-darwin.tar.zst",
                 "prepare-llvm": "../script/prepare-llvm-macos.sh lean-llvm*",

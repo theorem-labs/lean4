@@ -351,7 +351,7 @@ of its compiles, and the queue of its other publications (Lake cache mappings, r
 -/
 public structure UsageContext where
   store : Lake.Usage.Store
-  /-- The toolchain's admission when the build started (`Lean.Toolchain.admitPinned`), with its pin, against which
+  /-- The toolchain's admission when the build started (`Lake.Usage.admitToolchain`), with its pin, against which
   every later check of the build compares (`Lean.Toolchain.admitAgainst`); else the first file that differs, with why.
   `none` for a toolchain without `compilerDigest`, which has no admission. -/
   start : Option (Except (FilePath × String) Lean.Toolchain.Pin)

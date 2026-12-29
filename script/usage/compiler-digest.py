@@ -172,7 +172,9 @@ def stamp_ranges(data):
 
 def build_id_ranges(data):
     """The byte ranges of the identifier a linker derives from the bytes it wrote: the descriptor of each GNU build-id
-    note (`NT_GNU_BUILD_ID`) in an ELF file's `PT_NOTE` segments, and a thin Mach-O file's `LC_UUID`."""
+    note (`NT_GNU_BUILD_ID`) in an ELF file's `PT_NOTE` segments, and a thin Mach-O file's `LC_UUID`. On macOS also a thin
+    Mach-O file's code signature (`LC_CODE_SIGNATURE`'s data): it covers the stamp, so it changes with it, and `sign_macho`
+    makes its size and place the same before and after the stamp. The C++ copy (`toolchain_digest.cpp`) does the same."""
     head = bytes(data[:4])
     out = []
     try:
@@ -211,6 +213,9 @@ def build_id_ranges(data):
                 cmd, cmdsize = struct.unpack_from("<II", data, pos)
                 if cmd == 0x1B:  # LC_UUID
                     out.append((pos + 8, pos + 24))
+                elif cmd == 0x1D and sys.platform == "darwin":  # LC_CODE_SIGNATURE
+                    dataoff, datasize = struct.unpack_from("<II", data, pos + 8)
+                    out.append((dataoff, dataoff + datasize))
                 pos += cmdsize
     except (struct.error, IndexError):
         return []
@@ -434,6 +439,30 @@ def remove_temporaries(root):
     return len(found)
 
 
+MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+
+
+def codesign(name):
+    """A `finish` for `write_atomic`: an ad-hoc signature with the identifier `name`, the file's final name. Without
+    `--identifier`, codesign takes the temporary file's random name, so each build would sign differently."""
+    return lambda tmp: subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", name, tmp], check=True)
+
+
+def sign_macho(path):
+    """On macOS, signs a Mach-O file with `codesign` (`write_atomic`), so that its signature has the size and place that
+    the signature after the stamp has: the linker's own signature can differ in both. Whether it is a Mach-O file."""
+    data = read_map(path)
+    try:
+        if bytes(data[:4]) not in MACHO_MAGICS:
+            return False
+        new = bytes(data)
+    finally:
+        if data:
+            data.close()
+    write_atomic(path, new, like=os.stat(path), finish=codesign(os.path.basename(path)))
+    return True
+
+
 def stamp_file(path, stamp):
     """Writes `stamp` into every stamp range of the file, as a new file (`write_atomic`); whether it changed the file."""
     data = read_map(path)
@@ -448,10 +477,9 @@ def stamp_file(path, stamp):
     for a, b in ranges:
         new[a:b] = stamp
     finish = None
-    if sys.platform == "darwin" and bytes(new[:4]) in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+    if sys.platform == "darwin" and bytes(new[:4]) in MACHO_MAGICS:
         # A Mach-O binary's signature covers its bytes; arm64 macOS refuses to run one whose signature no longer holds
-        def finish(tmp):
-            subprocess.run(["codesign", "--force", "--sign", "-", tmp], check=True)
+        finish = codesign(os.path.basename(path))
     write_atomic(path, bytes(new), like=os.stat(path), finish=finish)
     return True
 
@@ -619,7 +647,10 @@ def cmd_build(args):
         return 0
     if os.path.exists(state):
         os.remove(state)
-    # (2)
+    # (2) on macOS, every Mach-O file signed first with the identifier that the stamp's signature uses (`sign_macho`)
+    if sys.platform == "darwin":
+        signed = sum(pool_map(lambda p: sign_macho(os.path.join(root, p)), toolchain_files(root)))
+        print(f"signed {signed} Mach-O files")
     files = [f for f in toolchain_files(root) if f != DIGEST_FILE]
     identity = compute_identity(root, files, githash)
     digest = digest_of(identity)

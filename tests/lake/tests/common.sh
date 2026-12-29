@@ -645,10 +645,20 @@ lake_test_reclient() {
   eval "$settings"
 }
 
+# glob_exists PATTERN: whether PATTERN names a path that exists (as `compgen -G`, which a bash built without programmable
+# completion, such as Nix's, does not have)
+glob_exists() {
+  local f
+  for f in $1; do [ -e "$f" ] && return 0; done
+  return 1
+}
+
 lake_test_native_env() {
-  : "${FIXTURE:?set FIXTURE to the pinned compile fixture}"
-  : "${RECLIENT_BIN:?set RECLIENT_BIN to the pinned reclient directory}"
-  : "${RECLIENT_REPROXY_SHA256:?set RECLIENT_REPROXY_SHA256 to the reproxy pin}"
+  # without the pinned fixture the suite is skipped (exit 77, ctest's SKIP_RETURN_CODE in tests/CMakeLists.txt)
+  local v
+  for v in FIXTURE RECLIENT_BIN RECLIENT_REPROXY_SHA256; do
+    [ -n "${!v:-}" ] || { echo "SKIPPED: $v is not set (the pinned compile fixture, reclient directory and reproxy pin)"; exit 77; }
+  done
   FIXTURE=$(realpath "$FIXTURE") || return
   RECLIENT_BIN=$(realpath "$RECLIENT_BIN") || return
   local pin

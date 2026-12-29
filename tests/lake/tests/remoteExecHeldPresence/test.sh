@@ -16,7 +16,11 @@ unset LAKE_USAGE_KEEP
 #   idle      All modules are kept, and then the service loses T.N3's `.olean`. The next build has nothing to do and
 #             does not ask, and `--no-build` finds all up to date. A reader of the file fails and names the build to run.
 #             That build starts over once and compiles T.N3.
-#   mass      The same with the `.olean` of every kept module lost: the build that reads the last one's compiles all.
+#   standing  All modules are kept, and then the service loses T.N3's `.olean`. The next build has nothing to do for them
+#             and compiles a new T.Y that imports nothing. It asks for the kept ones all the same, starts over once, and
+#             compiles T.N3; all outputs are those of a build from nothing. The same with T.N3's `.ilean` lost and a T.Y
+#             that imports the last module, so that the build acts only once the whole chain is handed out.
+#   mass      As `idle` with the `.olean` of every kept module lost: the build that reads the last one's compiles all.
 #   late      The service confirms T.N3's `.olean`, then loses it, and then the request of T.U meets the loss. The build
 #             starts over and compiles T.N3, although the service had confirmed the output.
 #   before    The service lost T.N3's `.olean` before the keep. The build starts over and compiles T.M and T.N3. The next
@@ -44,10 +48,12 @@ unset LAKE_USAGE_KEEP
 #             leaves one commit record, its second pass's.
 #   archive   `lake build +T.N3:ltar` packs T.N3, whose outputs only the service holds, in the build that keeps it, and
 #             T.N4 in the next one. Each archive's `.olean` is a clean build's, and T.N4's trace stays a keep's.
+#   pack      All modules are kept, and then the service loses T.N3's `.olean`. `lake pack` fails, names the build and
+#             writes no archive. After that build it packs every module, each file as a build from nothing makes it.
 #   toolchain The toolchain is replaced and verified again while the service's answer is held, and that answer names a
 #             lost output. The build fails, as one whose keeps all stand does, and does not start over under the new one.
-: "${ROWS=count overlap idle mass late before older after failed repaired needed outage cached wrong stopped kill \
-  checkpoint archive toolchain}"
+: "${ROWS=count overlap idle standing mass late before older after failed repaired needed outage cached wrong stopped \
+  kill checkpoint archive pack toolchain}"
 : "${KEPT=6}"
 export LAKE_REMOTE_EXEC_LAZY=1
 
@@ -83,10 +89,10 @@ refused_names() {
 # restarts LABEL: how many times the build started over
 restarts() { awk -v t="$START_OVER" 'index($0, t) {n++} END {print n + 0}' "$W/$1.out"; }
 
-# lose MODULE: the service no longer has the module's `.olean`
+# lose MODULE [EXT]: the service no longer has the module's `.olean`, or its output EXT
 lose() {
   local digest blob
-  digest=$(remote_digest "$tree" "$1" olean)
+  digest=$(remote_digest "$tree" "$1" "${2:-olean}")
   blob=$FAKE_CAS/${digest%%/*}
   test_exp -f "$blob"
   rm -f "$blob"
@@ -223,6 +229,48 @@ row_idle() {
   test_cmd_eq 1 retired
   test_exp -f "$tree/$OUT/N3.olean"
   next_build idle
+}
+
+# same_as_clean LABEL MODULE...: each module's recorded `.olean` and `.ilean` are those of a build of the same sources
+# from nothing, with a service and a Lake cache of its own
+same_as_clean() {
+  local mod ext file clean=$W/$1-clean
+  cp -r "$tree" "$clean"
+  rm -rf "$clean/.lake"
+  LAKE_REMOTE_EXEC_LAZY=0 LAKE_USAGE_KEEP=off LAKE_CACHE_DIR="$clean.cache" FAKE_CAS="$clean.cas" \
+    remote_build "$1-clean" "$clean" -v "${@:2}"
+  test_cmd_eq "$(printf '%s\n' "${@:2}" | LC_ALL=C sort)" compiled "$1-clean"
+  for mod in "${@:2}"; do
+    for ext in olean ilean; do
+      file=$(sha256sum "$clean/$OUT/${mod#T.}.$ext")
+      test_cmd_eq "${file%% *}/$(stat -c %s "$clean/$OUT/${mod#T.}.$ext")" remote_digest "$tree" "$mod" "$ext"
+    done
+  done
+}
+
+row_standing() {
+  local how
+  for how in apart behind; do
+    seed "standing-$how"
+    edit_m 1
+    remote_build "standing-$how-edit" "$tree" -v "$LAST:elabArts"
+    all_kept "standing-$how-edit"
+    if [ "$how" = apart ]; then
+      lose T.N3
+      printf 'def y : Nat := 1\n' > "$tree/T/Y.lean"
+    else
+      lose T.N3 ilean
+      printf 'import %s\ndef y : Nat := 1\n' "$LAST" > "$tree/T/Y.lean"
+    fi
+    next_build "standing-$how"
+    remote_build "standing-$how-acts" "$tree" -v "$LAST:elabArts" T.Y:elabArts
+    started_over "standing-$how-acts" T.N3 T.Y
+    test_cmd_eq T.N3 refused_names "standing-$how-acts"
+    test_cmd_eq 1 retired
+    # shellcheck disable=SC2046
+    same_as_clean "standing-$how" $(all_names) T.Y
+    next_build "standing-$how"
+  done
 }
 
 row_mass() {
@@ -507,6 +555,36 @@ row_archive() {
   LAKE_REMOTE_EXEC_LAZY=0 LAKE_USAGE_KEEP=off LAKE_CACHE_DIR="$W/archive-clean.cache" FAKE_CAS="$W/archive-clean.cas" \
     remote_build archive-clean "$W/archive-clean" -v T.N4
   for n in 3 4; do test_cmd cmp "$W/archive-$n.d/N$n.olean" "$W/archive-clean/$OUT/N$n.olean"; done
+}
+
+row_pack() {
+  local mod ext rc=0 out=${OUT#.lake/build/}
+  seed pack
+  edit_m 1
+  remote_build pack-edit "$tree" -v "$LAST:elabArts"
+  all_kept pack-edit
+  lose T.N3
+  next_build pack
+  # The service alone has the outputs; the pack that fails on N3 fetches the others
+  test_exp ! -e "$tree/$OUT/N4.olean"
+  status_is nonzero service_at pack-lost "$tree" pack "$W/pack-lost.tgz"
+  match_text 'lake build +T.N3:olean' <(cat "$W/pack-lost.stdout" "$W/pack-lost.stderr")
+  test_exp ! -e "$W/pack-lost.tgz"
+  remote_build pack-need "$tree" -v +T.N3:olean
+  started_over pack-need T.N3
+  next_build pack
+  service_at pack-whole "$tree" pack "$W/pack-whole.tgz" || rc=$?
+  cat "$W/pack-whole.stdout" "$W/pack-whole.stderr"
+  test_exp "$rc" = 0
+  mkdir "$W/pack-whole.d"
+  tar -xzf "$W/pack-whole.tgz" -C "$W/pack-whole.d"
+  # shellcheck disable=SC2046
+  same_as_clean pack $(all_names)
+  for mod in $(all_names); do
+    for ext in olean ilean; do
+      test_cmd cmp "$W/pack-whole.d/$out/${mod#T.}.$ext" "$W/pack-clean/$OUT/${mod#T.}.$ext"
+    done
+  done
 }
 
 row_toolchain() {

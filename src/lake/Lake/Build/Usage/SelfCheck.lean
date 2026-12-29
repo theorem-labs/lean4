@@ -85,6 +85,7 @@ public def SelfCheck.run (admission : Except (FilePath × String) Admission) (sp
   let seen ← IO.mkRef ({} : Std.HashMap Name LoadedContrib)
   let contrib (spec : CompileSpec) : ContribSource :=
     ContribSource.once (contribSource spec store failure files) seen
+  spec.preload store adm
   let (spec, closure) ← match ← (spec.closure store.memo adm.root adm.exact? contrib).toBaseIO with
     | .ok r => pure r
     | .error e => return .error ((← failure.get).getD {rule := .binding, detail := toString e})

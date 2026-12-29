@@ -108,4 +108,12 @@ undefined behavior on use.
 public unsafe opaque CompactedRegion.read {α : Type} (fname : @& System.FilePath)
     (depRegions : @& Array CompactedRegion) : IO (α × CompactedRegion)
 
+/--
+Whether `region` starts where `CompactedRegion.save` puts the part that it saves with the `Compactor` of `prev`: at the
+first multiple of 64 KiB (`ALIGN` in `library/module.cpp`) after `prev`. The parts of one module do. A part of another
+module points into parts that may not be loaded.
+-/
+public def CompactedRegion.follows (region prev : CompactedRegion) : Bool :=
+  region.baseAddr - (prev.baseAddr + prev.size) < 0x10000
+
 end Lean

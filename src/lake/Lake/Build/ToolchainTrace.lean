@@ -53,10 +53,13 @@ Whether the toolchain file `rel` (a path of the manifest) is part of the native-
 Lean C file can run or read: a header (`include/`), a program of `bin/` but Lean's own (`leanPrograms`), which leaves
 the bundled C compiler, linker and archiver, a file of `libexec/` (the programs those run in turn, such as a bundled
 `gcc`'s `cc1`, `collect2` and `lto1`), or a file of `lib/` outside `lib/lean/`: the libraries those programs load, the
-compiler's resource directory, and the C runtime's objects and libraries.
+compiler's resource directory, and the C runtime's objects and libraries. Not Lake's own library, which a release
+archive holds in `lib/` beside them: no compile reads it, and with it a change to Lake alone would compile every object
+again.
 -/
 public def nativeCompileFile (rel : String) : Bool :=
   if rel.startsWith "include/" || rel.startsWith "libexec/" then true
+  else if rel.startsWith "lib/libLake_shared." || rel.startsWith "bin/libLake_shared." then false
   else if rel.startsWith "lib/" then !rel.startsWith "lib/lean/"
   else match rel.dropPrefix? "bin/" with
     | some name =>

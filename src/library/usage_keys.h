@@ -24,6 +24,7 @@ struct usage_key_slot {
 struct usage_key_table {
     size_t m_mask;
     usage_key_slot * m_slots;
+    usage_key_table * m_prev;       // the table this one replaced, which a reader may still be in: kept, and so reachable
 };
 constexpr unsigned usage_key_kinds = 64;
 extern std::atomic<usage_key_table *> g_usage_key_tables[usage_key_kinds];

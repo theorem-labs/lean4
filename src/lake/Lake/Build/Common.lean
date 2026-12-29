@@ -1306,88 +1306,6 @@ public def fileId? (path : FilePath) : BaseIO (Option (UInt64 × UInt64)) := do
   | .ok m => return some (m.device, m.inode)
   | .error _ => return none
 
-/-- An object as one stat gives it: its device and inode, and its state (`Lake.stateOf`). -/
-public abbrev FileObj := (UInt64 × UInt64) × String
-
-/-- The object `path` names now (following links), if any. -/
-public def fileObj? (path : FilePath) : BaseIO (Option FileObj) := do
-  match ← path.metadata.toBaseIO with
-  | .ok m => return some ((m.device, m.inode), stateOf m)
-  | .error _ => return none
-
-/--
-Whether `b` is the object `a` but for its status-change time and link count, which churn moves (a hard link to it or an
-unlink of another link, as another tree restoring from the same cache makes): the same device, inode, kind, size and
-modification time. A rewrite in place that keeps the size and modification time passes too: where Lake has nothing
-else to go by (a cache entry's stored stat, `Lake.entryIntact`), that is a boundary.
--/
-public def FileObj.sameIgnoringStatus (a b : FileObj) : Bool :=
-  a.1 == b.1 && (a.2 == b.2 || onlyStatusDiffers a.2 b.2)
-
-/--
-The racily-clean window of a file whose status-change time is `t`, in nanoseconds (git's term): a file whose status
-changed within it of a stat may change again within the same timestamp tick with no change of its state, so a state
-taken then is not one Lake stores. The tick is the file system's: 20 ms where times have nanoseconds (the kernel keeps
-them in ticks of its clock, up to 10 ms at 100 Hz); where they have none, whole seconds (1 s, 2 s on FAT), or a minute
-where they fall on one.
--/
-public def racyWindowNs (t : IO.FS.SystemTime) : Int :=
-  if t.nsec != 0 then 20000000
-  else if t.sec % 60 == 0 then 61000000000
-  else if t.sec % 2 == 0 then 2100000000
-  else 1100000000
-
-/-- `racyFor` of the time `t` of a change (a status change, or for a cache entry, a modification: `racyForEntry`). -/
-public def racyForTime (t : IO.FS.SystemTime) : BaseIO Int := do
-  let .ok now ← Std.Time.Timestamp.now.toBaseIO | return racyWindowNs t
-  let changed : Int := t.sec * 1000000000 + t.nsec.toNat
-  return racyWindowNs t - (now.toNanosecondsSinceUnixEpoch.val - changed)
-
-/--
-How much longer the file `m` describes is racily clean (`racyWindowNs`), in nanoseconds: positive while its status
-changed within the window of now (or after now, by a skewed clock), else zero or less.
--/
-public def racyFor (m : IO.FS.Metadata) : BaseIO Int := racyForTime m.statusChanged
-
-/--
-`racyFor` for a cache entry, whose state Lake keys by its modification time (`entryStat`: churn, the hard links and
-unlinks of trees that restore from the cache, moves its status-change time and link count): its modification time's.
--/
-public def racyForEntry (m : IO.FS.Metadata) : BaseIO Int := racyForTime m.modified
-
-/-- Whether the file `m` describes is racily clean (`racyFor`). -/
-public def isRacy (m : IO.FS.Metadata) : BaseIO Bool := return (← racyFor m) > 0
-
-/--
-`take`, a read of the bytes of `path`, with the object it read (`FileObj`) where the object was at rest around it: the
-same device, inode and state before and after, and its status not changed within `racyWindowNs` of the second stat
-(racily clean, `isRacy`). Where the two differ, `take` runs again, up to twice more, from the state the last run ended
-at: a hard link to the file or an unlink of another link (another tree restoring from the same cache) moves its
-status-change time and costs one more read, not the object. `none` if no run saw the file at rest, or it is racy.
--/
-@[specialize] public def withFileObj [Monad m] [MonadLiftT BaseIO m] (path : FilePath) (take : m α)
-    (churn := false) : m (α × Option FileObj) := do
-  -- With `churn` (a cache entry), links and unlinks may land during the read: only the status-change time and link
-  -- count may move, and raciness is the modification time's (`racyForEntry`)
-  let same (x y : Option FileObj) : Bool := match x, y with
-    | some x, some y => if churn then x.sameIgnoringStatus y else x == y
-    | none, none => true
-    | _, _ => false
-  let mut before ← fileObj? path
-  let mut a ← take
-  let mut after ← fileObj? path
-  for _ in [0:2] do
-    if same before after then break
-    before := after
-    a ← take
-    after ← fileObj? path
-  let some obj := after | return (a, none)
-  unless same before after do return (a, none)
-  let .ok m ← (path.metadata.toBaseIO : BaseIO _) | return (a, none)
-  let racy ← (if churn then racyForEntry m else racyFor m : BaseIO Int)
-  if !same (some ((m.device, m.inode), stateOf m)) (some obj) || racy > 0 then return (a, none)
-  return (a, some obj)
-
 /--
 The object Lake stores with a hash that it took around a read (`read`, from `withFileObj`), after its own steps on the
 file since (the rename into place, the access rights, the cache's link): the object read where it is still exactly the
@@ -1454,13 +1372,14 @@ where the bytes are not `hash`'s or the object changed otherwise.
 public def importAtRest (path : FilePath) (hash : Hash) (reads? : Option (IO.Ref Nat) := none) :
     BaseIO (Option FileObj) := do
   let .ok mb ← path.metadata.toBaseIO | return none
+  let racy ← isRacy mb  -- before the read, which can take longer than the window (`withFileObj`)
   let before : FileObj := ((mb.device, mb.inode), stateOf mb)
   if let some reads := reads? then reads.modify (· + 1)
   let .ok (some (_, h)) ← (readEntryBytes? path false).toBaseIO | return none
   if h != hash then return none
   let some after ← fileObj? path | return none
   unless before.sameIgnoringStatus after do return none
-  if before == after && !(← isRacy mb) then return some before
+  if before == after && !racy then return some before
   return some (before.1, racyStateOf mb)
 
 /-- The stat a cache entry is stored with (`entryStatFile`): its device, inode, kind, size and modification time. -/
@@ -1976,12 +1895,13 @@ open ResolveOutputs in
 /--
 Retrieve artifacts from the Lake cache using only the outputs stored in the saved trace file.
 
-If the cache is writable, saves the input-to-output mapping derived from the trace
-(with the trace's log, service record, archive mark and keep) to the cache, unless a mapping for the `inputHash` already
-exists. The trace's own status decides (PC14 r11, `traceCommitted`): a mapping is built only from a trace whose build's
-commit record covers it, or that is `restored` (from a mapping of the current namespace: no other is read). A trace of
-the running build counts through the queue: the mapping is a pending publication (`publishAfterAdmission`), which the
-checkpoint whose record covers the trace writes, since the trace was written before it was queued.
+If the cache is writable, saves the input-to-output mapping derived from the trace (with the trace's log, service
+record, archive mark and keep) to the cache, unless a mapping for the `inputHash` that can be read already exists
+(`Cache.hasOutputs`). The trace's own status decides (PC14 r11, `traceCommitted`): a mapping is built only from a
+trace whose build's commit record covers it, or that is `restored` (from a mapping of the current namespace: no other
+is read). A trace of the running build counts through the queue: the mapping is a pending publication
+(`publishAfterAdmission`), which the checkpoint whose record covers the trace writes, since the trace was written
+before it was queued.
 
 **For internal use only.**
 -/
@@ -1995,10 +1915,14 @@ checkpoint whose record covers the trace writes, since the trace was written bef
           unless ← usageKeepCurrent data.usageKeep? do return none
           let arts ← resolveOutputs (CacheOutput.ofData out data.remote?)
           if (← pkg.isArtifactCacheWritable) then
-            publishAfterAdmission s!"the cache mapping of {inputHash}" <|
-              (← getLakeCache).writeOutputs pkg.cacheScope inputHash out
-                (log := data.log) (remote? := data.remote?) (fromArchive := data.fromArchive)
-                (usageKeep? := data.usageKeep?) (overwrite := false)
+            let cache ← getLakeCache
+            -- A publication makes the build check the toolchain and write a commit record at its end, so none is queued
+            -- that would leave the mapping as it is: a build that changes nothing has nothing to publish
+            unless ← cache.hasOutputs pkg.cacheScope inputHash do
+              publishAfterAdmission s!"the cache mapping of {inputHash}" <|
+                cache.writeOutputs pkg.cacheScope inputHash out
+                  (log := data.log) (remote? := data.remote?) (fromArchive := data.fromArchive)
+                  (usageKeep? := data.usageKeep?) (overwrite := false)
           return some arts
         catch e =>
           dropLogFrom e

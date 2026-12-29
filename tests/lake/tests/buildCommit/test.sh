@@ -261,7 +261,7 @@ rm -rf "$LAKE_CACHE_DIR"
 built_all
 cd "$TEST/run-other"
 rm -rf "$LAKE_CACHE_DIR"
-cp "$TEST/moved-true/.lake/builds/"* .lake/builds/
+cp "$TEST/moved-true-copy/.lake/builds/"* .lake/builds/
 test_exp ! -e ".lake/builds/$id"
 built_all
 cd "$TEST/run-own"

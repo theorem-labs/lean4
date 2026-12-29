@@ -10,8 +10,9 @@ toolchain module's record.
   `Init` variants explicitly writes the same imports as one that says nothing, and only the first reads back `prelude`.
 - The self-check of a compile whose closure is `Init.Prelude` alone (the toolchain's own), over `Init.Prelude`'s record
   (Lake's answerer, `Lake.Usage.SelfCheck.compare`), finds no miss; each planted wrong part (the exported part where the
-  private part belongs, another module's private part, a stale IR part) is caught: the reader refuses it, the record it
-  gives makes the self-check miss, or its output binding is not the toolchain's parts' (C5 step 3, `binding`). -/
+  private part belongs, another module's private part, a stale IR part) is caught: the reader refuses it with a message
+  and exit code 1, the record it gives makes the self-check miss, or its output binding is not the toolchain's parts'
+  (C5 step 3, `binding`). A reader that dies of a signal has another exit code, which its line shows. -/
 open Lean ModuleUsage System
 
 def require (ok : Bool) (msg : String) : IO Unit := unless ok do throw (IO.userError msg)
@@ -118,7 +119,8 @@ theorem t (a d : Nat) (h : Eq a d) : Eq (Nat.succ a) (Nat.succ d) := congrArg Na
     let base ← copyParts lib d `Init.Prelude (privateOf := privateOf) (privateFrom := privateFrom) (irOf := irOf)
     IO.FS.writeFile (d / "readback.list") s!"Init.Prelude\t{src / "Init" / "Prelude.lean"}\t{base}\n"
     let out ← IO.Process.output { cmd := "lean", cwd := d, args := #[s!"--qcontrib-readback={d / "readback.list"}"] }
-    let how ← if out.exitCode != 0 then pure "refused by the reader" else do
+    let why := (out.stderr.replace (d.toString ++ "/") "").replace "\n" ""
+    let how ← if out.exitCode != 0 then pure s!"refused by the reader (exit code {out.exitCode}): {why}" else do
       let p ← selfCheck d t imports
       if p.misses.size > 0 then pure "a self-check miss" else do
         let c ← record base

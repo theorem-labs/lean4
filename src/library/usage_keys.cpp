@@ -26,11 +26,11 @@ mutex & keys_mutex() { static mutex * m = new mutex(); return *m; }
 size_t g_key_counts[usage_key_kinds] = {};
 constexpr size_t first_size = 1024;
 
-usage_key_table * new_table(size_t n) {
+usage_key_table * new_table(size_t n, usage_key_table * prev) {
     // zeroed, so every slot is empty; `calloc` leaves the pages of a large table untouched until a key lands in them
     void * p = std::calloc(n, sizeof(usage_key_slot));
     if (p == nullptr) throw std::bad_alloc();
-    return new usage_key_table{n - 1, static_cast<usage_key_slot *>(p)};
+    return new usage_key_table{n - 1, static_cast<usage_key_slot *>(p), prev};
 }
 void put(usage_key_table * t, uint64_t h, object * a, object * b) {
     size_t i = h & t->m_mask;
@@ -45,7 +45,7 @@ bool add_locked(uint8_t kind, uint64_t h, b_obj_arg a, b_obj_arg b) {
     usage_key_table * t = g_usage_key_tables[kind].load(std::memory_order_relaxed);
     if (usage_key_in(t, h, a, b)) return false;
     if (t == nullptr || 2 * (g_key_counts[kind] + 1) > t->m_mask + 1) {
-        usage_key_table * bigger = new_table(t == nullptr ? first_size : 2 * (t->m_mask + 1));
+        usage_key_table * bigger = new_table(t == nullptr ? first_size : 2 * (t->m_mask + 1), t);
         if (t != nullptr)
             for (size_t i = 0; i <= t->m_mask; i++)
                 if (uint64_t k = t->m_slots[i].m_hash.load(std::memory_order_relaxed))

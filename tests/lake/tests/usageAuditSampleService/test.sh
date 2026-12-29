@@ -20,7 +20,7 @@ make_worker() {  # make_worker NAME: a farm of the session's sysroot with a copy
   for entry in "$LAKE_REMOTE_EXEC_SYSROOT"/*; do [ "${entry##*/}" = lib ] || ln -s "$entry" "$dir/"; done
   for entry in "$LAKE_REMOTE_EXEC_SYSROOT"/lib/*; do [ "${entry##*/}" = lean ] || ln -s "$entry" "$dir/lib/"; done
   for entry in "$LAKE_REMOTE_EXEC_SYSROOT"/lib/lean/*; do ln -s "$entry" "$dir/lib/lean/"; done
-  cp "$libm" "$dir/lib/lean/libm.so.6"
+  cp "$libm" "$dir/lib/lean/libm.so.6" && chmod u+w "$dir/lib/lean/libm.so.6"  # a copy from the Nix store is read-only
 }
 make_worker w1
 make_worker w2

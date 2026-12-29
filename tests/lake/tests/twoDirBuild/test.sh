@@ -8,6 +8,8 @@
 # regions that differ and the build paths it names.
 set -euo pipefail
 SRC=/scratch/src
+# It needs the commit built at /scratch/src (a build server's tree); elsewhere it is skipped (ctest's SKIP_RETURN_CODE)
+if [ ! -f "$SRC/build/release/CMakeCache.txt" ]; then echo "SKIPPED: no build of this commit at $SRC/build/release"; exit 77; fi
 A=$SRC/build/release/stage1
 ROOT=$(mktemp -d /scratch/twodir.XXXXXX)
 ALT=$ROOT/elsewhere/lean4-copy

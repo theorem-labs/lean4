@@ -501,6 +501,13 @@ def readOutputsData? (file : FilePath) : BaseIO (Option Json) := do
   | .error _ => return none
 
 /--
+Whether the cache has a mapping for the given input that can be read. `writeOutputs` without `overwrite` leaves such a
+mapping as it is, and replaces one that cannot be read, which is none here.
+-/
+public def hasOutputs (cache : Cache) (scope : String) (inputHash : Hash) : BaseIO Bool :=
+  return (← readOutputsData? (cache.outputsFile scope inputHash)).isSome
+
+/--
 The part of a build's log that the cache keeps with its outputs, replayed when they are restored (`CacheOutput.log?`):
 its entries of level `info` and above, or `none` if there are none. Verbose entries (e.g., the command line of the
 build) are diagnostics of the build in the tree that ran it and name its paths, so they are not kept with the outputs.

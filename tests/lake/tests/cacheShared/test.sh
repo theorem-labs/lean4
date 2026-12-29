@@ -202,10 +202,22 @@ test_run -d m/a build P
 test_cmd rm -rf m/a/.lake
 sleep 2
 hold m/b
-LAKE_CACHE_EVICT_MINUTES=0 "$LAKE" -d m/a cache evict > evict.out 2>&1 &
-evictor=$!
-# One eviction runs at a time: a second one, while the first waits, returns at once
-for _ in $(seq 100); do flock -n -x "$CACHE/.lake-wrapper.evict" true || break; sleep 0.05; done
+evict_behind() {
+  LAKE_CACHE_EVICT_MINUTES=0 "$LAKE" -d m/a cache evict > evict.out 2>&1 &
+  evictor=$!
+}
+evict_behind
+# One eviction runs at a time: a second one, while the first waits, returns at once. The probe holds the first one's
+# lock for a moment, and an eviction that tries the lock just then gives up: it is started again
+held=no
+for _ in $(seq 600); do
+  if ! flock -n -x "$CACHE/.lake-wrapper.evict" true; then held=yes; break; fi
+  if ! kill -0 "$evictor" 2> /dev/null; then test_cmd cat evict.out; evict_behind; fi
+  sleep 0.05
+done
+# What the first eviction said so far tells why, if it holds no lock
+test_cmd cat evict.out
+test_exp "$held" = yes
 LAKE_CACHE_EVICT_MINUTES=0 test_out "another eviction" -d m/a cache evict
 test_exp "$(unlinked)" != 0
 test_cmd touch "$WORK/go"

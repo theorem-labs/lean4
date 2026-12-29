@@ -1,0 +1,7 @@
+name = "ccHeaders"
+defaultTargets = ["test"]
+
+[[lean_exe]]
+name = "test"
+root = "Test"
+supportInterpreter = true

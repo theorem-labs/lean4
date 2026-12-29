@@ -7,6 +7,8 @@ module
 
 prelude
 public import Lake.Build.Job.Monad
+public import Lake.Build.ModuleReads
+import Lake.Build.StampStore
 import Init.While
 import Init.Data.Array.QSort
 import Init.Data.String.Search
@@ -546,22 +548,67 @@ where
 
 builtin_initialize dirTreeMemo : IdentityMemo String ← IO.mkRef {}
 
-/-- The hash of every file under the directory `dir`, by its path relative to `dir` and its bytes, in the order of those
-paths, read once per Lake process and real path. A directory that does not exist hashes as such. -/
+/-- **For internal use only.** A stamp file (`Lake.Build.StampStore`) with the hashes of the headers that a build read,
+and whether this build writes it. -/
+public structure HeaderStamps where
+  file : FilePath
+  write : Bool := true
+
+/-- **For internal use only.** The record of a header in `HeaderStamps.file`: its hash and the object that was read. -/
+public def headerStamp (hash : Hash) (obj : FileObj) : String :=
+  s!"{hash} {obj.1.1} {obj.1.2} {obj.2}"
+
+/--
+The hash of the bytes of the header `file`, `none` if it cannot be read. A file that is still the object of its record
+in `known`, as git's index checks a file, is not read. Any other is, and gets a record if it was at rest around the
+read (`withFileObj`): one changed a moment ago can change again with no change of its stamp.
+-/
+def headerHash (stamps? : Option HeaderStamps) (known : Std.HashMap String String) (file : FilePath) :
+    BaseIO (Option Hash) := do
+  let key := file.toString
+  if let some value := known[key]? then
+    if let some hash := Hash.ofString? (value.takeWhile (· != ' ')).copy then
+      if let .ok m ← file.metadata.toBaseIO then
+        if value == headerStamp hash ((m.device, m.inode), stateOf m) && !(← isRacy m) then
+          return some hash
+  let (read, obj?) ← withFileObj (m := BaseIO) file (hashFileChunked file).toBaseIO
+  let .ok hash := read | return none
+  if let (some {file := stampFile, write := true}, some obj) := (stamps?, obj?) then
+    setStamp stampFile key (headerStamp hash obj)
+  return some hash
+
+/-- **For internal use only.** The hash of every file under the directory `real`, by its path relative to `real` and its
+bytes, in the order of those paths. The directory is listed each time; `stamps?` saves reads of its files only
+(`headerHash`), and the hash is the same without it. -/
+public def headerTreeHash (real : FilePath) (stamps? : Option HeaderStamps) : ExceptT String BaseIO Hash := do
+  unless ← real.isDir do return Hash.ofString s!"no directory {real}"
+  let .ok paths ← (real.walkDir).toBaseIO
+    | throw s!"failed to list '{real}'"
+  let known : Std.HashMap String String ← match stamps? with
+    | some stamps => pure <| (← readStampFile stamps.file).foldl (init := {}) fun known (k, v) => known.insert k v
+    | none => pure {}
+  let rel (p : FilePath) := (p.toString.drop (real.toString.length + 1)).copy
+  let mut hash := Hash.nil
+  for p in paths.qsort (fun a b => a.toString < b.toString) do
+    if ← p.isDir then continue
+    match ← headerHash stamps? known p with
+    | some h => hash := hash.mix (.ofString (rel p)) |>.mix h
+    | none => hash := hash.mix (.ofString s!"{rel p}: unreadable")
+  return hash
+
+/-- The header stamps of the build that runs (`setHeaderStamps`). -/
+builtin_initialize headerStampsRef : IO.Ref (Option HeaderStamps) ← IO.mkRef none
+
+/-- **For internal use only.** Sets where the build that starts keeps the stamps of the headers it reads: beside its
+workspace, since a device and an inode name a file on one machine only. `none` reads each header. -/
+public def setHeaderStamps (stamps? : Option HeaderStamps) : BaseIO Unit :=
+  headerStampsRef.set stamps?
+
+/-- The hash of every file under the directory `dir` (`headerTreeHash`), taken once per Lake process and real path. A
+directory that does not exist hashes as such. -/
 def dirTreeHash (dir : FilePath) : ExceptT String BaseIO Hash := do
   let real := (← (IO.FS.realPath dir).toBaseIO).toOption.getD dir
-  ExceptT.mk <| IO.wait (← dirTreeMemo.task real.toString do
-    unless ← real.isDir do return Hash.ofString s!"no directory {real}"
-    let .ok paths ← (real.walkDir).toBaseIO
-      | throw s!"failed to list '{real}'"
-    let rel (p : FilePath) := (p.toString.drop (real.toString.length + 1)).copy
-    let mut hash := Hash.nil
-    for p in paths.qsort (fun a b => a.toString < b.toString) do
-      if ← p.isDir then continue
-      match ← (hashFileChunked p).toBaseIO with
-      | .ok h => hash := hash.mix (.ofString (rel p)) |>.mix h
-      | .error _ => hash := hash.mix (.ofString s!"{rel p}: unreadable")
-    return hash)
+  ExceptT.mk <| IO.wait (← dirTreeMemo.task real.toString do headerTreeHash real (← headerStampsRef.get))
 
 /-- Whether `path` is under the directory `root` (both as given, after resolving symbolic links where they exist). -/
 def isUnder (path root : FilePath) : BaseIO Bool := do

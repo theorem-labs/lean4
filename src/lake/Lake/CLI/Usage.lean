@@ -176,10 +176,11 @@ def unlistedFiles (files : DecideFiles) : DecideFiles :=
 local store of the workspace in the current directory, read through to the shared store Lake's configuration names),
 with the given entries as the candidates (each put into the store's `cas/` first, named by its bytes) or, with none,
 the entries the store's index holds for the compile's identity. It admits the compile's toolchain first, once
-(`Lean.Toolchain.admitPinned`, with `<store>/../toolchain-verified` as the fallback for a read-only toolchain, as `lake
+(`Lake.Usage.admitToolchain`, with `<store>/../toolchain-verified` as the fallback for a read-only toolchain, as `lake
 build` uses its cache's; `Admission.ofStart`), and the decision refuses without that admission (`toolchain-unverified`).
 An entry whose compile read a file outside the toolchain is never kept (`unlistedFiles`), so `lake decide` can compile
-where `lake build` keeps, and does not keep where `lake build` compiles because of such a file.
+where `lake build` keeps, and does not keep where `lake build` compiles because of such a file. Nor is one kept with
+`LAKE_USAGE_KEEP=off`, or once the build service lost an output of it, as in `lake build` (`refuseKeep?`).
 With the build service on, a compile would run on its image, which the store has from the selection. Given the module's
 OneGraph record, a record that does not bind COMPILE.json (`graphRecordRefusal?`) compiles with its
 rule, after the rules that come before the binding check (admission, `cutoff-disabled`, a control without a store
@@ -213,9 +214,7 @@ public def decideCli (args : CliArgs) (sel : StoreSelection) : IO Unit := do
       names := names.push (← store.putBytes entry.bytes)
     let entries? := if args.entries.isEmpty then none else some names
     let verified := store.root / ".." / "toolchain-verified"
-    let start ← match ← (Lean.Toolchain.admitPinned spec.toolchainRoot verified outputProc).toBaseIO with
-      | .ok r => pure r
-      | .error e => pure (.error (spec.toolchainRoot, toString e))
+    let start ← Lake.Usage.admitToolchain spec.toolchainRoot verified
     let admitted := start matches .ok _
     -- a record that does not bind COMPILE.json refuses after the rules before the binding check, admission included
     let refusal? ← match graphRefusal?, ← store.control with
@@ -228,16 +227,22 @@ public def decideCli (args : CliArgs) (sel : StoreSelection) : IO Unit := do
       | none =>
         let admission := Admission.ofStart start
         let kept ← decide admission spec store entries? (unlistedFiles files) (delta? := some delta)
-        match kept.1, spec.isModule, admission with
-        | .keep _, true, .ok adm =>
-          -- the workspace's records that this command has are those that COMPILE.json names
-          let record? (n : Name) := (spec.setup.importArts.find? n).bind fun a =>
-            if a.origin? == some .toolchain then none else a.contrib?
-          match ← (checkBelow store adm spec.contribDigests record? (spec.imports.map (·.module))).run with
-          | .ok () => pure kept
-          | .error r => pure (.compile r, {kept.2 with
-              verdict := some "compile", rule := some r.rule, provider := r.provider?, entry := none, compile := none})
-        | _, _, _ => pure kept
+        let refused? : Option Reason ← match kept.1 with
+          | .compile _ => pure none
+          | .keep name => do
+            if let some r ← refuseKeep? store name sel.env.usageKeepOff then pure (some r) else
+            match spec.isModule, admission with
+            | true, .ok adm =>
+              -- the workspace's records that this command has are those that COMPILE.json names
+              let record? (n : Name) := (spec.setup.importArts.find? n).bind fun a =>
+                if a.origin? == some .toolchain then none else a.contrib?
+              match ← (checkBelow store adm spec.contribDigests record? (spec.imports.map (·.module))).run with
+              | .ok () => pure none
+              | .error r => pure (some r)
+            | _, _ => pure none
+        pure <| match refused? with
+          | some r => (.compile r, kept.2.refused r)
+          | none => kept
     if verdict matches .compile _ then IO.eprintln (verdictLine spec.module verdict record)
     IO.FS.writeFile out (record.line ++ "\n")
 

@@ -119,6 +119,12 @@ Knobs, all through the environment:
   FAKE_OUTPUT_HASHES a fault in the file of Lake's hashes that a compile's launcher writes (`fault_hashes`)
   FAKE_FAIL_WITH_RUN a module: the files that come with its run (`--download_regex`) cannot be fetched, though the
                       service holds them
+  FAKE_WITH_RUN_MS    the files that come with a run cost this long once, as one batch over the proxy's open
+                      connection, and none of them costs FAKE_MATERIALIZE_MS (`fake_reclient.fetch_with_run`)
+  FAKE_WITH_RUN_DAMAGE `TARGET:SUFFIX`: one byte of the file of that target's run whose name ends with SUFFIX changes
+                      after it came, as a fault between the proxy and Lake; the fake logs `{"answer": "with-run-damaged"}`
+  FAKE_FAILED_WITH_FILES a module: its result says exit code 1, and the files that `--download_regex` names come with
+                      the run although it failed, which stock reclient does not do
   FAKE_WRONG_HASH_REL a path: a presence action (`held-presence:hashes`) prints another hash for the input there
   FAKE_READS_TARGET   `TARGET:missing` or `TARGET:v99`: that target's result leaves out the compile's read record
                       (the output `reads.json`), or names in its place the compile's own record with its `version`

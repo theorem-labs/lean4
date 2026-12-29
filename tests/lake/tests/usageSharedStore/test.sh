@@ -160,6 +160,19 @@ tree "$work/w2"
 build w2 "$work/w2" || fail "w2: the build failed (work/w2.out)"
 kept w2 Demo.N Demo.A Demo.B Demo.C
 summary w2 4
+# made NAME MOD STORE: MOD's decision in build NAME names STORE as the store that held its entry, and the entry's writer.
+made() {
+  local got want
+  got="$(usage_decision "$work/$1.dec" "$2" store) $(usage_decision "$work/$1.dec" "$2" writer)" || got="UNKNOWN $got"
+  want="$3 $(python3 -c 'import json, sys
+e = json.load(open(sys.argv[1]))
+w = {k: e[k] for k in ("writer", "build", "commit", "createdAt")}
+print(json.dumps(w, separators=(",", ":"), sort_keys=True))' \
+    "$shared/cas/$(usage_decision "$work/$1.dec" "$2" entry)")" || want="UNKNOWN: no entry"
+  if [ "$got" = "$want" ]; then ok "$1: $2's decision names the $3 store and its entry's writer"
+  else fail "$1: $2's decision names $got, expected $want"; fi
+}
+for m in Demo.N Demo.A Demo.B Demo.C; do made w2 "$m" shared; done
 reads_only w2
 # Every part restored from the shared store equals a clean build's at the same path (no store, empty cache): the
 # `.olean` parts of the `module` files, `.ir.sig`, `.ir`, `.ilean`, `.c`, and `.bc` where LLVM is on.
@@ -277,6 +290,7 @@ tree "$work/w7"
 build w7 "$work/w7" || fail "w7: the build failed (work/w7.out)"
 if [ "$(usage_decision "$work/w7.dec" Demo.C entry)" = "$buck_c" ]; then ok "w7: C is kept from the Buck entry"
 else fail "w7: C's decision: $(usage_decision_show "$work/w7.dec" Demo.C)"; fi
+made w7 Demo.C shared
 c_msgs() { grep -E '^info: [^ ]*C\.lean:[0-9]+:[0-9]+: ' "$work/$1.out" | LC_ALL=C sort; }
 if [ -z "$(c_msgs w1)" ]; then fail "w7: UNKNOWN: W1's build printed no message of C"
 elif [ "$(c_msgs w1)" = "$(c_msgs w7)" ]; then ok "w7: the Buck entry's messages are printed as W1's compile printed them"
