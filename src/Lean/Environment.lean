@@ -288,6 +288,7 @@ inductive Exception where
   | excessiveMemory
   | deepRecursion
   | interrupted
+  | resourceLimit    (msg : String)
 deriving Nonempty
 
 namespace Environment

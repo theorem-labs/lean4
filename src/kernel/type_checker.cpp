@@ -297,7 +297,7 @@ static size_t nat_size_in_bytes(nat const & n) { return lean_nat_size_in_bytes(n
    `num_bytes` is an upper bound on its size. */
 static void check_nat_size(environment const & env, size_t num_bytes) {
     if (num_bytes > g_nat_max_size)
-        throw kernel_exception(env, "the kernel refused a `Nat` numeral because its "
+        throw kernel_resource_limit_exception(env, "the kernel refused a `Nat` numeral because its "
             "size exceeds the maximum; increase the LEAN_NAT_MAX_SIZE environment "
             "variable to allow it");
 }
@@ -307,7 +307,7 @@ static void check_nat_size(environment const & env, size_t num_bytes) {
    throw a clean error instead of the runtime's `lean_internal_panic`. */
 static size_t get_count_arg(environment const & env, nat const & count, char const * op) {
     if (count > static_cast<unsigned long>(UINT_MAX))
-        throw kernel_exception(env, sstream() << "the kernel refused to evaluate `" << op
+        throw kernel_resource_limit_exception(env, sstream() << "the kernel refused to evaluate `" << op
             << "` because its second argument does not fit in a 32-bit unsigned integer");
     return count.get_small_value();
 }
@@ -634,7 +634,7 @@ optional<expr> type_checker::reduce_pow(expr const & e) {
     // `base^exp` has at most `size(base) * k` bytes (`base <= 1` yields `0`/`1`).
     // Compare via division to avoid overflowing the product.
     if (base > nat(1) && k != 0 && nat_size_in_bytes(base) > g_nat_max_size / k)
-        throw kernel_exception(env(), "the kernel refused to evaluate `Nat.pow` because "
+        throw kernel_resource_limit_exception(env(), "the kernel refused to evaluate `Nat.pow` because "
             "the result would exceed the maximum numeral size; increase the "
             "LEAN_NAT_MAX_SIZE environment variable to allow it");
     return some_expr(mk_lit(literal(nat(nat_pow(base.raw(), exp.raw())))));

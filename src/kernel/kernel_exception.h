@@ -22,6 +22,11 @@ public:
     environment const & env() const { return m_env; }
 };
 
+class kernel_resource_limit_exception : public kernel_exception {
+public:
+    using kernel_exception::kernel_exception;
+};
+
 class unknown_constant_exception : public kernel_exception {
     name m_name;
 public:
@@ -198,6 +203,9 @@ object * catch_kernel_exceptions(std::function<A()> const & f) {
     } catch (theorem_type_is_not_prop & ex) {
         // 11 | thmTypeIsNotProp (env : Environment) (name : Name) (type : Expr)
         return mk_cnstr(0, mk_cnstr(11, ex.env(), ex.get_decl_name(), ex.get_type())).steal();
+    } catch (kernel_resource_limit_exception & ex) {
+        // 17 | resourceLimit   (msg : String)
+        return mk_cnstr(0, mk_cnstr(17, string_ref(ex.what()))).steal();
     } catch (exception & ex) {
         // 12 | other            (msg : String)
         return mk_cnstr(0, mk_cnstr(12, string_ref(ex.what()))).steal();
