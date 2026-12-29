@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-source ../common.sh
+OLD_TRACE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$OLD_TRACE_DIR/../common.sh"
 # A failed check names the case and the step it stopped at
 set -E
 trap 'echo "STOPPED: case ${CASE:-?}, step ${step:-none}"' ERR
@@ -13,10 +14,78 @@ trap 'echo "STOPPED: case ${CASE:-?}, step ${step:-none}"' ERR
 # `LAKE_KEPT_EXCLUDE` and no `kf` mark. Lake ends at each step that it makes on the watched files (DieAtStep.c), until a
 # build makes fewer steps.
 #
-# OLD_TRACE_CASES selects cases (default: all of them). Each case has a work directory of its own.
-read -ra CASES <<< "${OLD_TRACE_CASES:-file artifact service-lost outlived service compile cache object static shared \
-  restored copied refilled service-restored full longname promoted}"
-selected() { [[ " ${CASES[*]} " == *" $1 "* ]] && CASE=$1; }
+# Parts: `sN/test.sh` sets SLICE=N and SLICES and sources this file, in its own directory, so that ctest runs the
+# parts as separate tests, each under its own timeout (the whole suite took 729 s of its own on a 32-CPU server and
+# 1390 s beside the other tests). Every case is in exactly one part (`part_cases`), with its own checks and its own
+# work directory, and `check_parts` fails every part unless the parts hold each case exactly once. OLD_TRACE_CASES
+# selects cases in one part instead (default: the part's own).
+PARTS=5
+# Every case of the suite: the cases that `OLD_TRACE_CASES` took before the parts, in that order.
+ALL_CASES="file artifact service-lost outlived service compile cache object static shared
+  restored copied refilled service-restored full longname promoted"
+
+# part_cases N: the cases of part N. The time is in the step loops: `restored copied refilled service-restored` (134 s
+# of the 729 s in their loop) and `service compile cache` (125 s in theirs) make three parts, and the cases without a
+# long loop make the other two. `promoted` is one case and one loop, whose counter must see the whole walk, so it is
+# never cut. The seconds are those of the five parts run at once on a 32-CPU machine.
+part_cases() {
+  case $1 in
+    1) echo "promoted" ;;                                                     # 23 s
+    2) echo "restored service-restored" ;;                                    # 187 s
+    3) echo "copied refilled" ;;                                              # 151 s
+    4) echo "service compile cache" ;;                                        # 309 s
+    5) echo "file artifact service-lost outlived object static shared full longname" ;;  # 73 s
+  esac
+}
+
+# check_parts: the parts hold every case of ALL_CASES exactly once and no other name, and every part has a `test.sh`
+# that ctest registers and that names its number. A case that no part runs, a case two parts run, a name that is no
+# case and a part whose directory is missing each fail every part, so that a lost case cannot pass as a shorter suite.
+# Its control: OLD_TRACE_DROP_CASE=<case> takes a case out of the part that holds it, and every part must then fail.
+declare -A CASE_PART=()
+check_parts() {
+  local p c all problems="" twice="" missing="" unknown=""
+  for ((p = 1; p <= PARTS; p++)); do
+    for c in $(part_cases "$p"); do
+      if [ "$c" = "${OLD_TRACE_DROP_CASE:-}" ]; then continue; fi
+      if [ -n "${CASE_PART[$c]:-}" ]; then twice+=" $c(${CASE_PART[$c]},$p)"; fi
+      CASE_PART[$c]=$p
+    done
+  done
+  all=" $(echo $ALL_CASES) "
+  for c in $all; do
+    [ -n "${CASE_PART[$c]:-}" ] || missing+=" $c"
+  done
+  for c in "${!CASE_PART[@]}"; do
+    case $all in *" $c "*) ;; *) unknown+=" $c" ;; esac
+  done
+  [ -z "$missing" ] || problems+="cases that no part runs:$missing"$'\n'
+  [ -z "$twice" ] || problems+="cases that two parts run:$twice"$'\n'
+  [ -z "$unknown" ] || problems+="names that are no case of this suite:$unknown"$'\n'
+  for ((p = 1; p <= PARTS; p++)); do
+    if [ ! -f "$OLD_TRACE_DIR/s$p/test.sh" ]; then
+      problems+="part $p has no s$p/test.sh, so ctest never runs its cases"$'\n'
+    elif ! grep -q "^SLICE=$p SLICES=$PARTS\$" "$OLD_TRACE_DIR/s$p/test.sh"; then
+      problems+="s$p/test.sh does not say SLICE=$p SLICES=$PARTS"$'\n'
+    fi
+  done
+  p=0
+  for c in "$OLD_TRACE_DIR"/s*/test.sh; do p=$((p + 1)); done
+  [ "$p" = "$PARTS" ] || problems+="$p directories hold a test.sh, and this file has $PARTS parts"$'\n'
+  if [ -n "$problems" ]; then
+    printf 'FAILURE: the parts of oldTrace do not hold every case exactly once\n%s' "$problems"
+    return 1
+  fi
+}
+
+# before any build, so that a part that lost a case fails in a second
+check_parts
+
+read -ra CASES <<< "${OLD_TRACE_CASES:-$(part_cases "$SLICE")}"
+# selected NAME: this part runs NAME. Every case of the suite is offered, whether or not this part runs it, so the
+# names offered are the cases that this file holds: the check at the end fails a part that names any other.
+OFFERED=()
+selected() { OFFERED+=("$1"); [[ " ${CASES[*]} " == *" $1 "* ]] && CASE=$1; }
 ./clean.sh
 HERE=$(pwd)
 W="$HERE/work"
@@ -24,7 +93,7 @@ mkdir -p "$W"
 export PYTHONDONTWRITEBYTECODE=1 LAKE_CACHE_DIR="$W/files-cache"
 unset LAKE_REMOTE_EXEC LAKE_ARTIFACT_CACHE LAKE_RESTORE_ARTIFACTS NO_LINKS
 # Files that a lakefile builds: Lake ends after it wrote the file.
-cp -r files "$W/"; chmod -R u+w "$W/files"
+cp -r "$OLD_TRACE_DIR/files" "$W/"; chmod -R u+w "$W/files"
 for target in file artifact; do
   selected "$target" || continue
   F="$W/files"
@@ -43,7 +112,7 @@ if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: ending Lake at each step of a module's build requires LD_PRELOAD"
   exit 0
 fi
-test_cmd cc -shared -fPIC -o "$W/die-at-step.so" DieAtStep.c -ldl
+test_cmd cc -shared -fPIC -o "$W/die-at-step.so" "$OLD_TRACE_DIR/DieAtStep.c" -ldl
 LAKE_REMOTE_EXEC_SYSROOT=$(lean --print-prefix)
 export LAKE_REMOTE_EXEC_SYSROOT
 export LAKE_REMOTE_EXEC_TOOLCHAIN=sha256:0000000000000000000000000000000000000000000000000000000000000001
@@ -340,5 +409,16 @@ if selected longname; then
     right_or_error "$W/longname-2.log" "$rc"
   fi
   echo "ROW longname ok"
+fi
+
+# Every case this part names ran: a part that names a case this file does not hold fails, which the check of the
+# parts above cannot see (it compares the parts with ALL_CASES, a list in this file).
+not_run=
+for case_name in "${CASES[@]}"; do
+  case " ${OFFERED[*]} " in *" $case_name "*) ;; *) not_run+=" $case_name" ;; esac
+done
+if [ -n "$not_run" ]; then
+  echo "FAILURE: this part names cases that the suite does not run:$not_run"
+  exit 1
 fi
 echo "all checks passed"
