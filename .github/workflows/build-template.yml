@@ -366,7 +366,23 @@ jobs:
           # githash of that Lean (`lean --githash`), as it does outside CI. Under an override that names another Lean,
           # Lake's remote cache scope is that Lean's, and Lake queues, claims and reads nothing remote there.
           unset LEAN_GITHASH
-          time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC --output-junit test-results.xml ${{ matrix.CTEST_OPTIONS }}
+          # One reading of the disk the tests write to per 100 test results: a run that fills it shows when it filled
+          set -o pipefail
+          progress="$RUNNER_TEMP/ctest-progress.log"
+          : > "$progress"
+          (
+            next=100
+            while sleep 15; do
+              ended=$(grep -cE ' Test +#[0-9]+: ' "$progress" || :)
+              if [ "$ended" -ge "$next" ]; then
+                echo "disk after $ended test results: $(df -P . | awk 'NR == 2 {print int($3 / 1024) " MiB used, " int($4 / 1024) " MiB free on " $6}')"
+                next=$(( (ended / 100 + 1) * 100 ))
+              fi
+            done
+          ) &
+          watch=$!
+          trap 'kill "$watch" 2> /dev/null || :' EXIT
+          time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC --output-junit test-results.xml ${{ matrix.CTEST_OPTIONS }} 2>&1 | tee "$progress"
         if: matrix.test
       # restore write access before any later step (stage 2, benchmarks, `update-stage0`) runs
       - name: Unprotect Source Tree
