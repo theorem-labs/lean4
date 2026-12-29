@@ -46,8 +46,9 @@ def heldBatchBound : BaseIO Nat := do
 /-- The most batches that the service has at once. -/
 def heldSenders : Nat := 8
 
-/-- Runs `f` on the queue of `st`. The cell does not hold the queue meanwhile, so `f` adds to its arrays in place: a
-build hands out tens of thousands of keeps, and a copy for each would cost the square of that. -/
+/-- Runs `f` on the queue of `st`. What the cell held counts as shared, so `f` copies an array of it before it adds to
+it: what grows with the number of keeps is a list, a persistent array or a persistent map, since a build hands out tens
+of thousands of keeps, and a copy for each would cost the square of that. -/
 def updateHeld (st : Std.Mutex HeldQueue) (f : HeldQueue → BaseIO (α × HeldQueue)) : BaseIO α :=
   st.atomically (m := BaseIO) do
     let q ← get
@@ -75,7 +76,7 @@ def failHeldQueue (st : Std.Mutex HeldQueue) (why : String) : BaseIO Unit :=
     let mut q := queue
     for w in queue.waiting.foldl (fun (ws : Array HeldWait) _ w => ws.push w) #[] do
       q ← q.resolve w (.unproved why)
-    return ((), {q with outage? := some why, pending := #[], waiting := {}})
+    return ((), {q with outage? := some why, pending := {}, waiting := {}})
 
 /-- Cancels the rest of the pass once the answers refuse a keep that it handed out: no job starts any more, and the
 running ones end, as after a failure under `--fail-fast`. The pass is discarded (`Workspace.runPasses`), so its further
@@ -87,15 +88,15 @@ def cancelRefusedPass (st : Std.Mutex HeldQueue) : JobM Unit := do
 /--
 Sends the queue's batches, at most `heldSenders` at once: a full batch at once, and what is left once someone waits for
 it (`due`). Each batch calls this again when its answer is there (`askHeldBatch`). Nothing goes before the build acts
-(`HeldQueue.asks`, `actionSent?`). Gives whether it has acted.
+(`HeldQueue.asks`, `actionSent?`).
 -/
-def sendHeldBatches (st : Std.Mutex HeldQueue) (due := false) : BaseIO Bool := do
+def sendHeldBatches (st : Std.Mutex HeldQueue) (due := false) : BaseIO Unit := do
   let acted ← actionSent?
-  let (asks, send, batches) ← updateHeld st fun queue => do
-    let asks := queue.asks || acted
-    let mut q : HeldQueue := {queue with asks, due := queue.due || (due && asks)}
+  let (send, batches) ← updateHeld st fun queue => do
+    let mut q ← if queue.asks || acted then queue.act else pure queue
+    q := {q with due := q.due || (due && q.asks)}
     let mut batches : Array (Array HeldFile × IO.Promise Unit) := #[]
-    if asks && !q.closed then
+    if q.asks && !q.closed then
       for _ in [q.sending:heldSenders] do
         if q.pending.isEmpty || !(q.due || q.pending.size ≥ q.bound) then break
         let (batch, rest) := q.takeBatch
@@ -103,9 +104,8 @@ def sendHeldBatches (st : Std.Mutex HeldQueue) (due := false) : BaseIO Bool := d
         q := {rest with sending := rest.sending + 1, sent := rest.sent.push ended}
         batches := batches.push (batch, ended)
       if q.pending.isEmpty then q := {q with due := false}
-    return ((asks, q.send, batches), q)
+    return ((q.send, batches), q)
   for (batch, ended) in batches do send batch ended
-  return asks
 
 /--
 Asks a worker for the outputs of `batch`, past the action cache (`hashHeldBatch`), gives the queue the answers, and
@@ -127,6 +127,7 @@ def askHeldBatch (s : RemoteSession) (st : Std.Mutex HeldQueue) (batch : Array H
       updateHeld st fun q => do
         if q.closed || q.outage?.isSome then return ((), q)
         let rest := batch.filter fun f => !ds.contains (heldKey f)
+        let rest : PersistentArray HeldFile := rest.foldl (·.push ·) {}
         return ((), {q with due := true, pending := rest ++ q.pending})
     | .unproved why => failHeldQueue st why
   catch _ =>
@@ -134,7 +135,7 @@ def askHeldBatch (s : RemoteSession) (st : Std.Mutex HeldQueue) (batch : Array H
     failHeldQueue st "the presence check failed"
   updateHeld st fun q => return ((), {q with sending := q.sending - 1})
   cancelRefusedPass st
-  discard <| sendHeldBatches st
+  sendHeldBatches st
   ended.resolve ()
 
 /-- The queue's `send`. It takes the job's context with it, so that code that is no job can send too: a checkpoint, the
@@ -154,11 +155,13 @@ is no third. So the loss is an answer too, which the second pass takes over: wit
 let that pass hand out another keep that stands on the same output. -/
 public def noteHeldLoss (r : HeldRefusal) (key : String) : JobM Unit := do
   let st := (← getBuildContext).presence
+  -- The keeps handed out so far wait for answers before this one comes: it refuses each that stands on the output
+  updateHeld st fun q => do return ((), ← q.act)
   answerHeld st #[(key, .lost)]
   updateHeld st fun queue => do
     -- No batch asks for it any more: its answer would only name the loss again
     let q : HeldQueue := {queue with pending := queue.pending.filter (heldKey · != key)}
-    return ((), if q.second then q else {q with asks := true, refused := q.refused.push r})
+    return ((), if q.second then q else {q with refused := q.refused.push r})
   cancelRefusedPass st
 
 /-- Prints what a person must know of the refusal `r`: the build's outage, once, and each output with a wrong hash,
@@ -210,13 +213,17 @@ public def confirmHeldFiles (module : Name) (entry? : Option Sha256) (files : Ar
     {module, entry?, rel := f.1, digest := heldKey f, expected := h}
   let send ← heldSend s st
   let bound ← heldBatchBound
+  let acts ← if standing then actionSent? else pure true
   let asked ← updateHeld (α := Option HeldRefusal × Array (HeldUse × IO.Promise HeldAnswer)) st fun q => do
+    unless acts || q.asks do
+      return ((none, #[]), {q with send, bound, standing := (files, uses) :: q.standing})
+    let q ← q.act
     for u in uses do
       if let some a := q.answers.find? u.digest then
         if let some r := u.refusal? a then return ((some r, #[]), q)
       else if let some why := q.outage? then
         return ((u.refusal? (.unproved why), #[]), q)
-    let q ← ({q with send, bound, asks := q.asks || !standing} : HeldQueue).ask files
+    let q ← ({q with send, bound} : HeldQueue).ask files
     unless q.second do return ((none, #[]), q.hand uses)
     let due : Array (HeldUse × IO.Promise HeldAnswer) :=
       uses.filterMap fun (u : HeldUse) => (q.waiting.find? u.digest).map fun w => (u, w.promise)
@@ -226,11 +233,11 @@ public def confirmHeldFiles (module : Name) (entry? : Option Sha256) (files : Ar
     noteHeldRefusal st r
     return .error r
   if waits.isEmpty then
-    discard <| sendHeldBatches st
+    sendHeldBatches st
     return .ok ()
   -- Keeps that wait at the same moment share an action
   IO.sleep 50
-  discard <| sendHeldBatches st (due := true)
+  sendHeldBatches st (due := true)
   for (u, p) in waits do
     let answer := (← IO.wait p.result?).getD (.unproved "the presence check ended with no answer")
     if let some r := u.refusal? answer then
@@ -241,11 +248,15 @@ public def confirmHeldFiles (module : Name) (entry? : Option Sha256) (files : Ar
 /-- Waits until each keep handed out so far has its answers, and gives those that do not stand, one refusal for each
 module. In a build that has not acted no answer is due (`sendHeldBatches`). -/
 public def settleHeldKeeps (st : Std.Mutex HeldQueue) : BaseIO (Array HeldRefusal) := do
-  -- Read before the send: a question that comes in after it can wait for a full batch
-  let due : Array HeldWait ← st.atomically (m := BaseIO) do
-    let q ← get
-    return q.waiting.foldl (fun (ws : Array HeldWait) _ w => if w.uses.isEmpty then ws else ws.push w) #[]
-  let waits := if (← sendHeldBatches st (due := true)) then due else #[]
+  let acted ← actionSent?
+  -- Read before the send: a question that comes in after it can wait for a full batch. Whether the build asks is read
+  -- with them: an action sent after this read makes questions of the standing keeps, which are not among these
+  let waits? : Option (Array HeldWait) ← updateHeld st fun queue => do
+    unless queue.asks || acted do return (none, queue)
+    let q ← queue.act
+    return (some <| q.waiting.foldl (fun (ws : Array HeldWait) _ w => if w.uses.isEmpty then ws else ws.push w) #[], q)
+  let some waits := waits? | return #[]
+  sendHeldBatches st (due := true)
   let mut unanswered : Array HeldRefusal := #[]
   for w in waits do
     if (← IO.wait w.promise.result?).isNone then
@@ -265,7 +276,7 @@ build outlives the client's shutdown. After `settleHeldKeeps` none is left, unle
 public def closeHeldQueue (st : Std.Mutex HeldQueue) : BaseIO Unit := do
   let sent ← st.atomically (m := BaseIO) do
     let q ← get
-    set {q with closed := true, pending := #[], send := fun _ ended => ended.resolve ()}
+    set {q with closed := true, standing := [], pending := {}, send := fun _ ended => ended.resolve ()}
     return q.sent
   for ended in sent do
     discard <| IO.wait ended.result?

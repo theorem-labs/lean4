@@ -4573,6 +4573,42 @@ inductive DecideOutcome where
   | compile (spec? : Option Lake.Usage.CompileSpec)
 
 /--
+Makes the output `file` the artifact cache's entry of `descr` when it is not, as `restoreArtifact` relinks a
+file: it hard-links the entry at a private temporary name (`uniqueTmpPath`), then renames that link to `file` if `file`
+and then the link hash to `descr.hash`. Otherwise, and on any error, `file` stays as it is; a failed rename is logged at
+the verbose level. The caller holds the module's publication lock (`Module.stampOutputDescrs`, `Module.publishKept`), so
+that no other build publishes between the hash of `file` and the rename.
+-/
+def linkCacheEntry (cache : Cache) (descr : ArtifactDescr) (file : FilePath) : JobM Unit := do
+  let entry := cache.artifactDir / descr.relPath
+  unless (← (file.isSameFile entry).toBaseIO) matches .ok false do return
+  let tmp ← uniqueTmpPath file
+  let .ok _ ← (IO.FS.hardLink entry tmp).toBaseIO | return
+  let hashes (path : FilePath) : BaseIO Bool := do
+    return (← (computeBinFileHash path).toBaseIO).toOption == some descr.hash
+  -- The link, not the entry's path: another process may replace the entry after the link
+  let holds ← withBuildSlot do
+    if (← hashes file) then hashes tmp else pure false
+  holdOutputStep (file.fileName.getD "") "relink"
+  if holds then
+    let link? ← fileId? tmp
+    match (← (IO.FS.rename tmp file).toBaseIO) with
+    | .ok _ =>
+      -- A write into the entry since `hashes` that put the size and the modification time back shows in no later stat:
+      -- the rename renewed the status-change time. Without the file, the module gets no stamp and is restored again,
+      -- and without its stat, the entry is read then
+      let still ← withBuildSlot do return (← hashes file)
+      unless still do
+        if link?.isSome && (← fileId? file) == link? then
+          logWarning s!"{file}: another program changed its cache entry while Lake linked it, so Lake removed the file; \
+            the next build restores it"
+          discard <| (removeFileIfExists (entryStatFile entry)).toBaseIO
+          discard <| (removeFileIfExists file).toBaseIO
+      return
+    | .error e => logVerbose s!"could not relink {file} to its cache entry, keeping the file: {e}"
+  discard <| (removeFileIfExists tmp).toBaseIO
+
+/--
 Publishes a keep's outputs by input hash, as a compile's are (C4, task 1.14): each part the entry lists is checked on
 disk against the SHA-256 the entry gives it (`parts`); then the parts are saved to Lake's cache
 (`Module.cacheOutputArtifacts`), and the outputs go to the write-back queue of the shared remote cache, if it is on, and
@@ -4603,9 +4639,16 @@ def Module.publishKept (mod : Module) (presetup : ModulePreSetup) (depTrace : Bu
   if let some record := arts.remote? then
     let cache ← getLakeCache
     let restore ← mod.pkg.restoreAllArtifacts
+    -- A record becomes a link of its cache entry now, not in the next build (`Module.stampOutputDescrs`): many modules
+    -- share the entry of a read record, whose status each new link changes, and the next build reads every record. The
+    -- file is another object after that, so none is stored with the hash
     let save (file : FilePath) (art? : Option Artifact) : JobM (Except String (Option Artifact)) := do
       let some art := art? | return .ok none
-      return (← cache.saveArtifactIfMatches file (some art.hash) art.ext (useLocalFile := restore) (pin := .link)).map some
+      match ← cache.saveArtifactIfMatches file (some art.hash) art.ext (useLocalFile := restore) (pin := .link) with
+      | .error why => return .error why
+      | .ok saved =>
+        linkCacheEntry cache saved.descr file
+        return .ok (some {saved with id? := none, state? := none})
     -- The outputs that are here, not at the service alone, each with the bytes that the record gives it
     for (ext, file) in mod.requiredOutputFiles presetup.isModule presetup.postponeCompile do
       let some art := arts.find? ext | continue
@@ -7596,42 +7639,6 @@ def hashFilesHold (files : Array (ArtifactDescr × FilePath × IO.FS.Metadata)) 
 def isCacheEntry (cache : Cache) (descr : ArtifactDescr) (m : IO.FS.Metadata) : BaseIO Bool := do
   let .ok e ← (cache.artifactDir / descr.relPath).metadata.toBaseIO | return false
   return m.device == e.device && m.inode == e.inode
-
-/--
-Makes the output `file` the artifact cache's entry of `descr` when it is not, as `restoreArtifact` relinks a
-file: it hard-links the entry at a private temporary name (`uniqueTmpPath`), then renames that link to `file` if `file`
-and then the link hash to `descr.hash`. Otherwise, and on any error, `file` stays as it is; a failed rename is logged at
-the verbose level. The caller holds the module's publication lock (`Module.stampOutputDescrs`), so that no other build
-publishes between the hash of `file` and the rename.
--/
-def linkCacheEntry (cache : Cache) (descr : ArtifactDescr) (file : FilePath) : JobM Unit := do
-  let entry := cache.artifactDir / descr.relPath
-  unless (← (file.isSameFile entry).toBaseIO) matches .ok false do return
-  let tmp ← uniqueTmpPath file
-  let .ok _ ← (IO.FS.hardLink entry tmp).toBaseIO | return
-  let hashes (path : FilePath) : BaseIO Bool := do
-    return (← (computeBinFileHash path).toBaseIO).toOption == some descr.hash
-  -- The link, not the entry's path: another process may replace the entry after the link
-  let holds ← withBuildSlot do
-    if (← hashes file) then hashes tmp else pure false
-  holdOutputStep (file.fileName.getD "") "relink"
-  if holds then
-    let link? ← fileId? tmp
-    match (← (IO.FS.rename tmp file).toBaseIO) with
-    | .ok _ =>
-      -- A write into the entry since `hashes` that put the size and the modification time back shows in no later stat:
-      -- the rename renewed the status-change time. Without the file, the module gets no stamp and is restored again,
-      -- and without its stat, the entry is read then
-      let still ← withBuildSlot do return (← hashes file)
-      unless still do
-        if link?.isSome && (← fileId? file) == link? then
-          logWarning s!"{file}: another program changed its cache entry while Lake linked it, so Lake removed the file; \
-            the next build restores it"
-          discard <| (removeFileIfExists (entryStatFile entry)).toBaseIO
-          discard <| (removeFileIfExists file).toBaseIO
-      return
-    | .error e => logVerbose s!"could not relink {file} to its cache entry, keeping the file: {e}"
-  discard <| (removeFileIfExists tmp).toBaseIO
 
 /--
 Removes the module's output at `path`, which a check read as other bytes than the ones that `descrs`, the description of
