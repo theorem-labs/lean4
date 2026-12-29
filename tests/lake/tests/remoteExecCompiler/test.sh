@@ -127,7 +127,8 @@ text = text[:start] + text[end:]
 assert text.count(" || argv[i][0] == '-'") == 1
 open(sys.argv[2], "w").write(text.replace(" || argv[i][0] == '-'", ""))
 PY
-  "${CC:-cc}" -static -O2 -o "$W/older" "$W/older.c"
+  HCC=$(host_cc)  # in a command substitution the shell would run an empty name instead of stopping
+  "$HCC" -static -O2 -o "$W/older" "$W/older.c"
   new_tree "$W/oldlauncher"
   r=$(FAKE_CAS="$W/older.cas" LAKE_REMOTE_EXEC_STATIC_LAUNCHER="$W/older" LAKE_CACHE_DIR="$W/older.cache" \
     build older "$W/oldlauncher" other)

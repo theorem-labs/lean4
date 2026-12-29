@@ -29,15 +29,16 @@ fi
 
 ./clean.sh
 mkdir -p work
-test_cmd cc -shared -fPIC -o work/interpose.so ../usageKeepPush/Interpose.c -ldl
-test_cmd cc -shared -fPIC -o work/fault.so Fault.c -ldl
+HCC=$(host_cc)  # the test's own programs, not Lake's compiler: see `host_cc` in ../common.sh
+test_cmd "$HCC" -shared -fPIC -o work/interpose.so ../usageKeepPush/Interpose.c -ldl
+test_cmd "$HCC" -shared -fPIC -o work/fault.so Fault.c -ldl
 # The rows' C compiler, linker and archiver (`LEAN_CC`, `LEAN_AR`) is `work/hold-tool`, a machine-code program that runs
 # `hold-tool.sh` with its arguments, as an image's `clang-21` is machine code: Lake reuses a native step's output only
 # where its tool is machine code or of the toolchain (`Lake.Internal.nativeReuse`), and a row sees a replay or a cache
 # hit only with that reuse. A row whose build says a step is always built is UNKNOWN
 printf '#include <unistd.h>\nint main(int c, char **v) { (void)c; execv("%s", v); return 127; }\n' \
   "$PWD/hold-tool.sh" > work/hold-tool.c
-test_cmd cc -o work/hold-tool work/hold-tool.c
+test_cmd "$HCC" -o work/hold-tool work/hold-tool.c
 CASES="${CASES=full-trace full-hash rsp obj-race obj-map c-src c-edit c-edit-lean link-back link-before exe-before \
 input-archive input-archive-cache foreign-archive link-churn link-churn-forever}"
 ORDERS="${ORDERS=ab ba}"

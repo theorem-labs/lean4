@@ -24,6 +24,28 @@ sys.dont_write_bytecode = True
 import fake_reproxy
 
 
+def _toolchain_prefix():
+    """The Lean toolchain's own directory (`lean --print-prefix`), or None where there is no `lean` on PATH."""
+    if not shutil.which("lean"):
+        return None
+    r = subprocess.run(["lean", "--print-prefix"], capture_output=True, text=True)
+    out = r.stdout.strip()
+    return Path(out).resolve() if r.returncode == 0 and out else None
+
+
+def _inside(cc, prefix):
+    """Whether the command `cc` resolves to a file under `prefix` (links resolved on both sides, as `host_cc` does)."""
+    if prefix is None:
+        return False
+    path = shutil.which(cc)
+    if path is None:
+        return False
+    try:
+        return prefix in Path(path).resolve().parents
+    except OSError:
+        return False
+
+
 def built_launcher(tools):
     """Lake's static launcher, built from the checkout's `src/lake/launcher/lake-launch.c` into `tools` once (statically
     where this machine's C library allows it, else dynamically: the fake runs it on this machine either way)."""
@@ -34,10 +56,15 @@ def built_launcher(tools):
     if out.exists() and stamp.exists() and stamp.read_text() == digest:
         return out
     tmp = tools / f".lake-launch.{os.getpid()}"
-    # The first compiler that builds it: a runner's `cc` may be a clang that finds no `stddef.h` (no resource directory
-    # for the host's headers), and then the host's gcc or the toolchain's own `leanc` builds it
+    # The first compiler that builds it. The toolchain's own clang finds no `stddef.h` without leanc's internal flags
+    # (`--sysroot`, `-nostdinc`, `-isystem`; `host_cc` in ../common.sh says why), and the suite puts the toolchain's
+    # `bin` first on PATH and may set `CC` to that clang, so a compiler inside the toolchain goes last, after the
+    # host's `cc` and `gcc`. `leanc` passes those flags itself, so it stays as the last resort.
     compilers = [os.environ["CC"]] if os.environ.get("CC") else []
     compilers += [c for c in ("cc", "gcc", "leanc") if c not in compilers and shutil.which(c)]
+    prefix = _toolchain_prefix()
+    outside = [c for c in compilers if not _inside(c, prefix)]
+    compilers = outside + [c for c in compilers if c not in outside]
     for cc, static in ((cc, static) for cc in compilers for static in (["-static"], [])):
         if subprocess.run([cc, *static, "-O2", "-o", str(tmp), str(source)]).returncode == 0:
             break
