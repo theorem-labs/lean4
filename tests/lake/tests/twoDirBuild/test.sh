@@ -12,6 +12,7 @@ SRC=/scratch/src
 if [ ! -f "$SRC/build/release/CMakeCache.txt" ]; then echo "SKIPPED: no build of this commit at $SRC/build/release"; exit 77; fi
 A=$SRC/build/release/stage1
 ROOT=$(mktemp -d /scratch/twodir.XXXXXX)
+trap 'rm -rf "$ROOT" || true' EXIT  # its exit code stays the test's; it holds a source copy and two build trees, and this test has no clean.sh
 ALT=$ROOT/elsewhere/lean4-copy
 mkdir -p "$ALT"
 echo "second source tree: $ALT"

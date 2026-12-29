@@ -307,9 +307,31 @@ foreach(T ${LEANLAKETESTS})
         "
                set -eu
                export ${TEST_VARS}
-               LAKE=lake ./test.sh
-               # a passed test leaves nothing behind, so that the suite fits on a small disk; a failed one keeps its files
-               if [ -f clean.sh ]; then bash ./clean.sh || true; fi"
+               rc=0
+               LAKE=lake ./test.sh || rc=$?
+               # A passed or skipped test leaves nothing behind, so that the suite fits on a small disk: its `clean.sh`
+               # runs, or, for a test that has none (82 of the 464 registered Lake tests, 55 of them slices of six
+               # sliced suites), the `work/` beside its `test.sh` goes, where such a test writes. A failed test keeps
+               # its files, except where LAKE_TEST_CLEAN_FAILED=1 (CI, whose runner ends with the job and whose JUnit
+               # file or job log holds the test's output) and it left no file named core, which the job's stacktrace
+               # step reads
+               keep=
+               if [ $rc -ne 0 ] && [ $rc -ne 77 ]
+               then
+                 keep=1
+                 if [ \"$(printenv LAKE_TEST_CLEAN_FAILED || :)\" = 1 ] && [ -z \"$(find . -name core -type f -print -quit)\" ]
+                 then
+                   keep=
+                 fi
+               fi
+               if [ -z \"$keep\" ] && [ -f clean.sh ]
+               then
+                 bash ./clean.sh || true
+               elif [ -z \"$keep\" ]
+               then
+                 rm -rf work || true
+               fi
+               exit $rc"
     )
     # a suite that lacks what it needs (a pinned fixture, a build tree) exits with 77
     set_tests_properties("${T_PATH}" PROPERTIES SKIP_RETURN_CODE 77)
