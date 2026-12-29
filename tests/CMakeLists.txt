@@ -325,6 +325,11 @@ foreach(T ${LEANLAKETESTS})
     if(T_PATH MATCHES "^tests/lake/tests/remoteCacheClaim/")
       set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
     endif()
+    # Each slice took 550-760 s on a server of 32 cores that ran eight suites at once, so ctest's default 1500 s can
+    # cut it off on a smaller or busier machine.
+    if(T_PATH MATCHES "^tests/lake/tests/remoteExecLazyReaderMatrix/")
+      set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
+    endif()
   endif()
 endforeach(T)
 

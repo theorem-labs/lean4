@@ -803,16 +803,30 @@ def indexed_service_entry(store, module, name, producer):
     return identity
 
 
+# The version of a store entry that first names the build that wrote it (`Lake.Usage.entryVersion`, `Entry.build`).
+BUILD_IN_ENTRY = 8
+
+
 def held_entry(store, module, name):
     """What the usage entry NAME of MODULE says. Its name covers when it was written and how long its compile took, so
-    two starts never give an entry the same one; a name with no entry stays."""
+    two starts never give an entry the same one; a name with no entry stays. The entry names the build that wrote it
+    (`build`), a random name of that run as `commit.build` is (`without_ids`): each side has a run of its own. An entry
+    that lacks one still differs from one that has it."""
     try:
         raw = (store / 'cas' / name).read_bytes()
     except FileNotFoundError:
         return name
     entry = json.loads(raw)
     assert sha(raw) == name and entry['module'] == module, (module, name, entry)
-    return {k: v for k, v in entry.items() if k not in ('createdAt', 'times')}
+    said = {k: v for k, v in entry.items() if k not in ('createdAt', 'times')}
+    # Both sides would agree if Lake stopped naming the build, and this comparison would say nothing. So an entry of
+    # the version that names it must have one, and an older entry must not.
+    if said.get('v', 0) >= BUILD_IN_ENTRY:
+        assert isinstance(said.get('build'), str) and re.fullmatch(r'[0-9a-f]{32}', said['build']), said
+        said['build'] = '<id>'
+    else:
+        assert said.get('build') is None, said
+    return said
 
 
 def cmd_kept_service(before, after, entry, decisions, store=None):
@@ -1687,11 +1701,34 @@ def baseline_diff(want, got, want_names=None, got_names=None):
             a = sorted(host_free(w, want_names) for w in a or [])
             b = sorted(host_free(w, got_names) for w in b or [])
         elif k == 'requests':
-            a = ['probe' if item == 'hello' else item for item in a or []]
-            b = b or []
+            a = scratch_numbered('probe' if item == 'hello' else item for item in a or [])
+            b = scratch_numbered(b or [])
         if a != b:
             bad.append(k)
     return bad
+
+
+def scratch_numbered(items):
+    """ITEMS with each download directory as `.lake-re.<k>`: k numbers the distinct directories in the order in which
+    the requests name them. A directory is `.<the session's tag>-<the serial of its process>` (`Reclient.place`),
+    where the tag is a unique temporary name and the serial counts the session's processes, so neither can be compared
+    by its value. Their number, and which requests share one, still can: a download that goes to a second directory,
+    or two downloads that go to one, each change these numbers. The name does not say which process is the reader's
+    own, so a download by another process of the session shows as one directory more, not as another writer."""
+    seen = {}
+
+    def number(m):
+        return '/.lake-re.' + str(seen.setdefault(m.group(1), len(seen) + 1)) + '/'
+
+    return [re.sub(r'/(\.lake-re[^/]*)/', number, item) for item in items]
+
+
+def scratch_free(text):
+    """TEXT with the directory that the client downloads a file to (`Reclient.place`: `.<the session's tag>-<the serial
+    of its process>`) as `.lake-re.<id>`: the tag was a `mktemp` name at c180a1e4 and is a unique temporary name now
+    (`uniqueTmpSuffix`), and the serial counts the session's processes, a probe's among them. The request list names
+    each request already."""
+    return re.sub(r'/\.lake-re[^/]*/', '/.lake-re.<id>/', text)
 
 
 def request_list(requests):
@@ -1707,13 +1744,13 @@ def request_list(requests):
         if m == 'run':
             out.append(f'run {p.get("mnemonic")} {p.get("target")}{"!" if p.get("skipCacheLookup") else ""}')
         elif m == 'materialize':
-            # The client downloads each file to a directory of its own, whose name `mktemp` makes
-            files = (re.sub(r'/\.lake-re\.\w+-(\d+)/', r'/.lake-re.<id>-\1/', norm_text(f.get('path', '')))
-                     for f in p.get('files') or [])
+            # The client downloads each file to a directory of its own (`scratch_free`)
+            files = (norm_text(f.get('path', '')) for f in p.get('files') or [])
             out.append(' '.join(['materialize', *sorted(files)]))
         else:
             out.append(m)
-    return sorted(out)
+    # The directories are numbered over the whole list, in the order of the requests, before it is sorted
+    return sorted(scratch_numbered(out))
 
 
 def no_build_failures(fault, status, text, events, before, after, records):
@@ -2026,6 +2063,58 @@ def cmd_baseline(cell, baseline_file, status, out, requests, on_before, on_after
     sys.exit(1 if bad else 0)
 
 
+def held_entry_selftest():
+    """The control of `held_entry`: an entry of the version that names the build must name one, and an older entry
+    must not. Both sides losing the build id is the case this refuses."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as temp:
+        store = Path(temp)
+        (store / 'cas').mkdir()
+
+        def ask(entry):
+            raw = json.dumps(entry).encode()
+            name = sha(raw)
+            (store / 'cas' / name).write_bytes(raw)
+            try:
+                return held_entry(store, 'T.B', name)
+            except AssertionError:
+                return 'refused'
+
+        rows = [
+            ('the build id of an entry that names it', {'v': 8, 'module': 'T.B', 'build': 'a' * 32},
+             {'v': 8, 'module': 'T.B', 'build': '<id>'}),
+            ('an entry of its version without it', {'v': 8, 'module': 'T.B'}, 'refused'),
+            ('an entry of its version with a name that is no build id', {'v': 8, 'module': 'T.B', 'build': 'zz'},
+             'refused'),
+            ('an older entry without it', {'v': 7, 'module': 'T.B'}, {'v': 7, 'module': 'T.B'}),
+            ('an older entry with it', {'v': 7, 'module': 'T.B', 'build': 'a' * 32}, 'refused'),
+        ]
+        for name, entry, want in rows:
+            got = ask(entry)
+            assert got == want, f'held_entry control: {name}: {got}, not {want}'
+            print(f'held_entry control: {name}: {"refused" if got == "refused" else "taken"}')
+
+
+def scratch_selftest():
+    """The control of `scratch_numbered`: two request lists that name one download directory each match, whatever the
+    directory is called; a list whose download goes to a second directory does not, and neither does one whose two
+    downloads share a directory where the other has two."""
+    def req(*dirs):
+        return {'exit': 0, 'errors': [], 'writes': [],
+                'requests': [f'materialize /w/.lake-re.{d}/T/A.olean' for d in dirs]}
+
+    rows = [
+        ('another name of one directory', req('abc-1'), req('xyz-7'), []),
+        ('a download in a second directory', req('abc-1', 'abc-1'), req('abc-1', 'abc-2'), ['requests']),
+        ('two downloads in one directory', req('abc-1', 'abc-2'), req('abc-1', 'abc-1'), ['requests']),
+        ('a third directory of another process', req('abc-1', 'abc-2'), req('abc-1', 'abc-2', 'abc-3'), ['requests']),
+    ]
+    for name, want, got, bad in rows:
+        said = baseline_diff(want, got)
+        assert said == bad, f'scratch control: {name}: {said}, not {bad}'
+        print(f'scratch control: {name}: {"counts" if said else "does not count"}')
+
+
 def cmd_baseline_selftest():
     """The control of `baseline_diff`: a run whose writes differ from the record only by `host_free`'s names matches it,
     where the record and the run name each content hash by the same module output, or neither names it; one write
@@ -2033,6 +2122,8 @@ def cmd_baseline_selftest():
     not; nor does the entry of another module's output, an entry that the run's traces do not name where the record names
     it, one mapping write more or fewer, or one of another scope or kind."""
     final_sidecar_selftest()
+    held_entry_selftest()
+    scratch_selftest()
     writes_selftest()
     f15_selftest()
     known_changes_selftest()
