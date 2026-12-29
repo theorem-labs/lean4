@@ -309,13 +309,99 @@ CPUS=${CPUS:-$(nproc)}
 JOBS=${MATRIX_JOBS:-$((CPUS / ${SLICES:-1}))}
 [ "$JOBS" -ge 1 ] || JOBS=1
 
-( with_toolchain serve-toolchain )
-SERVE_LAKE="$W/serve-toolchain/bin/lake"
+# shared_toolchains: one pair of whole-toolchain copies (`serve-toolchain`, `native-toolchain`) for every slice of a
+# ctest run, under `$MATRIX_DIR/work-toolchains/<key>`, made once. It sets TOOLCHAINS to the directory that holds the
+# pair, and SHARED_TC_KEY and SHARED_TC_USER for `release_toolchains`. <key> is a digest of the toolchain's identity
+# (the sysroot, its `lean`, its compiler-digest) and the copy recipe (the tested `lake`, `toolchain.sh`), so a copy a
+# build with another toolchain left is never reused. The pair is made under a `mkdir` lock (portable; `flock` is absent
+# on macOS) into a scratch directory beside the target and published with one `mv` on the same filesystem (atomic), so a
+# slice running at the same time sees no copy or the whole one, never a half-made one. Each slice adds a file to
+# `<key>/users` under the lock; `release_toolchains` removes it and, when none is left, the pair.
+shared_toolchains() {
+  source "$REMOTE_FIXTURES/toolchain.sh"
+  local root=$MATRIX_DIR/work-toolchains sysroot id key lock tmp made waited=0
+  mkdir -p "$root"
+  sysroot=$(lean --print-prefix)
+  # what the copies hold (the sysroot, its `lean`, its compiler digest) and how they are made (the tested `lake`,
+  # `toolchain.sh`): a copy made of anything else has another key and is never taken for this one
+  id=$(
+    norm_path "$(realpath -- "$sysroot" 2> /dev/null || echo "$sysroot")"
+    sha256_of "$sysroot/bin/lean"
+    if [ -f "$sysroot/lib/lean/compiler-digest" ]; then sha256_of "$sysroot/lib/lean/compiler-digest"; else echo none; fi
+    sha256_of "$(command -v "$LAKE")"
+    sha256_of "$REMOTE_FIXTURES/toolchain.sh"
+  )
+  key=$(printf '%s\n' "$id" | { sha256sum 2> /dev/null || shasum -a 256; } | cut -d' ' -f1)
+  TOOLCHAINS=$root/$key
+  lock=$root/.lock.$key
+  until mkdir "$lock" 2> /dev/null; do
+    sleep 0.2
+    waited=$((waited + 1))
+    if [ "$waited" -gt 1500 ]; then
+      echo "FAILURE: waited 300 s for the shared-toolchain lock $lock, which the slice making the copies holds for" \
+        "about a minute; a slice killed while it held it leaves it behind: remove that directory (or run the suite's" \
+        "clean.sh, which removes work-toolchains) and run again" >&2
+      return 1
+    fi
+  done
+  # The lock goes whatever happens, so that a failed copy does not stop the slices waiting for it
+  trap 'rmdir "$lock" 2> /dev/null || true' EXIT
+  if [ ! -f "$TOOLCHAINS/.ready" ]; then
+    # made in a scratch directory beside the target and renamed into place (the same file system): a slice killed
+    # while it copies leaves `.tmp.*` and publishes nothing, and `.ready` is in the copy before the rename
+    tmp=$(mktemp -d "$root/.tmp.XXXXXX")
+    made=$SECONDS
+    toolchain "$tmp/serve-toolchain"
+    toolchain "$tmp/native-toolchain"
+    touch "$tmp/.ready"
+    rm -rf "$TOOLCHAINS"
+    mv "$tmp" "$TOOLCHAINS"
+    # one slice of a run says `made`, the others `took`: what the sharing saves is in that difference
+    echo "shared toolchains: made $TOOLCHAINS in $((SECONDS - made)) s"
+  else
+    echo "shared toolchains: took $TOOLCHAINS"
+  fi
+  SHARED_TC_KEY=$key
+  SHARED_TC_USER=${SLICE:-1}.$$
+  mkdir -p "$TOOLCHAINS/users"
+  : > "$TOOLCHAINS/users/$SHARED_TC_USER"
+  rmdir "$lock"
+  trap - EXIT
+}
+# release_toolchains: this slice drops its claim on the shared pair; the last slice out removes it. Called before the
+# final status, not from an EXIT trap, because `stop_mock` clears the EXIT trap and one set here would not survive it.
+release_toolchains() {
+  [ -n "${SHARED_TC_KEY:-}" ] || return 0
+  local root=$MATRIX_DIR/work-toolchains waited=0
+  local lock=$root/.lock.$SHARED_TC_KEY dir=$root/$SHARED_TC_KEY
+  until mkdir "$lock" 2> /dev/null; do
+    sleep 0.2
+    waited=$((waited + 1))
+    [ "$waited" -le 1500 ] || return 0
+  done
+  rm -f "$dir/users/$SHARED_TC_USER"
+  if [ -z "$(ls -A "$dir/users" 2> /dev/null)" ]; then rm -rf "$dir"; fi
+  rmdir "$lock"
+}
+
+# The two whole-toolchain copies (each a copy of `lean`, `lake` and all of `lib/lean`: the service's compiler and Lake,
+# and the native builds' Lake). They cost the same in every slice and hold no slice's state, so the slices of one ctest
+# run share one pair, made once, in place of each slice making its own (the copies were the per-slice fixed cost of a
+# slice, measured). `shared_toolchains` makes the pair under a lock and sets TOOLCHAINS to the directory that holds
+# it; each slice still runs against a copy of the same contents it made of its own before.
+#   Safe to share: no cell's output names the copies' paths. The baseline against c180a1e4 (`baseline.jsonl`,
+# `baseline-names.json`) holds no `<W>` at all, so no compared output ever held a path under `$W`, where the copies
+# were, the copies' own paths included; moving them out of `$W` can change no comparison (`matrix.py` `norm_bytes`
+# normalizes only `$W`). A slice's admission writes `compiler-digest.verified` into the copy, but atomically (a temp
+# file renamed, `ToolchainDigest.lean`) and with the same bytes for every slice (one sysroot), so slices writing it at
+# once converge on the one content. `rc`, F14's serial phase and the slicing weights are untouched.
+# sets TOOLCHAINS, and SHARED_TC_KEY/SHARED_TC_USER for `release_toolchains`; not in a subshell, which would lose them
+shared_toolchains
+SERVE_LAKE="$TOOLCHAINS/serve-toolchain/bin/lake"
 # The server is that toolchain's own `lean`, which can be a copy: the sysroot's file would never be seen to run
-SERVE_COMPILER="$W/serve-toolchain/bin/lean"
+SERVE_COMPILER="$TOOLCHAINS/serve-toolchain/bin/lean"
 # A precompiled module's build loads Lake's plugin, which must be under the sysroot that the actions see.
-( with_toolchain native-toolchain )
-NATIVE_LAKE="$W/native-toolchain/bin/lake"
+NATIVE_LAKE="$TOOLCHAINS/native-toolchain/bin/lake"
 # The service's C compiler of every native group but F14's `native`, whose start takes T.A's precompiled outputs from
 # its push (`start_cc`): this runner's `cc`. CROSS_CC is Lake's own C compiler in F14's `native.cross` and in its push:
 # `cc` with -O1 after Lean's -O3, which makes other bytes than the start's compile on any compiler, and the toolchain's
@@ -522,6 +608,7 @@ for cell in ${SKIPPED[@]+"${SKIPPED[@]}"}; do echo "CELL $cell: SKIPPED ($SKIP_W
 skipped=''
 if [ "${#SKIPPED[@]}" -gt 0 ]; then skipped=", ${#SKIPPED[@]} SKIPPED (every \`native.cross\` cell of this slice: $SKIP_WHY)"; fi
 echo "MATRIX: ${#CELLS[@]} cells, ${#failed[@]} failed$skipped, $((SECONDS - started)) s"
+release_toolchains
 if [ "${#failed[@]}" != 0 ]; then exit 1; fi
 # a slice whose every cell was skipped ran nothing: ctest's skip, not a pass
 if [ "${#CELLS[@]}" = 0 ]; then exit 77; fi
