@@ -78,7 +78,9 @@ public def main (args : List String) : IO UInt32 := do
   let _ ← fresh
   row (!(← handedHolds file none)) "present where the key holds that it was absent: refused"
 
-  -- Two writes within one tick of the file system's clock leave the same stat, so a hash taken between them is not kept
+  -- Two writes within one tick of the file system's clock leave the same stat, so a hash taken between them is not kept.
+  -- A file system whose clock is finer than two writes leaves no such pair: then no change can hide behind one stat, the
+  -- row shows nothing and is SKIPPED, unless a change was missed all the same
   let small := dir / "small"
   let mut same := 0
   let mut wrong := 0
@@ -89,6 +91,10 @@ public def main (args : List String) : IO UInt32 := do
     IO.FS.writeFile small "BBBB"
     if (← fileObj? small) == obj? then same := same + 1
     if ← handedHolds small h then wrong := wrong + 1
-  row (same > 0) s!"{same} of 400 pairs of writes left one stat (0: the next row shows nothing)"
-  row (wrong == 0) s!"a file changed again within one tick: {wrong} of 400 changes missed"
+  if same == 0 && wrong == 0 then
+    IO.println s!"SKIPPED: a file changed again within one tick: none of 400 pairs of writes to {small} left one stat \
+      (the file system's clock is finer than two writes), so no change could hide behind one"
+  else
+    if same > 0 then row true s!"{same} of 400 pairs of writes left one stat"
+    row (wrong == 0) s!"a file changed again within one tick: {wrong} of 400 changes missed"
   return (← failures.get).toUInt32
