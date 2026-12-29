@@ -111,7 +111,10 @@ source ./lib.sh
 #      `native` whose start compiles T.A on the service and whose push and Lake's own compiles make other bytes
 #      (CROSS_CC, -O1 after Lean's -O3): its start asserts other bytes, and its cell that the command writes the push's
 #      bytes over the start's with each setting, so T.B goes out of date at its `.olean`. The record of either holds
-#      for the setting off too.
+#      for the setting off too. `native.cross` needs native tools that Lake can identify: where one of them is a script
+#      (the linker of CROSS_CC's `cc` can be a Nix `ld` wrapper), Lake refuses on purpose to reuse T.A's dynlib
+#      (`Internal.nativeReuse`), and the push's log says so. The cell is then SKIPPED with that reason, and the slice's
+#      last line says so; a slice whose every cell was skipped exits 77, ctest's skip.
 #      The cell asserts before the command that the mock holds T.A's mapping of its current source's input hash and
 #      each artifact that it names, and that nothing else holds T.A (`native`, `native.cross`: F13's Lake cache check);
 #      and that the first build of its reference (d) restores T.A from the mock (a `bucket` result), which reads T.A's
@@ -269,7 +272,7 @@ echo "slice ${SLICE:-1} of ${SLICES:-1}: $slice_cells of ${#CELL_IDS[@]} cells, 
 test_exp "$slice_cells" -gt 0
 # F16's `rel` start needs a Lake other than the tested one (`reference_lake`); where none exists, as in the repository's
 # CI, its cells are not run
-REF_NOT_RUN=()
+REF_NOT_RUN=() SKIPPED=() SKIP_WHY=''
 if why=$(no_reference_lake); then
   kept=()
   for cell in "${CELLS[@]}"; do
@@ -281,7 +284,7 @@ fi
 if [ "${#CELLS[@]}" = 0 ]; then
   echo "slice ${SLICE:-1}: no cell to run (MATRIX_CELLS ${MATRIX_CELLS:-unset})"
   for cell in ${REF_NOT_RUN[@]+"${REF_NOT_RUN[@]}"}; do echo "CELL $cell: REFERENCE NOT RUN"; done
-  exit 0
+  exit 77
 fi
 if [ "$RC_AVAILABLE" = 0 ]; then
   missing=$(printf '%s; ' "${RC_MISSING[@]}")
@@ -440,6 +443,37 @@ if [ "${#shared[@]}" -gt 0 ]; then
       exit 1
     fi
   done
+  # F14's `native.cross` cell restores T.A's dynlib, which CROSS_CC compiles and links. Lake reuses it only when it can
+  # identify each native tool of the step (`Internal.nativeReuse`, src/lake/Lake/Build/Common.lean): one that is a
+  # script, such as a Nix `ld` wrapper, it refuses on purpose, so the dynlib is built on every build and `--no-build`
+  # stops at it. There the cell's premise does not hold. The push of `chain-native-cross` links with the same CROSS_CC,
+  # and its log holds Lake's own answer: such a cell is SKIPPED with it. A tool that Lake calls a script but whose first
+  # bytes are machine code (ELF, Mach-O or PE, as `isMachineCode` reads them), or that cannot be read, fails the slice
+  # instead.
+  if [[ " ${shared[*]} " == *':F14:c0:native.cross '* ]]; then
+    line=$(grep -m 1 -F "is outside the toolchain's native-tool bundle and is no machine code" \
+      "$W/rc-push-chain-native-cross.out" || true)
+    if [ -n "$line" ]; then
+      tool=${line#*always built: \'} tool=${tool%%\'*}
+      head4=$(od -An -tx1 -N4 "$tool" 2> /dev/null | tr -d ' \n' || true)
+      case $head4 in
+        '' | 7f454c46 | cffaedfe | cefaedfe | cafebabe | cafebabf | 4d5a*)
+          echo "FAILURE: Lake calls '$tool' no machine code, but its first bytes are '${head4:-unreadable}': $line"
+          exit 1 ;;
+      esac
+      SKIP_WHY="the tool that Lake would run, '$tool', is a script (first bytes $head4), so Lake builds T.A's dynlib on"
+      SKIP_WHY+=" every build and \`--no-build\` refuses it"
+      kept=()
+      for cell in "${shared[@]}"; do
+        if [[ $cell == *:F14:c0:native.cross ]]; then SKIPPED+=("$cell"); else kept+=("$cell"); fi
+      done
+      shared=(${kept[@]+"${kept[@]}"})
+      kept=()
+      for cell in "${CELLS[@]}"; do [[ $cell == *:F14:c0:native.cross ]] || kept+=("$cell"); done
+      CELLS=(${kept[@]+"${kept[@]}"})
+      echo "SKIPPED: ${#SKIPPED[@]} \`native.cross\` cell: $SKIP_WHY"
+    fi
+  fi
   # Then the mock holds T.A alone: where a push's inputs of T.B equal a cell's, a mapping of T.B would restore T.B's lost
   # blob, the cells' fault
   mx mock-only "$MAPPINGS" T.A
@@ -484,5 +518,10 @@ for cell in "${CELLS[@]}"; do
   echo "CELL $cell: $result $(cat "$W/logs/cells/$name.seconds" 2> /dev/null)s [$(cat "$W/c/$name/summary" 2> /dev/null)]${why:+ $why}"
 done
 for cell in ${REF_NOT_RUN[@]+"${REF_NOT_RUN[@]}"}; do echo "CELL $cell: REFERENCE NOT RUN"; done
-echo "MATRIX: ${#CELLS[@]} cells, ${#failed[@]} failed, $((SECONDS - started)) s"
-test "${#failed[@]}" = 0
+for cell in ${SKIPPED[@]+"${SKIPPED[@]}"}; do echo "CELL $cell: SKIPPED ($SKIP_WHY)"; done
+skipped=''
+if [ "${#SKIPPED[@]}" -gt 0 ]; then skipped=", ${#SKIPPED[@]} SKIPPED (every \`native.cross\` cell of this slice: $SKIP_WHY)"; fi
+echo "MATRIX: ${#CELLS[@]} cells, ${#failed[@]} failed$skipped, $((SECONDS - started)) s"
+if [ "${#failed[@]}" != 0 ]; then exit 1; fi
+# a slice whose every cell was skipped ran nothing: ctest's skip, not a pass
+if [ "${#CELLS[@]}" = 0 ]; then exit 77; fi
