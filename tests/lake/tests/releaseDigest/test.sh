@@ -38,7 +38,9 @@ HASH=0123456789abcdef0123456789abcdef01234567
 printf '#define LEAN_GITHASH "%s"\n' "$HASH" > work/githash.h
 printf 'char const * literal() { return "%s"; }\n' "$HASH" > work/literal.cpp
 compile() {  # compile SOURCE OBJECT, without link-time optimisation: the object must have sections
-  "${CXX:-c++}" -std=c++20 -O3 -fPIC -fno-lto -I work -I "$SRC/src" -I "$(lean --print-prefix)/include" -c "$1" -o "$2"
+  # `CXX` is the compiler AND its flags in one value (tests/CMakeLists.txt: "CXX='${CMAKE_CXX_COMPILER} ${LEANC_OPTS}'",
+  # which macOS c++ needs to find its headers), so it is taken as words, not as one file name.
+  ${CXX:-c++} -std=c++20 -O3 -fPIC -fno-lto -I work -I "$SRC/src" -I "$(lean --print-prefix)/include" -c "$1" -o "$2"
 }
 compile work/literal.cpp work/literal.o
 compile "$SRC/src/runtime/platform.cpp" work/platform.o
