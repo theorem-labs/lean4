@@ -7,6 +7,6 @@ F2: reconstructed, module true, prelude false, sealedInternals false, seal names
 F1 and F2 import alike: true
 B's trace flags: #[]
 self-check over the record: compared true, misses 0
-planted exported part where the private part belongs: refused by the reader
-planted another module's private part: refused by the reader
+planted exported part where the private part belongs: refused by the reader (exit code 1): error: failed to read 'Init/Prelude.olean.private': region_reader: own region overlaps a dep region's `base_addr` range
+planted another module's private part: refused by the reader (exit code 1): error: Init/Prelude.olean.private: another module's part, not the one saved after Init/Prelude.olean.server
 planted a stale IR part (Init.Core's): the output binding (binding)

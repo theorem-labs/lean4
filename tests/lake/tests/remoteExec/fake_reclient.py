@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Run the shell suite's worker and CAS behind Lake's reclient tool boundary."""
 
+import time
+
+# This process's own start, as near to it as Python allows: a `run` row carries it (`clientT0`), so that a reader can
+# tell Lake's time before a call from the fake's own
+CLIENT_T0 = time.time()
+
 import hashlib
 import json
 import os
@@ -12,7 +18,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
@@ -29,12 +34,15 @@ def built_launcher(tools):
     if out.exists() and stamp.exists() and stamp.read_text() == digest:
         return out
     tmp = tools / f".lake-launch.{os.getpid()}"
-    cc = os.environ.get("CC") or "cc"
-    for static in (["-static"], []):
+    # The first compiler that builds it: a runner's `cc` may be a clang that finds no `stddef.h` (no resource directory
+    # for the host's headers), and then the host's gcc or the toolchain's own `leanc` builds it
+    compilers = [os.environ["CC"]] if os.environ.get("CC") else []
+    compilers += [c for c in ("cc", "gcc", "leanc") if c not in compilers and shutil.which(c)]
+    for cc, static in ((cc, static) for cc in compilers for static in (["-static"], [])):
         if subprocess.run([cc, *static, "-O2", "-o", str(tmp), str(source)]).returncode == 0:
             break
     else:
-        raise RuntimeError(f"cannot build {source}")
+        raise RuntimeError(f"cannot build {source} with any of {compilers}")
     os.replace(tmp, out)
     stamp.write_text(digest)
     return out
@@ -220,13 +228,23 @@ def download(worker, digest, path):
 
 def fetch_with_run(worker, flags, result):
     """The outputs that `--download_regex` names, into the input root, all or none, as stock reclient does for an action
-    that succeeded (`tests/lake/reclient/download_regex_test.go`). Returns their names and digests."""
+    that succeeded (`tests/lake/reclient/download_regex_test.go`). Returns their names and digests. The real proxy reads
+    them all at once over its open connection, so the batch costs FAKE_WITH_RUN_MS once, and no blob of it costs
+    FAKE_MATERIALIZE_MS. FAKE_WITH_RUN_DAMAGE (`TARGET:SUFFIX`, TARGET `*` for every run) changes one byte of the file
+    whose name ends with SUFFIX after it came, as a fault between the proxy and Lake."""
     regex = flags.get("download_regex", "")
-    if not regex or result["exitCode"] != 0:
+    failed_with_files = flags["command_id"] == os.environ.get("FAKE_FAILED_WITH_FILES")
+    if not regex or (result["exitCode"] != 0 and not failed_with_files):
         return []
     if flags["command_id"] == os.environ.get("FAKE_FAIL_WITH_RUN"):
         raise worker.Err("UNAVAILABLE", "fixture failed the fetch that comes with this run")
     wanted = [o for o in result.get("outputs") or [] if re.search(regex, o["rel"])]
+    batch = float(os.environ.get("FAKE_WITH_RUN_MS") or 0) / 1000
+    if batch:
+        worker.MATERIALIZE_SLEEP = 0
+        if wanted:
+            time.sleep(batch)
+    damaged, _, suffix = (os.environ.get("FAKE_WITH_RUN_DAMAGE") or "").partition(":")
     with tempfile.TemporaryDirectory(prefix="fake-with-run-") as temp:
         for i, output in enumerate(wanted):
             (Path(temp) / str(i)).mkdir()
@@ -235,6 +253,12 @@ def fetch_with_run(worker, flags, result):
             dest = Path(flags["exec_root"]) / "w" / output["rel"]
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(temp) / str(i) / "blob", dest)
+            if suffix and damaged in ("*", flags["command_id"]) and output["rel"].endswith(suffix):
+                data = bytearray(dest.read_bytes())
+                data[len(data) // 2] ^= 1
+                dest.write_bytes(bytes(data))
+                worker.append(worker.LOG, {"answer": "with-run-damaged", "target": flags["command_id"], "rel": output["rel"],
+                                           "digest": output["digest"], "t": time.time(), "pid": os.getpid()})
     return [{"rel": o["rel"], "digest": o["digest"]} for o in wanted]
 
 
@@ -257,10 +281,12 @@ def rewrapper(worker, flags, argv):
                 raise worker.Err("UNAVAILABLE", reply["reason"])
         else:
             worker.append(worker.LOG, {"method": "run", "params": p, "staging": staging,
-                                       "t": time.time(), "pid": os.getpid()})
+                                       "t": time.time(), "pid": os.getpid(), "clientT0": CLIENT_T0})
         if held and memory == held and only in ("", p["target"]):
             raise worker.Err("TIMEOUT", "remote action timed out by reclient timeout")
         result = worker.run(p)
+        if not probe and p["target"] == os.environ.get("FAKE_FAILED_WITH_FILES") and result.get("outputs"):
+            result = dict(result, exitCode=1, stderr=result.get("stderr", "") + "fixture: a failure with its files\n")
         # The downloader is a different process. Publish the deliberately
         # misidentified bytes under the bad address for this integrity fault.
         for wrong, real in worker._wrong_output_digests.items():

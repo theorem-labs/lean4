@@ -145,8 +145,8 @@ uint64_t read_uint(std::string const & d, size_t at, size_t n, bool little) {
     return v;
 }
 
-/* `build_id_ranges`: the GNU build-id descriptors of an ELF file's `PT_NOTE` segments, a thin Mach-O file's `LC_UUID`;
-none when a read goes past the end. */
+/* `build_id_ranges`: the GNU build-id descriptors of an ELF file's `PT_NOTE` segments, a thin Mach-O file's `LC_UUID`
+and, on macOS, its code signature (as the script's `build_id_ranges`); none when a read goes past the end. */
 std::vector<std::pair<uint64_t, uint64_t>> build_id_ranges(std::string const & d) {
     std::vector<std::pair<uint64_t, uint64_t>> out;
     try {
@@ -177,6 +177,12 @@ std::vector<std::pair<uint64_t, uint64_t>> build_id_ranges(std::string const & d
             for (uint64_t k = 0; k < ncmds; k++) {
                 uint64_t cmd = read_uint(d, pos, 4, true), cmdsize = read_uint(d, pos + 4, 4, true);
                 if (cmd == 0x1B) out.push_back({pos + 8, pos + 24});  // LC_UUID
+#if defined(__APPLE__)
+                if (cmd == 0x1D) {  // LC_CODE_SIGNATURE: it covers the stamp
+                    uint64_t off = read_uint(d, pos + 8, 4, true), size = read_uint(d, pos + 12, 4, true);
+                    out.push_back({off, off + size});
+                }
+#endif
                 pos += cmdsize;
             }
         }

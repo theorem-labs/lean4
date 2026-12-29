@@ -34,7 +34,8 @@ printf 'def T.a : Nat := 1\n' > T/A.lean
 printf 'import T.A\ndef T.b : Nat := T.a + 1\n' > T.lean
 # native NAME: `lake build -v` into NAME.out; prints how many native steps it built (C objects, shared libraries)
 native() {
-  "$LAKE" build -v > "$1.out" 2>&1 || { cat "$1.out"; echo "FAILURE: build $1 failed"; exit 1; }
+  # to stderr: the callers take stdout into a variable, so that a failed build's output would be lost
+  "$LAKE" build -v > "$1.out" 2>&1 || { cat "$1.out" >&2; echo "FAILURE: build $1 failed" >&2; exit 1; }
   grep -cE 'Built T[^ ]*:(c\.o|shared|dynlib)' "$1.out" || true
 }
 first=$(native first)

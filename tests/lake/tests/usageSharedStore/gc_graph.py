@@ -75,7 +75,7 @@ def listed(root, entry):
 def old_entry(root, name, tag):
     """A version-1 entry with a blob of its own in each kind of field, and the `commands` that `name` leaves null."""
     entry = entry_of(root, name)
-    del entry["keys"], entry["closure"]
+    del entry["keys"], entry["closure"], entry["build"]
     own = {k: put(root, "%s: %s" % (tag, k)) for k in ("trace", "commands", "olean", "log")}
     entry.update(v=1, identity=sha("identity of " + tag), trace=own["trace"], commands=own["commands"])
     entry["outputs"].update(olean=own["olean"], log=own["log"])

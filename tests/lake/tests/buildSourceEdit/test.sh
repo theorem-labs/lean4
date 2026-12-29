@@ -37,7 +37,7 @@ wait_until() { for _ in $(seq 600); do "$@" && return 0; sleep 0.1; done; return
 mkp t; setx t 2
 "$LAKE" -d t build P.D P.E > build.log 2>&1 &
 pid=$!
-test_cmd wait_until compgen -G 't/.lake/build/stage/P.Slow.*/Slow.setup.json'
+test_cmd wait_until glob_exists 't/.lake/build/stage/P.Slow.*/Slow.setup.json'
 test_cmd cp -p t/P/X.lean x.ref
 setx t 1
 test_cmd touch -r x.ref t/P/X.lean
@@ -58,7 +58,7 @@ test_cmd rm -f t2/P/X.lean
 printf 'import P.Slow\n-- written so far\n' > t2/P/X.lean
 "$LAKE" -d t2 build P.D P.E > build2.log 2>&1 &
 pid=$!
-test_cmd wait_until compgen -G 't2/.lake/build/stage/P.Slow.*/Slow.setup.json'
+test_cmd wait_until glob_exists 't2/.lake/build/stage/P.Slow.*/Slow.setup.json'
 test_cmd cp -p t2/P/X.lean x2.ref
 printf 'def X.v : Nat := 1\n' >> t2/P/X.lean
 test_cmd touch -r x2.ref t2/P/X.lean

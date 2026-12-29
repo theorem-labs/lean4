@@ -10,7 +10,7 @@ LINES_CHECK="$HERE/../remoteExec/lines_check.py"
 mkdir -p "$W/tmp"
 export TMPDIR="$W/tmp"
 # No knob of the host's environment reaches Lake or the fake
-for v in $(compgen -e); do
+for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
   case $v in FAKE_*) unset "$v" ;; esac
 done
 unset v

@@ -42,17 +42,27 @@ public def compileVersion : Nat := 3
 the identity leaves out changes no identity, so the store's entries stay good. -/
 public def identityVersion : Nat := 2
 /-- The version of a store entry; an entry of another version is refused (`Store.readEntry`, rule `version`) and the module
-compiles. A build looks entries up by the compile's identity, which holds this number (`identityJson`), so it finds none that
-another version's Lake wrote (rule `no-entry`). Version 2 came with the namespace that only a build's commit writes (PC14
-r11). Version 3: the entry of a compile on the build service has the checks of its library's `needs` files
-(`Lake.ReadVerdict.checks`), which a version-2 one lacks without saying so. Versions 4 and 5 are the ones before this join: a key record and the
-closure's list in place of the question trace, without version 3's checks. Version 6 has both. Version 7: the
-closure's list names contribution records of version 9, whose headers say what the import compares of each name; an older
-record does not decode, so nothing could be compared with it. -/
-public def entryVersion : Nat := 7
+compiles. That check, which every Lake makes on both sides, is what keeps the versions apart. Version 2 came with the
+namespace that only a build's commit writes (PC14 r11). Version 3: the entry of a compile on the build service has the
+checks of its library's `needs` files (`Lake.ReadVerdict.checks`), which a version-2 one lacks without saying so.
+Versions 4 and 5 are the ones before this join: a key record and the closure's list in place of the question trace,
+without version 3's checks. Version 6 has both. Version 7: the closure's list names contribution records of version 9,
+whose headers say what the import compares of each name; an older record does not decode, so nothing could be compared
+with it. Version 8: the entry names the build that wrote it (`Entry.build`). -/
+public def entryVersion : Nat := 8
+/-- The number the compile identity carries as `formats.entry`, which is NOT `entryVersion` and must not follow it.
+
+The identity is the key of the compile action, so every byte of it that changes makes the build service compile each
+module once more. The entry format is a matter of what Lake writes beside the outputs, not of what the compiler does
+with the source, so a new entry version with the same compiler must leave this number as it is: an update of Lake alone
+then costs no compile. An entry of an older version is still never used, because `Store.readEntry` refuses an entry
+whose `v` is not `entryVersion` (rule `version`) and the module compiles; an older Lake refuses ours the same way.
+The field itself stays, because taking it out of the identity would change those bytes as much as a new number does. -/
+public def identityEntryFormat : Nat := 7
 /-- The version of a decision's line. Version 1 names two shapes, with and without `compile`; version 2 adds `route` and
-`build`. A reader reports a line of another version by its number and never skips it (`DecisionFile.ofBytes`). -/
-public def decisionVersion : Nat := 2
+`build`; version 3 adds `store` and `writer`, and each keep names both. A reader reports a line of another version by
+its number and never skips it (`DecisionFile.ofBytes`). -/
+public def decisionVersion : Nat := 3
 /-- The store's layout, the directory every backend's paths start with. -/
 public def storeLayout : String := "usage/v1"
 
@@ -439,7 +449,8 @@ public def identityJson (c : CompileSpec) : Json :=
     ("platform", Lean.toJson c.platform),
     ("formats", Json.mkObj [("qkeys", Lean.toJson Lean.ModuleUsage.Keys.version),
       ("qcontrib", Lean.toJson Lean.ModuleUsage.Contrib.version),
-      ("entry", Lean.toJson entryVersion), ("store", Lean.toJson storeLayout)])]
+      -- `identityEntryFormat`, never `entryVersion`: a new entry version with the same compiler must compile nothing
+      ("entry", Lean.toJson identityEntryFormat), ("store", Lean.toJson storeLayout)])]
 
 /-- The compile identity (C3): the SHA-256 of the canonical JSON of `identityJson`. -/
 public def compileIdentity (c : CompileSpec) : Sha256 :=
@@ -474,12 +485,15 @@ public structure Entry where
   compiler : Sha256
   reusedCommands : Nat := 0
   writer : String
+  /-- The id of the build of Lake that wrote it (`Internal.runningBuildId`), as that build's decisions name it
+  (`DecisionRecord.build`); `none` where no build of Lake did, but `lake cache usage-record --compile`. -/
+  build : Option String
   commit : Option String
   createdAt : String
 
 def entryKeys : Array String :=
-  #["closure", "commands", "commit", "compiler", "contrib", "createdAt", "identity", "keys", "module", "outputs",
-    "reads", "reusedCommands", "times", "toolchain", "trace", "v", "writer"]
+  #["build", "closure", "commands", "commit", "compiler", "contrib", "createdAt", "identity", "keys", "module",
+    "outputs", "reads", "reusedCommands", "times", "toolchain", "trace", "v", "writer"]
 
 public def Entry.output? (e : Entry) (part : String) : Option Sha256 :=
   e.outputs.findSome? fun (p, d?) => if p == part then d? else none
@@ -493,7 +507,7 @@ public def Entry.toJson (e : Entry) : Json :=
     ("outputs", Json.mkObj <| outputParts.toList.map fun p => (p, optJson (e.output? p))),
     ("toolchain", Lean.toJson e.toolchain), ("compiler", Lean.toJson e.compiler),
     ("reusedCommands", Lean.toJson e.reusedCommands), ("writer", Lean.toJson e.writer),
-    ("commit", optJson e.commit), ("createdAt", Lean.toJson e.createdAt)]
+    ("build", optJson e.build), ("commit", optJson e.commit), ("createdAt", Lean.toJson e.createdAt)]
 
 /-- The fields of an entry, whose version the caller has checked. Private: its value does not hold the version, so it goes
 out of this module only as an `Entry` of `entryVersion` or as a `RetainedEntry`. -/
@@ -518,6 +532,7 @@ def Entry.ofFields? (j : Json) : Except String Entry := do
     toolchain := ← j.getObjValAs? String "toolchain"
     compiler := ← j.getObjValAs? Sha256 "compiler"
     reusedCommands := ← j.getObjValAs? Nat "reusedCommands"
+    build := ← optField j "build"
     commit := ← optField j "commit"
     createdAt := ← j.getObjValAs? String "createdAt"
   }
@@ -529,12 +544,12 @@ public def Entry.fromJson? (j : Json) : Except String Entry := do
 
 /-- The versions of the entries that a store of `storeLayout` can list. A new `entryVersion` joins them by hand, once its
 reader is known to give every blob that it names (`retainedKeys` for one with other keys than `Entry`). -/
-public def retainedVersions : List Nat := [1, 2, 3, 4, 5, 6, 7]
+public def retainedVersions : List Nat := [1, 2, 3, 4, 5, 6, 7, 8]
 
-/-- The keys of an entry of version `v`: the closure's list came with version 4, the key record with version 5. Before
-that the question trace held what the compile asked. -/
+/-- The keys of an entry of version `v`: the closure's list came with version 4, the key record with version 5, the
+build with version 8. Before version 5 the question trace held what the compile asked. -/
 def retainedKeys (v : Nat) : Array String :=
-  entryKeys.filter fun k => !(k == "closure" && v < 4) && !(k == "keys" && v < 5)
+  entryKeys.filter fun k => !(k == "closure" && v < 4) && !(k == "keys" && v < 5) && !(k == "build" && v < 8)
 
 /-- A bump of `entryVersion` that forgets `retainedVersions` would stop every collection: it does not compile. -/
 example : entryVersion ∈ retainedVersions := by decide
@@ -752,10 +767,56 @@ public def DecisionRoute.fromJson? (j : Json) : Except String DecisionRoute := d
 
 public instance : FromJson DecisionRoute := ⟨DecisionRoute.fromJson?⟩
 
+/-- The store that held a kept entry (`DecisionRecord.store`, `Store.holds`). -/
+public inductive EntryStore where
+  /-- The local store: its index named the entry. -/
+  | here
+  /-- The shared store: its index named the entry, and the local one did not. -/
+  | shared
+  deriving BEq
+
+public instance : ToJson EntryStore where
+  toJson
+    | .here => "local"
+    | .shared => "shared"
+
+public instance : FromJson EntryStore where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "local" => return .here
+    | "shared" => return .shared
+    | s => throw s!"DECISION.json: unknown store {s.quote}"
+
+/-- The build that wrote a kept entry (`DecisionRecord.writer`), as the entry names it (`Entry.writtenBy`): the program,
+the build's id (`Entry.build`), the commit it recorded the entry for, if any, and when it made the entry. -/
+public structure EntryWriter where
+  writer : String
+  build : Option String
+  commit : Option String
+  createdAt : String
+  deriving BEq
+
+public instance : ToJson EntryWriter where
+  toJson w := Json.mkObj [("writer", .str w.writer), ("build", optJson w.build), ("commit", optJson w.commit),
+    ("createdAt", .str w.createdAt)]
+
+public instance : FromJson EntryWriter where
+  fromJson? j := do
+    exactKeys "DECISION.json: writer" j #["writer", "build", "commit", "createdAt"]
+    return {
+      writer := ← j.getObjValAs? String "writer"
+      build := ← optField j "build"
+      commit := ← optField j "commit"
+      createdAt := ← j.getObjValAs? String "createdAt" }
+
+public def Entry.writtenBy (e : Entry) : EntryWriter :=
+  {writer := e.writer, build := e.build, commit := e.commit, createdAt := e.createdAt}
+
 /--
 DECISION.json (C5), one line per decision, and one per self-check that found a difference or a closure fault. `record`
 says which. A decision has `verdict` `keep` or `compile`; a keep has no `rule`, `question`, `old`, `new` or `provider`,
-and `entry` names the kept entry; a compile has a rule of C5's set. A `selfCheck` record has no verdict: with the rule
+and names the kept entry (`entry`), the store that held it (`store`) and the build that wrote it (`writer`), which are
+`null` in any other record; a compile has a rule of C5's set. A `selfCheck` record has no verdict: with the rule
 `selfCheckMiss`, the first differing question with the recorded (`old`) and the computed (`new`) answer; with a closure
 rule (`Rule.isClosure`), the fault the self-check's own closure check found (C5 steps 3 and 4) and the closure module
 it names as `provider`, and no question. `flag` is `uncacheable`'s
@@ -786,6 +847,8 @@ public structure DecisionRecord where
   new : Option String := none
   provider : Option Name := none
   entry : Option Sha256 := none
+  store : Option EntryStore := none
+  writer : Option EntryWriter := none
   candidates : Nat := 0
   questions : Nat := 0
   answerNs : Nat := 0
@@ -826,7 +889,7 @@ public def compileBinding (c : CompileSpec) : Option Sha256 := do
 
 def decisionKeys : Array String :=
   #["answerNs", "build", "candidates", "compile", "entry", "flag", "generation", "identity", "module", "new", "old",
-    "provider", "question", "questions", "record", "route", "rule", "v", "verdict"]
+    "provider", "question", "questions", "record", "route", "rule", "store", "v", "verdict", "writer"]
 
 public def DecisionRecord.toJson (d : DecisionRecord) : Json :=
   Json.mkObj [
@@ -834,6 +897,7 @@ public def DecisionRecord.toJson (d : DecisionRecord) : Json :=
     ("identity", optJson d.identity), ("verdict", optJson d.verdict), ("rule", optJson (d.rule.map toString)),
     ("flag", optJson (d.rule.bind (·.flag?) |>.map (·.label))), ("question", optJson d.question),
     ("old", optJson d.old), ("new", optJson d.new), ("provider", optJson d.provider), ("entry", optJson d.entry),
+    ("store", optJson d.store), ("writer", optJson d.writer),
     ("candidates", Lean.toJson d.candidates), ("questions", Lean.toJson d.questions),
     ("answerNs", Lean.toJson d.answerNs), ("generation", Lean.toJson d.generation), ("compile", optJson d.compile),
     ("route", optJson d.route), ("build", optJson d.build)]
@@ -841,8 +905,9 @@ public def DecisionRecord.toJson (d : DecisionRecord) : Json :=
 /--
 The one parser of DECISION.json (`lake usage replay`, `lake usage audit`, the production checker). Besides the version
 and the exact keys it refuses a `rule` and `flag` outside C5's rule set (`Rule.ofFields?`, so `uncacheable:<flag>` in
-`rule` is refused), a decision whose verdict is not `keep` without a rule or `compile` with a decision's rule, and a
-`selfCheck` record with a verdict or a rule other than `selfCheckMiss` or a closure rule (`Rule.isClosure`).
+`rule` is refused), a decision whose verdict is not `keep` without a rule or `compile` with a decision's rule, a keep
+that does not name its entry, the store that held it and the build that wrote it, and a `selfCheck` record with a
+verdict or a rule other than `selfCheckMiss` or a closure rule (`Rule.isClosure`).
 -/
 public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord := do
   checkVersion "DECISION.json" j decisionVersion
@@ -862,7 +927,9 @@ public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord :=
         let withFlag := match flag with | some f => s!" with flag {f.quote}" | none => ""
         throw s!"DECISION.json: rule {name.quote}{withFlag} is not in C5's rule set"
   match record, verdict, rule with
-  | .decision, some "keep", none => pure ()
+  | .decision, some "keep", none =>
+    for key in #["entry", "store", "writer"] do
+      if (j.getObjValD key).isNull then throw s!"DECISION.json: a keep without its {key}"
   | .decision, some "compile", some r =>
     unless r.isDecision do throw s!"DECISION.json: {r} is no decision's rule"
   | .selfCheck, none, some .selfCheckMiss => pure ()
@@ -880,6 +947,8 @@ public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord :=
     new := ← optField j "new"
     provider := ← optField j "provider"
     entry := ← optField j "entry"
+    store := ← optField j "store"
+    writer := ← optField j "writer"
     candidates := ← j.getObjValAs? Nat "candidates"
     questions := ← j.getObjValAs? Nat "questions"
     answerNs := ← j.getObjValAs? Nat "answerNs"

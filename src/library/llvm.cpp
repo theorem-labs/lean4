@@ -37,20 +37,6 @@ Lean's IR.
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #endif
 
-namespace lean {
-/*  initLLVM : IO Unit */
-extern "C" obj_res initialize_Lean_Compiler_IR_EmitLLVM(uint8_t builtin);
-extern "C" LEAN_EXPORT obj_res lean_init_llvm() {
-    return initialize_Lean_Compiler_IR_EmitLLVM(/*builtin*/ false);
-}
-
-/*  emitLLVM (env : Environment) (modName : Name) (filepath : FilePath) : IO Unit */
-extern "C" obj_res lean_ir_emit_llvm(obj_arg env, obj_arg mod_name, obj_arg filepath);
-extern "C" LEAN_EXPORT obj_res lean_emit_llvm(obj_arg env, obj_arg mod_name, obj_arg filepath) {
-    return lean_ir_emit_llvm(env, mod_name, filepath);
-}
-}
-
 extern "C" LEAN_EXPORT lean_object* lean_llvm_initialize_target_info() {
 
 #ifdef LEAN_LLVM

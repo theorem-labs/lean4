@@ -41,6 +41,10 @@ public structure ModuleOutputDescrs where
   contribSha256? : Option String := none
   /-- The usage entry whose outputs this keep selected without local blobs. -/
   heldEntry? : Option Sha256 := none
+  /-- The githash of the toolchain whose compile or keep gave these outputs. No key holds it, and two toolchains of one
+  `compilerDigest` can have two: outputs that can hold a githash are reused only under this one (`githashRefusal?`).
+  None in an entry written before it was, and in one whose writer did not know it. -/
+  githash? : Option String := none
 
 public def ModuleOutputDescrs.oleanParts (self : ModuleOutputDescrs) : Array ArtifactDescr := Id.run do
   let mut descrs := #[self.olean]
@@ -85,6 +89,9 @@ public protected def ModuleOutputDescrs.toJson (self : ModuleOutputDescrs) : Jso
     obj := obj.insert "qc" qcontrib
   if let some contrib := self.contribSha256? then
     obj := obj.insert "qcs" contrib
+    -- without a contribution record nothing is reused, whatever its githash
+    if let some githash := self.githash? then
+      obj := obj.insert "gh" githash
   if let some entry := self.heldEntry? then
     obj := obj.insert "he" entry
   return obj
@@ -111,6 +118,7 @@ public protected def ModuleOutputDescrs.fromJson? (val : Json) : Except String M
     qcontrib? := ← obj.get? "qc"
     contribSha256? := ← obj.get? "qcs"
     heldEntry? := ← obj.get? "he"
+    githash? := ← obj.get? "gh"
   }
 
 public instance : FromJson ModuleOutputDescrs := ⟨ModuleOutputDescrs.fromJson?⟩
@@ -158,6 +166,8 @@ public structure ModuleOutputArtifacts where
   /-- The SHA-256 of the module's contribution record (`ModuleOutputDescrs.contribSha256?`). -/
   contribSha256? : Option String := none
   heldEntry? : Option Sha256 := none
+  /-- The githash of the toolchain that gave the outputs (`ModuleOutputDescrs.githash?`). -/
+  githash? : Option String := none
 
 /-- Content hashes of the artifacts. -/
 public def ModuleOutputArtifacts.descrs (arts : ModuleOutputArtifacts) : ModuleOutputDescrs where
@@ -175,6 +185,7 @@ public def ModuleOutputArtifacts.descrs (arts : ModuleOutputArtifacts) : ModuleO
   qcontrib? := arts.qcontrib?.map (·.descr)
   contribSha256? := arts.contribSha256?
   heldEntry? := arts.heldEntry?
+  githash? := arts.githash?
 
 public def ModuleOutputArtifacts.find? (self : ModuleOutputArtifacts) : String → Option Artifact
   | "olean" => some self.olean

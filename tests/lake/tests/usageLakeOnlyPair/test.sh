@@ -14,13 +14,22 @@
 # Every module's complete identity (DECISION.json's `identity`) is the same under both toolchains. Control: with a store
 # of its own (as a store under elan's per-toolchain cache would be), the empty workspace compiles every module.
 #
-# With `LAKE_ONLY_PAIR="FIRST SECOND"`, two installed toolchains of commits that differ in `src/lake/` alone, the pair is
-# these two and nothing is built. A run on a packed stage 2 needs it: stage 1 of the build tree, which stage 0 compiled,
-# can crash on a syntax that a file declares, as a `lakefile.lean` does.
+# Both toolchains are stage 2: stage 1 of the build tree, which stage 0 compiled, can crash on a syntax that a file
+# declares, as a `lakefile.lean` does. With `LAKE_ONLY_PAIR="FIRST SECOND"`, two installed toolchains of commits that
+# differ in `src/lake/` alone, the pair is these two and nothing is built.
 source ../common.sh
 set -euo pipefail
 SRC=/scratch/src
-ROOT=$(mktemp -d /scratch/lakeonly.XXXXXX)
+# With LAKE_ONLY_PAIR the pair is two installed toolchains and nothing is built, so the test needs no build tree and
+# no /scratch. Without it the second toolchain is built from the tree at /scratch/src: if that build is absent, skip,
+# as twoDirBuild and usageDescOnlyPair do. Only the missing folder skips; a present build that is broken or of another
+# commit stays a failure in the build steps below.
+if [ -z "${LAKE_ONLY_PAIR:-}" ] && [ ! -f "$SRC/build/release/CMakeCache.txt" ]; then
+  echo "SKIPPED: no build of this commit at /scratch/src/build/release"
+  exit 77
+fi
+if [ -n "${LAKE_ONLY_PAIR:-}" ]; then ROOT=$(mktemp -d "${TMPDIR:-/tmp}/lakeonly.XXXXXX")
+else ROOT=$(mktemp -d /scratch/lakeonly.XXXXXX); fi
 CLEAN_PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/scratch/src/' | paste -sd: -)
 if [ -n "${LAKE_ONLY_PAIR:-}" ]; then
   read -r A B <<< "$LAKE_ONLY_PAIR"
@@ -31,7 +40,7 @@ if [ -n "${LAKE_ONLY_PAIR:-}" ]; then
     echo "FAILURE: UNKNOWN: the pair has one Lake"; exit 1
   fi
 else
-  A=$SRC/build/release/stage1
+  A=$SRC/build/release/stage2
   ALT=$ROOT/lean4
   mkdir -p "$ALT"
   echo "second source tree: $ALT"
@@ -48,9 +57,10 @@ else
   "${build_env[@]}" cmake -S . -B out/build -G "Unix Makefiles" -DSTRIP_BINARIES=OFF -DUSE_LAKE_CACHE=OFF -DWFAIL=ON \
     ${TARGET:+-DLEAN_PLATFORM_TARGET=$TARGET} > "$ROOT/configure.log" 2>&1 || { tail -n 60 "$ROOT/configure.log"; exit 1; }
   start=$(date +%s)
-  "${build_env[@]}" make -j"$(nproc)" -C out/build > "$ROOT/build.log" 2>&1 || { tail -n 80 "$ROOT/build.log"; exit 1; }
+  "${build_env[@]}" make -j"$(nproc)" -C out/build stage2 > "$ROOT/build.log" 2>&1 ||
+    { tail -n 80 "$ROOT/build.log"; exit 1; }
   echo "second toolchain built in $(( $(date +%s) - start )) s"
-  B=$ALT/out/build/stage1
+  B=$ALT/out/build/stage2
 fi
 echo "the pair: $A $B"
 DA=$("$A/bin/lean" --compiler-digest)

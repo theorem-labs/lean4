@@ -460,12 +460,54 @@ def lakeDigest? (ws : Workspace) (manifest : Except String Lean.Toolchain.Manife
   let file := if (← lake.sharedLib.pathExists) then lake.sharedLib else lake.lake
   return (← (memo.sha256File file).toBaseIO).toOption.map (·.hex)
 
+/--
+An admission of the toolchain at `root` that started before the build has its workspace's lock (`startAdmission`).
+`manifest` and `digest` are the stamps that the toolchain's manifest and its digest file had before it read them.
+-/
+structure EarlyAdmission where
+  root : FilePath
+  fallback : FilePath
+  manifest : Option String
+  digest : Option String
+  result : Task (Except (FilePath × String) Lean.Toolchain.Pin)
+
+/-- The admission that `startAdmission` started and no build took yet. -/
+builtin_initialize earlyAdmission : IO.Ref (Option EarlyAdmission) ← IO.mkRef none
+
+/--
+Starts the admission that the next build of this process needs (`mkUsageContext`), so that it runs beside the loading
+of the configuration. It starts none where the configuration can still choose the cache whose directory holds the
+fallback of the toolchain's verification.
+-/
+public def startAdmission (lakeEnv : Lake.Env) : BaseIO Unit := do
+  let some cache := lakeEnv.lakeCache? | return
+  if lakeEnv.lean.compilerDigest.isEmpty then return
+  let root := lakeEnv.lean.sysroot
+  let fallback := cache.dir / "usage" / "toolchain-verified"
+  let manifest ← Lean.Toolchain.stampOf (root / Lean.Toolchain.manifestFile)
+  let digest ← Lean.Toolchain.stampOf (root / Lean.Toolchain.digestFile)
+  let result ← BaseIO.asTask (prio := .dedicated) (Lake.Usage.admitToolchain root fallback)
+  earlyAdmission.set (some {root, fallback, manifest, digest, result})
+
+/--
+What `startAdmission` admitted, with the stamp of the manifest it read, if it is an admission of the toolchain at `root`
+and that toolchain has the same manifest and digest file now. `none` otherwise, also where it was refused: the build
+then makes its own admission. A build that waited for its workspace's lock takes none (`Workspace.withBuildLock`).
+-/
+def takeAdmission? (root fallback : FilePath) : BaseIO (Option (Option String × Lean.Toolchain.Pin)) := do
+  let some early ← earlyAdmission.swap none | return none
+  unless early.root == root && early.fallback == fallback do return none
+  let .ok pin ← IO.wait early.result | return none
+  unless (← Lean.Toolchain.stampOf (root / Lean.Toolchain.manifestFile)) == early.manifest do return none
+  unless (← Lean.Toolchain.stampOf (root / Lean.Toolchain.digestFile)) == early.digest do return none
+  return some (early.manifest, pin)
+
 /-- The decision's per-build state (`BuildContext.usage`): the local store in the cache root every toolchain shares
 (`usageStoreCache`), read through to the shared store Lake's configuration names (`Lake.Usage.sharedStore?`; none under
 `offline`), which reads nothing until a decision or a kept module's trace needs it, its memo with the toolchain's manifest; the
 directory beside the store where the toolchain's verification
 goes when the toolchain's own directory is not writable; the toolchain's admission now, with its pin
-(`Lean.Toolchain.admitPinned`; none for a toolchain without `compilerDigest`), if it is still the compiler Lake started
+(`Lake.Usage.admitToolchain`; none for a toolchain without `compilerDigest`), if it is still the compiler Lake started
 with (`admittedSinceStart`); the manifest that admission read
 (`.error` without one), the build's one read of it; and `lean --runtime-digest` in the environment a compile gets,
 started first in a task of its own, which the build's runtime pin takes (`Lake.localRuntimeDigest`), so that the
@@ -504,12 +546,15 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   let lean := ws.lakeEnv.lean
   -- The manifest's stamp across the admission's read of it, which the read checks' cache of its files takes
   let manifestFile := lean.sysroot / Lean.Toolchain.manifestFile
-  let before ← Lean.Toolchain.stampOf manifestFile
+  let early? ← if first?.isSome then pure none else takeAdmission? lean.sysroot verifiedFallback
+  let before ← match early? with
+    | some (stamp?, _) => pure stamp?
+    | none => Lean.Toolchain.stampOf manifestFile
   let start ← if let some first := first? then pure first.start else
     if lean.compilerDigest.isEmpty then pure none else
-    match ← (Lean.Toolchain.admitPinned lean.sysroot verifiedFallback outputProc).toBaseIO with
-    | .ok r => pure (some (r.bind (admittedSinceStart lean)))
-    | .error e => pure (some (.error (lean.sysroot, toString e)))
+    if let some (_, pin) := early? then pure (some (admittedSinceStart lean pin)) else
+    let admitted ← Lake.Usage.admitToolchain lean.sysroot verifiedFallback
+    pure (some (admitted.bind (admittedSinceStart lean)))
   -- The build's one read of the manifest is its admission's: the toolchain traces, the decisions, the toolchain
   -- facts (`usageToolchain`) and the read checks' listed files take it; a failed admission, or none, gives
   -- `.error`, and each of them its fallback
@@ -548,17 +593,26 @@ def rehashedNote (root file : FilePath) : String :=
   s!"the toolchain at {root} was touched after Lake last verified it ({file} was the first such file; a hard link, \
     chmod or touch does that). Lake hashed all its files again and no byte changed, so the build goes on as usual."
 
-/-- What a user is told when the toolchain at `root` is not admitted: `why`, about its file `file`. -/
+/-- What a user is told when the toolchain at `root` is not admitted: `why`, about its file `file`. The last sentence
+fits the reason: `lean --verify-toolchain` reads the manifest's lines, so for a file on no line it passes and cannot
+help (`Lake.Usage.unlistedWhy`). -/
 def unadmittedNote (root file : FilePath) (why : String) : String :=
+  let advice :=
+    if why == Lake.Usage.unlistedWhy then
+      s!"`{root / "bin" / "lean"} --verify-toolchain` checks the files the manifest lists, so it passes here. Write \
+        the manifest again after every file of Lake is in place, or install the toolchain again."
+    else
+      s!"Run `{root / "bin" / "lean"} --verify-toolchain`; if that fails too, install the toolchain again."
   s!"the toolchain at {root} is not the one Lake verified: {file}: {why}. This build compiles every module that it \
-    would otherwise reuse, and no later build reuses its results. Run `{root / "bin" / "lean"} --verify-toolchain`; \
-    if that fails too, install the toolchain again."
+    would otherwise reuse, and no later build reuses its results. {advice}"
 
 def mkBuildContext
   (ws : Workspace) (plants : Lake.Usage.Plants) (cfg : BuildConfig) (jobs : JobQueue)
   (cancelTk? : Option IO.CancelToken := none) (moduleTimes? : Option ModuleTimes := none)
   (presence : HeldQueue := {}) (remoteStats : RemoteStats := {}) (first? : Option UsageContext := none)
 : BaseIO BuildContext := do
+  setHeaderStamps <| if cfg.trustHash then
+    some {file := ws.lakeDir / "cc-headers.stamps", write := !cfg.noBuild} else none
   -- The build's one admission (`UsageContext.start`): its manifest is the one the toolchain traces read
   let usage ← mkUsageContext ws cfg plants first?
   let root := ws.lakeEnv.lean.sysroot
@@ -758,9 +812,18 @@ def commitCheckpoint (bctx : BuildContext) (warn : String → BaseIO Unit) : Bas
 def checkpointIntervalMs : Nat := 60000
 
 /--
+How long the checkpoint timer of a build that has run for `elapsed` ms sleeps before it looks again whether the build
+goes on, in milliseconds: a fiftieth of that, from 5 to 200. The process ends only after the timer's thread, so a fixed
+step would lengthen the shortest builds by up to a whole step.
+-/
+def checkpointSleepMs (elapsed : Nat) : UInt32 :=
+  (max 5 (min 200 (elapsed / 50))).toUInt32
+
+/--
 Starts the build's checkpoint timer: a dedicated thread that runs `commitCheckpoint` every `checkpointIntervalMs` until
-the build's jobs have ended (`UsageContext.stopCheckpoints`), or the build's commit has ended, which it looks at every
-200 ms, so that it ends soon after the build. Its warnings wait for the build's end (`UsageContext.checkpointWarnings`).
+the build's jobs have ended (`UsageContext.stopCheckpoints`), or the build's commit has ended, which it looks at after
+each sleep (`checkpointSleepMs`), so that it ends soon after the build. Its warnings wait for the build's end
+(`UsageContext.checkpointWarnings`).
 -/
 def startCheckpoints (bctx : BuildContext) : BaseIO Unit := do
   bctx.usage.stopCheckpoints.set false
@@ -771,14 +834,14 @@ def startCheckpoints (bctx : BuildContext) : BaseIO Unit := do
   let running : BaseIO Bool := do
     return !(← bctx.usage.stopCheckpoints.get) && (← Internal.runningBuildId) == id?
   let loop : IO Unit := do
-    let mut waited := 0
+    let start ← IO.monoMsNow
+    let mut last := start
     while ← running do
-      IO.sleep 200
-      waited := waited + 200
-      if waited ≥ checkpointIntervalMs then
-        waited := 0
+      IO.sleep (checkpointSleepMs ((← IO.monoMsNow) - start))
+      if (← IO.monoMsNow) - last ≥ checkpointIntervalMs then
         if ← running then
           commitCheckpoint bctx warn
+        last ← IO.monoMsNow
   discard <| IO.asTask loop (prio := .dedicated)
 
 /--
@@ -951,6 +1014,8 @@ public def Workspace.withBuildLock (ws : Workspace) (act : IO α) : IO α := do
     IO.eprintln s!"waiting for another Lake process building this workspace to finish \
       (lock: {lockFile})"
     h.lock
+    -- The toolchain can have been replaced meanwhile, so the build admits it anew
+    earlyAdmission.set none
   h.setInheritable true
   buildLockHandle.set (some h)
   try act finally

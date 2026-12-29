@@ -85,11 +85,12 @@ public structure OutputFile where
   executable : Bool := false
   deriving Inhabited, Repr
 
-/-- An output whose bytes came with the run (`RunResult.fetched`): `bytes` have the digest `digest`. -/
+/-- An output that came with the run (`RunResult.fetched`): the result names the digest `digest` for it, and its bytes
+wait in `file`, in the session's directory (`Reclient.runFiles`), unchecked until `materialize` places it. -/
 public structure FetchedOutput where
   rel : String
   digest : Digest
-  bytes : ByteArray
+  file : FilePath
   deriving Inhabited
 
 /-- Whether the worker's kernel killed a process of a failed action for lack of memory (`readMemoryKill`). -/
@@ -110,8 +111,10 @@ public structure RunResult where
   stdoutDigest? : Option Digest := none
   stderrDigest? : Option Digest := none
   outputs : Array OutputFile := #[]
-  /-- The outputs that came with the run (`ReclientAction.fetched`), each with its bytes, which have the digest that the
-  result names. An output missing here is still on the service, or lost: `materialize` fetches it, or says so. -/
+  /-- The outputs that came with the run (`ReclientAction.fetched`), each in a file whose bytes Lake checks against the
+  digest that the result names only when it places it (`materialize`). An output missing here is still on the service,
+  or lost: `materialize` fetches it, or says so. The caller removes the files it does not place
+  (`RunResult.dropFetched`). -/
   fetched : Array FetchedOutput := #[]
   memoryKill : MemoryKill := .no
   /-- The class of worker memory that this run asked for. -/
@@ -126,6 +129,10 @@ public structure MaterializeResult where
   present : Nat := 0
   bytes : Nat := 0
   deriving Inhabited
+
+/-- Removes the files that came with the run (`RunResult.fetched`) and are not placed. -/
+public def RunResult.dropFetched (r : RunResult) : BaseIO Unit :=
+  r.fetched.forM fun o => discard <| (IO.FS.removeFile o.file).toBaseIO
 
 public def MaterializeResult.ofJson? (j : Json) : Except String MaterializeResult := do
   let o ← JsonObject.fromJson? j
@@ -257,17 +264,8 @@ def readMemoryKill (proxy : Reclient) (exitCode : Int) (stderr : String) : IO Me
     | .ok (.error why) => return unknown s!"the service's answer {digest} could not be fetched: {why.trimAscii.copy}"
     | .error e => return unknown s!"the service's answer {digest} could not be fetched: {e}"
 
-/--
-Sends `action` through the proxy. If `rewrapper` could not fetch an output that was to come with the run
-(`ReclientLog.lostFetch`), the same action goes out once more with no output to fetch: the service has its result, or
-runs it again if the request goes past the action cache, and the caller learns at its own fetch which blob is lost. The
-caller sees one answer.
--/
-def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResult) := do
-  let mut r ← proxy.run action
-  let lost? := if action.fetched.isEmpty then none else r.actionLog.toOption.filter (·.lostFetch)
-  if lost?.isSome then
-    r ← proxy.run {action with fetched := #[]}
+/-- The answer of the call `r` of `run`, whose first call lost an output that was to come with it if `lost?` is some. -/
+def answerOf (proxy : Reclient) (r : ReclientResult) (lost? : Option ReclientLog) : IO (Except Error RunResult) := do
   let log ← match r.actionLog with
     | .ok j => pure j
     | .error msg =>
@@ -295,10 +293,13 @@ def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResul
   unless failed == (r.output.exitCode != 0) &&
       (log.status == "CACHE_HIT" || (log.status == "NON_ZERO_EXIT") == failed) do
     return .error {code := .internal, message := "rewrapper exit code and action log disagree"}
-  let fetched ← r.fetched.filterMapM fun (rel, bytes) => do
-    let some digest := (log.outputs.find? (·.rel == rel)).map (·.digest) | return none
-    unless bytes.size == digest.size && (sha256Bytes bytes).hex == digest.hash do return none
-    return some {rel, digest, bytes}
+  -- Their bytes are checked where they are placed (`Reclient.placeFetched`)
+  let fetched ← r.fetched.filterMapM fun (rel, file) => do
+    match (log.outputs.find? (·.rel == rel)).map (·.digest) with
+    | some digest => return some ({rel, digest, file} : FetchedOutput)
+    | none =>
+      discard <| (IO.FS.removeFile file).toBaseIO
+      return none
   let memoryKill : MemoryKill ←
     if failed && !log.cached then readMemoryKill proxy log.exitCode r.output.stderr else pure .no
   return .ok {
@@ -314,6 +315,25 @@ def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResul
     outputs := log.outputs.map fun o => {rel := o.rel, digest := o.digest, executable := o.executable}
     memoryKill
   }
+
+/--
+Sends `action` through the proxy. If `rewrapper` could not fetch an output that was to come with the run
+(`ReclientLog.lostFetch`), the same action goes out once more with no output to fetch: the service has its result, or
+runs it again if the request goes past the action cache, and the caller learns at its own fetch which blob is lost. The
+caller sees one answer. The files that came with the run go unless the answer is a result that names their outputs.
+-/
+def run (proxy : Reclient) (action : ReclientAction) : IO (Except Error RunResult) := do
+  let mut r ← proxy.run action
+  let lost? := if action.fetched.isEmpty then none else r.actionLog.toOption.filter (·.lostFetch)
+  if lost?.isSome then
+    r.dropFetched
+    r ← proxy.run {action with fetched := #[]}
+  let ran := r
+  let answer ← tryCatch (answerOf proxy ran lost?) fun e => do
+    ran.dropFetched
+    throw e
+  if answer matches .error _ then ran.dropFetched
+  return answer
 
 def clientIO (action : IO (Except Error α)) (failure : String → Error := ({code := .invalid, message := ·})) :
     BaseIO (Except Error α) := do
@@ -455,7 +475,7 @@ def executeOnce (cfg : ClientConfig) (params : Json) : BaseIO (Except Error RunR
     | .ok (action, discardOutputs) =>
       let proxy ← start cfg
       let result ← run proxy action
-      return result.bind fun r => do
+      let checked := result.bind fun r => do
         for metadata in r.outputs do
           if discardOutputs.contains metadata.rel then
             if let some ordinary := r.outputs.find? (fun o =>
@@ -463,6 +483,8 @@ def executeOnce (cfg : ClientConfig) (params : Json) : BaseIO (Except Error RunR
               let message := s!"metadata output {metadata.rel} aliases {ordinary.rel} at {metadata.digest}"
               throw {code := .invalid, action? := some r.action, message}
         return {r with outputs := r.outputs.filter (!discardOutputs.contains ·.rel)}
+      if let (.ok r, .error _) := (result, checked) then r.dropFetched
+      return checked
 
 /-- The request `params`, and the same request for each larger class of worker memory up to `max` that its action can ask
 for, each with its class. Only `platform.memory` differs. The class `xlarge` is for Lean modules. The probe of the
@@ -579,7 +601,9 @@ def executeFrom (cfg : ClientConfig) (params : Json) (killed : RunResult) :
     match ran with
     | .ok r =>
       match r.memoryKill with
-      | .yes peak? => executeFrom cfg params {r with kills := killed.kills.push {memory, peak?}} larger
+      | .yes peak? =>
+        r.dropFetched
+        executeFrom cfg params {r with fetched := #[], kills := killed.kills.push {memory, peak?}} larger
       | _ => return .ok {r with memory, kills := killed.kills}
     | .error e =>
       if killed.kills.isEmpty then return .error e
@@ -608,7 +632,17 @@ public def execute (cfg : ClientConfig) (params : Json) (memory? : Option String
     | .unavailable e => return .error e
   executeFrom cfg params {} requests
 
-/-- Puts each blob of `files` at its path, from the bytes that came with a run (`fetched`) or from the service. -/
+/-- How long `materialize` waits before its second fetch of a blob, in milliseconds. -/
+def refetchDelayMs : UInt32 := 1000
+
+/--
+Puts each blob of `files` at its path, from the file that came with a run (`fetched`) or from the service; a blob that
+two paths have comes with the run once, and the second takes a copy of the first. Each one is checked against its
+digest before its rename (`Reclient.place`): a file that came with the run and fails the check, or is gone, is fetched
+instead. A fetch that fails, unless the service says that it has no such blob (`NOT_FOUND`, which the caller answers by
+making it again) or does not answer (`UNAVAILABLE`, under the caller's policy for an outage), runs once more after
+`refetchDelayMs`. The files of `fetched` that this places go; the caller removes the others (`RunResult.dropFetched`).
+-/
 public def materialize (cfg : ClientConfig) (files : Array (Digest × FilePath × Bool))
     (fetched : Array FetchedOutput := #[]) :
     BaseIO (Except Error MaterializeResult) :=
@@ -616,18 +650,29 @@ public def materialize (cfg : ClientConfig) (files : Array (Digest × FilePath �
     let proxy ← start cfg
     let mut written := 0
     let mut bytes := 0
+    let mut left := fetched
+    let mut placed : Array (Digest × FilePath) := #[]
     for (digest, file, executable) in files do
-      let placed ← match fetched.find? (·.digest == digest) with
-        | some o => proxy.placeFetched digest o.bytes file executable
-        | none => proxy.download digest file executable
-      match placed with
-      | .ok _ =>
-        written := written + 1
-        bytes := bytes + digest.size
-      | .error message =>
-        let code := errorCode message
-        let missing := if code == .notFound then #[digest] else #[]
-        return .error {code, message, missing, materialized := written}
+      let mut done := false
+      if let some i := left.findIdx? (·.digest == digest) then
+        let o := left[i]!
+        left := left.eraseIdxIfInBounds i
+        done := (← proxy.placeFetched digest o.file file executable) matches .ok _
+      else if let some (_, first) := placed.find? (·.1 == digest) then
+        done := (← proxy.placeFetched digest first file executable (keep := true)) matches .ok _
+      unless done do
+        let mut answer ← proxy.download digest file executable
+        if let .error message := answer then
+          unless [ErrorCode.notFound, .unavailable].contains (errorCode message) do
+            IO.sleep refetchDelayMs
+            answer ← proxy.download digest file executable
+        if let .error message := answer then
+          let code := errorCode message
+          let missing := if code == .notFound then #[digest] else #[]
+          return .error {code, message, missing, materialized := written}
+      placed := placed.push (digest, file)
+      written := written + 1
+      bytes := bytes + digest.size
     return .ok {written, bytes}
 
 end Lake.RemoteExec

@@ -699,7 +699,12 @@ func TestNativePromotionExportsCurrentArtifacts(t *testing.T) {
 	readerDir := t.TempDir()
 	readerCC := nativeRouteCC{filepath.Join(readerDir, "cc"), filepath.Join(readerDir, "calls")}
 	nativeRouteWrite(t, readerCC.log, "", 0644)
-	nativeRouteWrite(t, readerCC.path, nativeRouteCCHead(readerCC.log)+nativeRouteCCRecord+`exec env -i PATH=/usr/bin:/bin /usr/bin/cc "$@"
+	// The link flags of a toolchain may name lld, which the C compiler looks up on the path.
+	path := "/usr/bin:/bin"
+	if lld, err := exec.LookPath("ld.lld"); err == nil {
+		path += ":" + filepath.Dir(lld)
+	}
+	nativeRouteWrite(t, readerCC.path, nativeRouteCCHead(readerCC.log)+nativeRouteCCRecord+`exec env -i PATH=`+path+` /usr/bin/cc "$@"
 `, 0755)
 	nativeRouteMachineCode(t, readerCC.path)
 	nativeRouteOK(t, c, fresh, readerCC, false, freshEnv, "cache", "unstage", stage)

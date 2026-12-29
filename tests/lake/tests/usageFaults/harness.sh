@@ -89,7 +89,7 @@ uf_at() { uf_cur=$1; }
 # against the record's `question` (`<kind> <names> [<words>] [<field>]`) as a POSIX ERE.
 uf_expect() {
   local m=$1 want=$2 rule=${3:-} re=${4:-}
-  local f="$UF_OUT.$uf_cur.dec" v r q v2 ok=1
+  local f="$UF_OUT.$uf_cur.dec" v r q records ok=1
   v=$(usage_decision "$f" "$m" verdict) || :
   r=$(usage_decision "$f" "$m" rule) || :
   q=$(usage_decision "$f" "$m" question) || :
@@ -100,8 +100,8 @@ uf_expect() {
       if [ -n "$rule" ] && [ "$r" != "$rule" ]; then ok=0; fi
       if [ -n "$re" ] && ! [[ $q =~ $re ]]; then ok=0; fi ;;
     none)
-      if ! v2=$(uf_tool has-v2 "$f"); then
-        v=$v2
+      if ! records=$(uf_tool has-records "$f"); then
+        v=$records
         ok=0
       elif [[ $v != "UNKNOWN: no decision for "* ]]; then
         ok=0
@@ -453,7 +453,10 @@ run_case() {
   for dec in "$UF_OUT".*.dec; do
     [ -e "$dec" ] || continue
     if misses=$(uf_tool misses "$dec"); then
-      if [[ $misses == "misses=0 "* ]]; then echo "SELFCHECK ${dec##*/}: $misses"
+      if [[ $misses == "misses=0 "* ]]; then
+        # Lake compares the recorded answers only with `LAKE_USAGE_DELTA_CHECK=1`: without it no miss can show
+        if [ "$uf_checked" = 1 ]; then echo "SELFCHECK ${dec##*/}: $misses"
+        else echo "SELFCHECK ${dec##*/}: answers not compared"; fi
       else uf_fail "self-check misses in ${dec##*/}: $misses"; fi
     else
       echo "SELFCHECK ${dec##*/}: $misses"

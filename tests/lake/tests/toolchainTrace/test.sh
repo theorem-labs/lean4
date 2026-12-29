@@ -18,7 +18,8 @@
 #   library links again. Only `bin/llvm-ar` grown: the static library is archived again (the bundle's digest is in every
 #   native trace, so each change also compiles the objects again). Only `include/lean/lean.h`
 #   changed: the object compiles again. Only a program of `libexec/` changed, which no `-###` output names (a `gcc`'s
-#   `lto1`, which `lto-wrapper` runs): the object compiles again;
+#   `lto1`, which `lto-wrapper` runs): the object compiles again. Only Lake's own library of a release archive's `lib/`
+#   changed (`lib/libLake_shared.so`): every output is reused;
 # - the effective arguments of what the driver runs (`Lake.normalizeProbeArgs`): the library Tc links with the bundled
 #   clang and a configuration file (`--config=`), whose text changes only a linker flag (`-z noexecstack` to
 #   `-z execstack`): the library links again, and its objects do not compile again. A copy of the workspace at another
@@ -218,6 +219,11 @@ cd work/nws
 
 nbuild native2
 no_match_pat 'Built Tn|Built tnexe' native2.out
+# A release archive holds Lake's library in `lib/` too: no native step reads that one
+if [ -e "$TC/lib/libLake_shared.so" ]; then grown lib/libLake_shared.so
+else python3 "$SETFILE" "$TC" lib/libLake_shared.so "Lake's library, which no native step reads"; fi
+nbuild nativelake
+no_match_pat 'Built Tn|Built tnexe' nativelake.out
 grown bin/clang
 nbuild nativecc
 match_pat 'Built Tn\.A:c\.o' nativecc.out

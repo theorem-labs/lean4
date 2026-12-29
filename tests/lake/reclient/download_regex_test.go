@@ -113,10 +113,17 @@ func (p *stockProxy) run(argv, outputs []string, regex string, acceptCache bool)
 // lost one: a client's error with the result's digests in the log, and no code of the service in the message. Lake
 // tells the case from a failed compile and from an outage by that (`Lake.RemoteExec.ReclientLog.lostFetch`), and sends
 // the request again without the regex.
+//
+// The regex names files of the result, not of the action, so the action's digest does not change with it: a result
+// that one request stored, another request with another regex takes from the cache. Lake's `Module.fetchingParts`
+// rests on that, since it asks for every part of a module with `LAKE_REMOTE_EXEC_LAZY=0` and for the records alone
+// with `=1`.
 func TestDownloadRegexLostOutput(t *testing.T) {
 	const big, reads, keys = "lib/pkg/M.olean", "reads.json", "lib/pkg/M.qkeys"
 	outputs := []string{big, keys, reads}
 	regex := "^(reads\\.json|lib/pkg/M\\.qkeys)$"
+	// every output, the big one too, as `Module.fetchingParts` asks with `LAKE_REMOTE_EXEC_LAZY=0`
+	all := "^(reads\\.json|lib/pkg/M\\.qkeys|lib/pkg/M\\.olean)$"
 	content := map[string]string{big: strings.Repeat("olean", 4096), reads: `{"reads":[]}`, keys: "the key record"}
 	fake := startRecorder(t, "lean")
 	digests := map[string]map[string]digest.Digest{}
@@ -155,6 +162,7 @@ func TestDownloadRegexLostOutput(t *testing.T) {
 	}
 	proxy := startStockProxy(t, fake.address)
 	action := regexp.MustCompile(`(?m)^\taction_digest: *"([0-9a-f]{64}/[0-9]+)"`)
+	actions := map[string]string{}
 	for _, tc := range []struct {
 		name, regex string
 		accept      bool
@@ -167,12 +175,17 @@ func TestDownloadRegexLostOutput(t *testing.T) {
 		{"whole", regex, true, 0, "STATUS_REMOTE_EXECUTION", "SUCCESS", []string{keys, reads}, 1},
 		{"whole", regex, true, 0, "STATUS_CACHE_HIT", "CACHE_HIT", []string{keys, reads}, 0},
 		{"whole", "", true, 0, "STATUS_CACHE_HIT", "CACHE_HIT", nil, 0},
+		// the result that a run with the records stored brings every part when the regex names them all
+		{"whole", all, true, 0, "STATUS_CACHE_HIT", "CACHE_HIT", []string{big, keys, reads}, 0},
 		// the blob is lost: executed now, and then as a cached result
 		{"lost", regex, true, 45, "STATUS_REMOTE_FAILURE", "REMOTE_ERROR", nil, 1},
 		{"lost", regex, true, 45, "STATUS_REMOTE_FAILURE", "REMOTE_ERROR", nil, 0},
 		{"lost", "", true, 0, "STATUS_CACHE_HIT", "CACHE_HIT", nil, 0},
 		// a lost output that the regex does not name is no error of the run
 		{"lost-other", regex, true, 0, "STATUS_REMOTE_EXECUTION", "SUCCESS", []string{keys, reads}, 1},
+		// ... and is one when the regex names every part: the same client's error as a lost record, so Lake sends the
+		// request again without the regex and fetches the parts that the store still has
+		{"lost-other", all, true, 45, "STATUS_REMOTE_FAILURE", "REMOTE_ERROR", nil, 0},
 		// a compile that fails brings no file with it
 		{"fails", regex, true, 1, "STATUS_NON_ZERO_EXIT", "NON_ZERO_EXIT", nil, 1},
 	} {
@@ -191,8 +204,12 @@ func TestDownloadRegexLostOutput(t *testing.T) {
 			!regexp.MustCompile(`(?m)^\tstatus: *`+tc.status+`$`).MatchString(r.log) {
 			t.Errorf("%s: the log does not say so", label)
 		}
-		if !action.MatchString(r.log) {
+		if m := action.FindStringSubmatch(r.log); m == nil {
 			t.Errorf("%s: the log names no action", label)
+		} else if first, ok := actions[tc.name]; !ok {
+			actions[tc.name] = m[1]
+		} else if m[1] != first {
+			t.Errorf("%s: action %s, but the first request of the same command had %s", label, m[1], first)
 		}
 		for _, o := range outputs {
 			if tc.name == "fails" && o != reads {

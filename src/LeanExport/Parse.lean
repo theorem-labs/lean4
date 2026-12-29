@@ -499,17 +499,43 @@ def parseItem (line : String) : M Unit := do
   | [("inductive", .obj data)] => parseInductive data
   | _ => fail s!"Unknown export object with keys {obj.keys}"
 
-partial def parseItems : M Unit :=
-  go
-where
-  go : M Unit := do
-    let line ← (← get).stream.getLine
-    unless line.isEmpty do
-      parseItem line
-      go
+/--
+The records after the metadata line.
 
+`LeanExport.Basic.dumpConstant` writes every name, level and expression a declaration needs before the declaration
+record itself, so a whole export ends with a declaration record. A file whose last record is a name, a level or an
+expression was cut off, and reading it would drop declarations without a word.
+-/
+partial def parseItems : M Unit :=
+  go (sawRecord := false) (lastIsDecl := false)
+where
+  go (sawRecord lastIsDecl : Bool) : M Unit := do
+    let line ← (← get).stream.getLine
+    if line.isEmpty then
+      if sawRecord && !lastIsDecl then
+        fail "the export is cut: its last record is a name, a level or an expression, and a whole export \
+          ends with the declaration those belong to"
+    else
+      let before := (← get).constOrder.size
+      parseItem line
+      -- A declaration record, and only a declaration record, adds constants (`addConst`).
+      go (sawRecord := true) (lastIsDecl := (← get).constOrder.size > before)
+
+/--
+Reads the export's first line, its metadata (`LeanExport.dumpMetadata` writes `{"meta": …}`), which holds no
+declaration of its own. A file with no such line is no export: without this check any one-line file passes as the
+metadata line.
+-/
 def parseMdata : M Unit := do
-  let _line ← (← get).stream.getLine
+  let line ← (← get).stream.getLine
+  if line.isEmpty then
+    fail "the export is empty: it has no metadata line"
+  match Json.parse line with
+  | .error e => fail s!"the export's first line is no metadata line: Invalid JSON: {e}"
+  | .ok (.obj fields) =>
+    if fields["meta"]?.isNone then
+      fail "the export's first line is no metadata line: it has no 'meta' field"
+  | .ok _ => fail "the export's first line is no metadata line: it is not a JSON object"
 
 def parseFile : M Unit := do
   parseMdata

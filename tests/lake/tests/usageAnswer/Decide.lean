@@ -137,7 +137,7 @@ def World.addEntry (w : World) (t : Trace) (stamp : Nat := 0) (keys? : Option By
     closure
     reads, times := none, commands := none
     outputs := outputParts.map fun p => (p, if p == "olean" then some (sha256Bytes "M olean".toUTF8) else none)
-    toolchain := "g", compiler := w.spec.compilerDigest, writer := "lake", commit := none
+    toolchain := "g", compiler := w.spec.compilerDigest, writer := "lake", build := some "b0", commit := none
     createdAt := s!"2026-12-24T00:00:{stamp}Z" }
   w.store.write entry
 
@@ -724,6 +724,21 @@ def main : IO UInt32 := do
     let some e := (← w.store.readEntry name).toOption | throw <| IO.userError "entry"
     let now := canonicalJson e.toJson
     let old := now.replace s!"\"v\":{entryVersion}" "\"v\":4"
+    if old == now then throw <| IO.userError "the entry's version is not where the case changes it"
+    let name2 ← w.store.putBytes old.toUTF8
+    IO.FS.writeFile (w.store.idxPath (compileIdentity w.spec)) (canonicalJson (toJson #[name2]))
+    return w
+  -- The compile identity carries `identityEntryFormat`, not `entryVersion`, so a Lake of the previous entry version
+  -- looks an entry up under the same identity and finds this one. The entry is this Lake's own, with `v` moved back:
+  -- `Store.readEntry` reads `v` before it parses the body, so the body's shape does not reach this case.
+  -- Take that `v` check out and the rule is no longer `version`: `Entry.fromJson?` checks the version as well, so the
+  -- case then fails with `store-unreadable`. Either way the case goes red, which is the fault it guards.
+  expectRule failures s!"an entry of version {entryVersion - 1}" "version" fun dir => do
+    let w ← mkWorld dir
+    let name ← w.addEntry w.trace
+    let some e := (← w.store.readEntry name).toOption | throw <| IO.userError "entry"
+    let now := canonicalJson e.toJson
+    let old := now.replace s!"\"v\":{entryVersion}" s!"\"v\":{entryVersion - 1}"
     if old == now then throw <| IO.userError "the entry's version is not where the case changes it"
     let name2 ← w.store.putBytes old.toUTF8
     IO.FS.writeFile (w.store.idxPath (compileIdentity w.spec)) (canonicalJson (toJson #[name2]))

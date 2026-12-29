@@ -66,6 +66,16 @@ def checkExport (args : List String) (silent : Bool) : IO UInt32 := do
     let env ← Lean.mkEmptyEnvironment
     let mut kernelEnv := env.toKernelEnv
     let origConstMap := exportEnv.constMap
+    -- The kernel checks neither unsafe nor partial declarations (`Kernel.Environment.replay`), so an export of
+    -- those alone, or of no declaration at all, leaves it nothing to check. Reporting that it "accepts the
+    -- solution" would claim a verdict on a solution the kernel never saw; a caller that reads the exit code
+    -- cannot tell the two apart.
+    let checked := origConstMap.fold (init := 0) fun n _ ci =>
+      if ci.isUnsafe || ci.isPartial then n else n + 1
+    if checked == 0 then
+      let why := if origConstMap.isEmpty then "it holds no declaration"
+        else "every declaration in it is unsafe or partial, and the kernel checks neither"
+      throw <| IO.userError s!"nothing to check in '{exportFile}': {why}"
     -- Lean's kernel interprets just the addition of `Quot as adding all of these so adding them
     -- multiple times leads to errors.
     let quotTargets := [`Quot.mk, `Quot.lift, `Quot.ind]
@@ -85,6 +95,8 @@ def checkExport (args : List String) (silent : Bool) : IO UInt32 := do
             throw <| .userError s!"Could not find quotient constant in final kernel env: {quotTarget}"
           if info != info' then
             throw <| IO.userError s!"Quotient constant mismatch on: {quotTarget}"
+      let plural := if checked == 1 then "declaration" else "declarations"
+      println s!"checked {checked} {plural}" silent
       return 0
     catch e =>
       println s!"Quotient post-check rejects the solution: {e}" silent

@@ -104,14 +104,24 @@ for n in 11 12 13; do
   expect "late: of $n closures, $((n > 12 ? n - 12 : 0)) from the build's table" \
     test "$(awk -F '\t' '$10 > 0 {n++} END {print NR ":" n + 0}' "late$n.counts")" = "$n:$((n > 12 ? n - 12 : 0))"
 done
-# entries DIR: each module's entry in the usage store below DIR, without what two compiles give apart
+# entries DIR: each module's entry in the usage store below DIR, without what two compiles give apart: its times, and
+# the build that wrote it (`build`), which `builds DIR` gives instead
 entries() {
   python3 - "$1/usage/v1" << 'PY'
 import json, os, sys
 for f in sorted(os.listdir(sys.argv[1] + "/idx")):
     for name in json.load(open(f"{sys.argv[1]}/idx/{f}")):
         entry = json.load(open(f"{sys.argv[1]}/cas/{name}"))
-        print(json.dumps({k: v for k, v in entry.items() if k not in ("createdAt", "times")}, sort_keys=True))
+        print(json.dumps({k: v for k, v in entry.items() if k not in ("createdAt", "times", "build")}, sort_keys=True))
+PY
+}
+# builds DIR: how many entries below DIR name a build, and how many builds they name
+builds() {
+  python3 - "$1/usage/v1" << 'PY'
+import json, os, sys
+named = [json.load(open(f"{sys.argv[1]}/cas/{name}")).get("build")
+         for f in sorted(os.listdir(sys.argv[1] + "/idx")) for name in json.load(open(f"{sys.argv[1]}/idx/{f}"))]
+print(f"{sum(1 for b in named if b)}:{len({b for b in named if b})}")
 PY
 }
 mkdir -p "$W/one"
@@ -126,6 +136,8 @@ entries "$W/each.cache" > each.entries
 expect "entries: one build and 13 builds of the 13 modules" \
   test "$(wc -l < one.entries):$(wc -l < each.entries)" = 13:13
 expect "entries: each is the same, by the table and by its own walk" cmp one.entries each.entries
+expect "entries: the 13 entries of one build name it" test "$(builds "$W/one.cache")" = 13:1
+expect "entries: the 13 entries of 13 builds name 13" test "$(builds "$W/each.cache")" = 13:13
 build control
 expect "control: A was held" test $HELD = yes
 expect "control: K is kept" usage_kept control.jsonl T.K

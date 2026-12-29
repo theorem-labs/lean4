@@ -66,13 +66,21 @@ extern "C" LEAN_EXPORT uint8 lean_githash_read_unhooked(obj_arg) {
     return g_githash_read_unhooked.load(std::memory_order_relaxed);
 }
 
+/* The build's githash. An exported array that can be written, as `lean_olean_stamp_record`
+   (src/library/toolchain_digest.cpp), and not a string literal: a linker merges literals and may order them by their
+   content, so another githash would move other texts too. `compilerDigest` leaves out the githash's bytes
+   (script/usage/compiler-digest.py), but it cannot leave out where they lie. */
+extern "C" {
+LEAN_EXPORT char lean_githash_record[] = LEAN_GITHASH;
+}
+
 extern "C" LEAN_EXPORT object * lean_get_githash(obj_arg) {
     if (void (*hook)(void) = g_githash_read_hook.load(std::memory_order_acquire)) {
         hook();
     } else {
         g_githash_read_unhooked.store(true, std::memory_order_relaxed);
     }
-    return lean_mk_string(LEAN_GITHASH);
+    return lean_mk_string(lean_githash_record);
 }
 
 extern "C" LEAN_EXPORT uint8 lean_internal_has_llvm_backend(obj_arg) {

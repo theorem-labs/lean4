@@ -36,6 +36,9 @@
 #   loaded          T.L's library loads another one, which this machine's loader finds outside the workspace, by the library's
 #                   own DT_RPATH, before it looks in the toolchain's directory (LD_LIBRARY_PATH): compiled here,
 #                   T.L is sent when the service comes on, whose image has its own; so is U, which loads nothing, once
+#   githash         another toolchain with the same compilerDigest and another githash, in an image of its own: T.G, which logs
+#                   the githash, is sent again and logs the new one; T.A, which does not read it, is not sent. With the
+#                   first image, whose `lean` has the other githash, Lake refuses the service, so no result of it counts
 #   refused         the contribution record puts digests into the `.olean`. A toolchain with a changed file, which Lake refuses,
 #                   writes the record too: T.A's outputs have the bytes that the admitted toolchain gives
 #   norecord        a toolchain with no compiler digest writes no record, so other bytes. Its key says so: under the same compiler
@@ -46,7 +49,7 @@ source ../common.sh
 ./clean.sh
 source ../remoteExec/usage-cutoff.sh
 export LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
-: "${CASES=local-service local-cache service edit image service-off tag realpath restore promoted cadical link runner loaded refused norecord}"
+: "${CASES=local-service local-cache service edit image service-off tag realpath restore promoted cadical link runner loaded githash refused norecord}"
 IMAGE1=sha256:$(printf '%064d' 1) IMAGE2=sha256:$(printf '%064d' 2)
 export LAKE_REMOTE_EXEC_TOOLCHAIN=$IMAGE1
 PROBE="$LAKE_REMOTE_EXEC_SYSROOT/bin/lake-test-reads-$$"
@@ -421,6 +424,34 @@ LEAN
   case $why in "no-entry "*) told=yes ;; *) told=no ;; esac
   row loaded "$(is "$(yes sent o3 L) $u $again $told" "yes yes no yes")" \
     "the service on: T.L sent: $(yes sent o3 L); U sent, then again: $u, $again; T.L's decision: $why"
+fi
+
+if want githash; then
+  export LAKE_CACHE_DIR="$W/githash.cache" FAKE_CAS="$W/githash.cas"
+  g1=$(lean --githash) g2=0123456789abcdef0123456789abcdef01234567 two="$W/two-githashes"
+  bash ../usageTwoGithashes/second.sh "$two" "$g2" || row githash 1 "UNKNOWN: no second toolchain"
+  second() { PATH="$two/bin:$PATH" LAKE="$two/bin/lake" LAKE_REMOTE_EXEC_SYSROOT="$two" "$@"; }
+  logged() { grep -oE '"[0-9a-f]{40}"' "$W/$1.out" | tr -d '"' | sort -u | paste -sd' ' -; }  # logged LABEL
+  for n in githash1 githash2 githash3; do
+    make_tree "$W/$n"
+    printf 'import T.A\n/-! Logs the githash of its toolchain. -/\n#eval Lean.githash\ndef g : Nat := a\n' > "$W/$n/T/G.lean"
+  done
+  remote_build g1 "$W/githash1" -v T.G
+  remote_build g2 "$W/githash2" -v T.G
+  row githash "$(is "$(yes sent g1 G) $(logged g1) $(yes sent g2 G) $(logged g2)" "yes $g1 no $g1")" \
+    "(control) T.G sent: $(yes sent g1 G), logs $(logged g1); in a second tree, sent: $(yes sent g2 G), logs $(logged g2)"
+  LAKE_REMOTE_EXEC_TOOLCHAIN=$IMAGE2 second remote_build g3 "$W/githash1" -v T.G
+  row githash "$(is "$(yes sent g3 G) $(logged g3) $(yes sent g3 A)" "yes $g2 no")" \
+    "the other toolchain in the same tree: T.G sent: $(yes sent g3 G), logs $(logged g3); T.A sent: $(yes sent g3 A)"
+  LAKE_REMOTE_EXEC_TOOLCHAIN=$IMAGE2 second remote_build g4 "$W/githash3" -v T.G
+  row githash "$(is "$(logged g4) $(yes sent g4 A)" "$g2 no")" \
+    "and in a new tree with that Lake cache: T.G logs $(logged g4); T.A sent: $(yes sent g4 A)"
+  rm -rf "$W/githash3/.lake"
+  refused=no
+  PATH="$two/bin:$PATH" LAKE="$two/bin/lake" LAKE_CACHE_DIR="$W/githash4.cache" remote_build g5 "$W/githash3" -v T.G || refused=yes
+  row githash "$(is "$refused $(yes grep -q "runs Lean $g1, but this Lake uses Lean" "$W/g5.out") $(logged g5)" "yes yes ")" \
+    "with the first toolchain's image: refused: $refused; T.G logs: $(logged g5)"
+  rm -rf "$two" "$two.digest.log"
 fi
 
 if want refused || want norecord; then

@@ -16,6 +16,14 @@ source ../common.sh
 #   admission  a copy of the toolchain, verified: a core `.olean` edited in place (size kept, its `.qcontrib` kept), then
 #              unchanged sources rebuilt: no module is reused by any route (trace, cache, decision), with reason
 #              `toolchain-unverified`; the same after `bin/lean` is replaced with `cp -p` of itself with one byte changed
+#   lakefiles  a copy of the toolchain with a file of Lake that its manifest does not list, a planted `.olean` in
+#              `lib/lean/Lake` or one whose line was taken out: `lean --verify-toolchain` passes, and Lake refuses the
+#              copy (`toolchain-unverified`, naming the file) and reuses nothing; a record of the toolchain's own build
+#              (`Planted.trace`), which the manifest leaves out by rule, refuses nothing
+#   pack       an update of Lake alone, as it is installed: an archive of Lake's files with the manifest of the
+#              toolchain they come from, laid over a release with an older Lake and no launcher, in its folder
+#              (`over`) or in a new one that then gets the release's other files (`beside`): Lake refuses neither, and
+#              keeps a module
 #   prefixes   the same toolchain copied to two directories: a module that logs `IO.getEnv "LD_LIBRARY_PATH"` compiles
 #              under both (uncacheable), and its twin that reads nothing of the environment keeps under the second
 #   verify     `lean --verify-toolchain` passes on a copy of the toolchain, and fails once one byte of a core `.qcontrib`
@@ -101,6 +109,18 @@ expect_unadmitted() {
   q=$(usage_decision "$WORK/$1.dec" "$2" question 2> /dev/null) || q=
   if [[ $q == "io "*"/$3" ]]; then echo "EXPECT ok: $1: $2's record names $3"
   else fail "$1: $2's record names '$q', not $3"; fi
+}
+# expect_advice NAME unlisted|changed: the warning of the build NAME sends its reader to something that can help. For a
+# file that the manifest does not list, `lean --verify-toolchain` reads the manifest's lines, so it passes and cannot
+# find the fault: the warning must say that instead of asking for a run of it. Each shape must leave the other out, so
+# a message that stops fitting the reason fails here (`unlisted` for the rows below, `changed` for adm1)
+expect_advice() {
+  local yes='checks the files the manifest lists, so it passes here' no='if that fails too, install the toolchain again'
+  [ "$2" = unlisted ] || { yes=$no; no='checks the files the manifest lists, so it passes here'; }
+  grep -qF "$yes" "$WORK/$1.log" ||
+    fail "$1: the warning does not say '$yes': $(grep -m 1 'is not the one Lake verified' "$WORK/$1.log" | cut -c1-240)"
+  ! grep -qF "$no" "$WORK/$1.log" || fail "$1: the warning says '$no' as well"
+  echo "EXPECT ok: $1: the advice of a $2 file"
 }
 # raise_control CACHE: the control of the usage store of CACHE at generation 5, the rest of it, the store's identity among it,
 # as the build that made the store wrote it; `lower_control CACHE` puts that build's control back
@@ -286,6 +306,7 @@ raise_control "$WORK/adm-cache"
 build "$TA" "$WORK/adm" "$WORK/adm-cache" adm1
 if reused adm1; then fail "admission: a module was reused after the core edit"; fi
 expect_unadmitted adm1 T.K lib/lean/Init/Core.olean
+expect_advice adm1 changed
 same_record adm1 T.K "$TA" "$WORK/adm-cache"
 # bin/lean's bytes replaced by those of a copy with one byte changed, its inode and time kept (`cp -p`). An ELF file ends
 # in a zero byte, so the byte written is another, and `cmp` checks that it is
@@ -302,6 +323,90 @@ cp -p "$WORK/lean.copy" "$TA/bin/lean"
 build "$TA" "$WORK/adm" "$WORK/adm-cache" adm3
 if reused adm3; then fail "admission: a module was reused after bin/lean changed"; fi
 expect_unadmitted adm3 T.K bin/lean
+
+echo "# ROW lakefiles"
+TL=$WORK/tc-lakefiles
+copy_toolchain "$TL" || fail "lakefiles: the copy does not verify: $(cat "$WORK/verify-tc-lakefiles.log")"
+pkg "$WORK/lf"
+build "$TL" "$WORK/lf" "$WORK/lf-cache" lf0 LAKE_USAGE_FIRST_QUESTIONS=1 ||
+  fail "lakefiles: the first build failed: $(tail -n 20 "$WORK/lf0.log")"
+# unlist TOOLCHAIN REL: takes the line of the file REL out of TOOLCHAIN's manifest
+unlist() {
+  python3 - "$1/lib/lean/compiler-digest.manifest" "$2" <<'EOF'
+import os, sys
+man, rel = sys.argv[1:]
+lines = open(man).read().split("\n")
+kept = [l for l in lines if l.split("\t")[-1] != rel]
+assert len(kept) == len(lines) - 1, f"{len(lines) - len(kept)} lines name {rel}"
+open(man + ".new", "w").write("\n".join(kept))
+os.replace(man + ".new", man)
+EOF
+}
+# lakefiles_verify NAME: the compiler's own check passes over the copy, so what refuses it is Lake's
+lakefiles_verify() {
+  "$TL/bin/lean" --verify-toolchain > "$WORK/$1.verify" 2>&1 ||
+    fail "$1: UNKNOWN: lean --verify-toolchain refuses the copy itself: $(head -n 2 "$WORK/$1.verify")"
+}
+printf 'x' > "$TL/lib/lean/Lake/Planted.trace"
+lakefiles_verify lf1
+build "$TL" "$WORK/lf" "$WORK/lf-cache" lf1 || fail "lakefiles: the build beside Planted.trace failed"
+if out=$(reused lf1); then echo "EXPECT ok: lf1: with Planted.trace the build reuses a module: $(head -n 1 <<<"$out")"
+else fail "lakefiles: with Planted.trace, which the manifest leaves out by rule, nothing is reused"; fi
+cp "$TL/lib/lean/Lake/Version.olean" "$TL/lib/lean/Lake/Planted.olean"
+lakefiles_verify lf2
+rm -rf "$WORK/lf/.lake/build"
+build "$TL" "$WORK/lf" "$WORK/lf-cache" lf2 || fail "lakefiles: the build with the planted file failed"
+if reused lf2; then fail "lakefiles: a module was reused with a planted file in lib/lean/Lake"; fi
+expect_unadmitted lf2 T.K lib/lean/Lake/Planted.olean
+expect_advice lf2 unlisted
+rm "$TL/lib/lean/Lake/Planted.olean"
+rm -rf "$WORK/lf/.lake/build"
+build "$TL" "$WORK/lf" "$WORK/lf-cache" lf3 || fail "lakefiles: the build without the planted file failed"
+expect lf3 T.K keep
+# Each file with the one that is copied there where the toolchain has none, so that the manifest does not list it. `lake`
+# finds its library in `lib` before the one in `lib/lean`
+for row in lib/lean/Lake/Version.olean: bin/lake: lib/libLake_shared.so:lib/lean/libLake_shared.so \
+    bin/lake-launch:bin/lake; do
+  rel=${row%%:*}; n=lf-$(basename "$rel")
+  copy_toolchain "$TL" || fail "$n: the copy does not verify"
+  if [ ! -e "$TL/$rel" ]; then cp "$TL/${row#*:}" "$TL/$rel"
+  else unlist "$TL" "$rel" || fail "$n: UNKNOWN: the line was not taken out"; fi
+  lakefiles_verify "$n"
+  rm -rf "$WORK/lf/.lake/build"
+  build "$TL" "$WORK/lf" "$WORK/lf-cache" "$n" || fail "$n: the build failed"
+  if reused "$n"; then fail "$n: a module was reused though the manifest leaves out $rel"; fi
+  expect_unadmitted "$n" T.K "$rel"
+  expect_advice "$n" unlisted
+done
+rm -rf "$TL"
+
+echo "# ROW pack"
+PR=$WORK/tc-release PL=$WORK/tc-laid
+(cd "$LEAN_ROOT" && for f in bin/lake bin/lake-launch lib/libLake* lib/lean/libLake* lib/lean/Lake lib/lean/Lake.* \
+    lib/lean/LakeMain.* lib/lean/compiler-digest.manifest; do [ ! -e "$f" ] || echo "$f"; done) > "$WORK/pack.files"
+tar -C "$LEAN_ROOT" -cf "$WORK/pack.tar" -T "$WORK/pack.files"
+for how in over beside; do
+  n=pack-$how
+  copy_toolchain "$PR" || fail "$n: the copy does not verify"
+  python3 ../toolchainTrace/setfile.py "$PR" lib/lean/Lake/Version.olean older
+  if [ -e "$PR/bin/lake-launch" ]; then
+    unlist "$PR" bin/lake-launch || fail "$n: UNKNOWN: the launcher's line was not taken out"
+    rm "$PR/bin/lake-launch"
+  fi
+  "$PR/bin/lean" --verify-toolchain > "$WORK/$n.release" 2>&1 ||
+    fail "$n: UNKNOWN: the release does not verify: $(head -n 2 "$WORK/$n.release")"
+  rm -rf "$PL"
+  if [ "$how" = over ]; then tar -xf "$WORK/pack.tar" -C "$PR"; mv "$PR" "$PL"
+  else mkdir "$PL"; tar -xf "$WORK/pack.tar" -C "$PL"; cp -a --update=none "$PR/." "$PL/"; rm -rf "$PR"; fi
+  "$PL/bin/lean" --verify-toolchain > "$WORK/$n.verify" 2>&1 ||
+    fail "$n: the laid toolchain does not verify: $(head -n 2 "$WORK/$n.verify")"
+  pkg "$WORK/$n"
+  build "$PL" "$WORK/$n" "$WORK/$n-cache" "$n-first" LAKE_USAGE_FIRST_QUESTIONS=1 || fail "$n: the first build failed"
+  rm -rf "$WORK/$n/.lake/build"
+  build "$PL" "$WORK/$n" "$WORK/$n-cache" "$n-again" || fail "$n: the second build failed"
+  expect "$n-again" T.K keep
+done
+rm -rf "$PL" "$WORK/pack.tar"
 
 echo "# ROW prefixes"
 P1=$WORK/tc-p1 P2=$WORK/tc-p2
@@ -700,8 +805,9 @@ else fail "olean: T.K's setup sets importArtsComplete, its closure listed from a
 echo "# ROW entryold"
 # A store entry of version 2 can lack the checks of its library's `needs` files without saying so (`Lake.ReadVerdict.checks`,
 # LINUX-2693): it is refused by the rule `version`, and the module compiles. The workspace's entries written again at
-# version 2 (each under its new name, the index of this Lake's identity pointing at it; an older Lake's own index is of
-# another identity, which holds the version), its outputs emptied: T.K compiles with rule `version`. Control: before that
+# version 2 (each under its new name, the index of this Lake's identity pointing at it; a Lake that wrote version 2 has
+# its index under another identity, and one of version 7 shares this one), its outputs emptied: T.K compiles with rule
+# `version`. Control: before that
 # rewrite, emptied the same way, T.K keeps. The mutant that reads version-2 entries keeps T.K after the rewrite.
 pkg "$WORK/ev"
 build "$LEAN_ROOT" "$WORK/ev" "$WORK/ev-cache" ev0 || fail "entryold: the first build failed: $(tail -n 20 "$WORK/ev0.log")"

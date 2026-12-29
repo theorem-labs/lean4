@@ -10,6 +10,12 @@
 # the layout of an extension's entries since then crashes when it imports them.
 source ../common.sh
 SRC=/scratch/src
+# No build of this commit at /scratch/src: skip, as the two-build pair needs one. Only the missing folder skips; a
+# build that is present but broken, incomplete or of another commit stays a failure at the stage-2 check below.
+if [ ! -f "$SRC/build/release/CMakeCache.txt" ]; then
+  echo "SKIPPED: no build of this commit at /scratch/src/build/release"
+  exit 77
+fi
 A=$SRC/build/release/stage2
 if [ ! -x "$A/bin/lake" ]; then echo "FAILURE: UNKNOWN: no stage 2 at $A"; exit 1; fi
 ROOT=$(mktemp -d /scratch/desconly.XXXXXX)

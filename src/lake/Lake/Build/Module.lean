@@ -1703,6 +1703,7 @@ def ModuleOutputDescrs.resolve
     qcontrib? := ← resolveLocal descrs.qcontrib?
     remote?
     contribSha256? := descrs.contribSha256?
+    githash? := descrs.githash?
     heldEntry? := descrs.heldEntry?
   }
   if Lean.Internal.hasLLVMBackend () then
@@ -1930,6 +1931,7 @@ def Module.recacheOutputArtifacts?
       reads? := ← reads?
       qcontrib? := ← qcontrib?
       contribSha256? := descrs.contribSha256?
+      githash? := descrs.githash?
       heldEntry? := descrs.heldEntry?
     }
   return arts?
@@ -1944,20 +1946,38 @@ where
     else
       return some none
 
-/-- Why outputs of `mod` cannot be reused whose contribution record has the header `head?`: it does not decode, it is
-another module's, or its compile did not write `searchFree` (`Lake.Usage.searchFreeRefusal?`). -/
-def contribHeadRefusal? (mod : Module) (head? : Except String Lean.ModuleUsage.ContribHead) : Option String :=
+/-- The githash that outputs made now get (`ModuleOutputDescrs.githash?`): this toolchain's, if it is known. -/
+def outputsGithash? : JobM (Option String) := do
+  let githash := (← getLeanInstall).githash
+  return if githash.isEmpty then none else some githash
+
+/-- Why outputs that a toolchain of githash `made?` gave cannot be reused under one of githash `now?`, given the header
+of their contribution record: they can hold the githash, and it is not known to be the same. No key says so, since the
+compiler's digest leaves the githash out. They can hold it unless the record shows a complete recording in which the
+process did not read it. -/
+def githashRefusal? (head : Lean.ModuleUsage.ContribHead) (made? now? : Option String) : Option String :=
+  if head.complete && !head.sealedRead && !head.readsGithash then none
+  else if made?.isSome && made? == now? then none
+  else some s!"their compile can have read the toolchain's githash, which was {made?.getD "not recorded"} and is \
+    {now?.getD "not known"}"
+
+/-- Why outputs of `mod` that a toolchain of githash `made?` gave cannot be reused, whose contribution record has the
+header `head?`: it does not decode, it is another module's, its compile did not write `searchFree`
+(`Lake.Usage.searchFreeRefusal?`), or `githashRefusal?`. -/
+def contribHeadRefusal? (mod : Module) (made? now? : Option String)
+    (head? : Except String Lean.ModuleUsage.ContribHead) : Option String :=
   match head? with
   | .error e => some s!"the contribution record stored with them does not decode: {e}"
   | .ok head =>
     if head.module != mod.name then some s!"the contribution record stored with them is of {head.module}"
     else (Lake.Usage.searchFreeRefusal? "the contribution record stored with them" head.searchFree
-      head.searchLoads).map (·.detail)
+      head.searchLoads).map (·.detail) <|> githashRefusal? head made? now?
 
 /-- Why outputs of `mod` cannot be reused whose contribution record has the SHA-256 `contribSha?`
 (`ModuleOutputDescrs.contribSha256?`) and came with them as `file?` (`ModuleOutputDescrs.qcontrib?`, or the one an
-archive unpacked): they name none, that file is not it, or `contribHeadRefusal?`. -/
-def Module.storedContribRefusal? (mod : Module) (contribSha? : Option String) (file? : Option FilePath) :
+archive unpacked), and which a toolchain of githash `made?` gave: they name none, that file is not it, or
+`contribHeadRefusal?`. -/
+def Module.storedContribRefusal? (mod : Module) (contribSha? made? : Option String) (file? : Option FilePath) :
     JobM (Option String) := do
   let some sha := contribSha? >>= Sha256.ofHex?
     | return some "no contribution record is stored with them"
@@ -1968,13 +1988,13 @@ def Module.storedContribRefusal? (mod : Module) (contribSha? : Option String) (f
     let got := sha256Bytes bytes
     unless got == sha do
       return some s!"the contribution record that came with them has SHA-256 {got.hex}, not the {sha.hex} they name"
-    return contribHeadRefusal? mod (Lean.ModuleUsage.Contrib.decodeHead? bytes)
+    return contribHeadRefusal? mod made? (← outputsGithash?) (Lean.ModuleUsage.Contrib.decodeHead? bytes)
 
-/-- Why the outputs in the module's build directory cannot be reused by its saved trace: their contribution record
-(`Module.qcontribFile`) cannot be read, or `contribHeadRefusal?`. -/
-def Module.savedTraceRefusal? (mod : Module) : JobM (Option String) := do
+/-- Why the outputs in the module's build directory, which a toolchain of githash `made?` gave, cannot be reused by its
+saved trace: their contribution record (`Module.qcontribFile`) cannot be read, or `contribHeadRefusal?`. -/
+def Module.savedTraceRefusal? (mod : Module) (made? : Option String) : JobM (Option String) := do
   match ← (Lake.Usage.decodeFileHead mod.qcontribFile Lean.ModuleUsage.Contrib.decodeHead?).toBaseIO with
-  | .ok head? => return contribHeadRefusal? mod head?
+  | .ok head? => return contribHeadRefusal? mod made? (← outputsGithash?) head?
   | .error e => return some s!"no contribution record is stored with them: {e}"
 
 /--
@@ -2844,11 +2864,14 @@ def Module.launchRecords (mod : Module) : RemoteExec.LaunchRecords where
   hashes := remoteLibPath mod "hashes"
 
 /-- Lake's hashes of the outputs of the module's compile that came with its run, each with the digest of the bytes that
-the launcher hashed (`RemoteExec.decodeOutputHashes`): none if the file of them did not come. -/
-def Module.outputHashes (mod : Module) (result : RemoteExec.RunResult) : Array (String × RemoteExec.Digest × Hash) :=
-  match result.fetched.find? (·.rel == mod.launchRecords.hashes) with
-  | some o => (RemoteExec.decodeOutputHashes o.bytes).map fun (rel, digest, n) => (rel, digest, Hash.ofHashable n)
-  | none => #[]
+the launcher hashed (`RemoteExec.decodeOutputHashes`): none if the file of them did not come, or does not have the bytes
+that the result names for it. -/
+def Module.outputHashes (mod : Module) (result : RemoteExec.RunResult) :
+    BaseIO (Array (String × RemoteExec.Digest × Hash)) := do
+  let some o := result.fetched.find? (·.rel == mod.launchRecords.hashes) | return #[]
+  let .ok bytes ← (IO.FS.readBinFile o.file).toBaseIO | return #[]
+  unless bytes.size == o.digest.size && (sha256Bytes bytes).hex == o.digest.hash do return #[]
+  return (RemoteExec.decodeOutputHashes bytes).map fun (rel, digest, n) => (rel, digest, Hash.ofHashable n)
 
 /-- Whether two runs of one service action must give the same output `ext`: the read record and the command times
 differ from run to run, and nothing is compiled against them. -/
@@ -3523,7 +3546,7 @@ def Module.restorePromoted? (mod : Module) (s : RemoteSession) (grant : Recordab
   -- a held keep's promotion hands out outputs the service holds; the local files are replaced, so they prove nothing
   if arts.heldEntry?.isSome && out.usageKeep?.isSome then
     unless ← mod.confirmHeld record arts.descrs (mapped? := some arts) do return none
-  if let some why ← mod.storedContribRefusal? arts.contribSha256? (arts.qcontrib?.map (·.path)) then
+  if let some why ← mod.storedContribRefusal? arts.contribSha256? arts.githash? (arts.qcontrib?.map (·.path)) then
     logVerbose s!"{mod.name}: the cached promotion is not reused: {why}"
     return none
   if (← cachedReadsRefusal? handed (arts.reads?.map (·.path))).isSome then return none
@@ -3823,6 +3846,7 @@ def Module.keepOutputs? (mod : Module) (isModule postponesCompile : Bool) (saved
     let arts ← mod.computeArtifacts isModule postponesCompile
     return some {arts with
       contribSha256? := descrs.contribSha256?
+      githash? := descrs.githash?
       heldEntry? := descrs.heldEntry?
     }
 
@@ -4150,21 +4174,23 @@ def usageAdmission : JobM (Option (FilePath × String)) := do
 The saved trace of `mod`, `saved`, as the build's reuse routes may take it (C4): none when the toolchain is not
 admitted (`usageAdmission`), so that nothing replays; none when the contribution record stored beside its outputs has no
 `searchFree` (`Module.savedTraceRefusal?`): its compile may have loaded an import through the search path, so its
-outputs are reused by no route; none when a keep wrote it (`SavedTrace.usageKeep?`) under a store, a generation or a
-control state other than the ones this build read (`usageKeepCurrent`), so that the module goes to the decision again.
+outputs are reused by no route; none when they can hold the githash of another toolchain (`githashRefusal?`); none when
+a keep wrote it (`SavedTrace.usageKeep?`) under a store, a generation or a control state other than the ones this build
+read (`usageKeepCurrent`), so that the module goes to the decision again.
 -/
 def usableTrace (mod : Module) (saved : SavedTrace) : JobM SavedTrace := do
   if (← usageAdmission).isSome then return .missing
-  let name? := saved.moduleOutputDescrs?.bind (·.heldEntry?)
+  let descrs? := saved.moduleOutputDescrs?
+  let name? := descrs?.bind (·.heldEntry?)
   unless ← heldKeepUsable name? saved.usageKeep? saved.remote? do return .missing
   if saved matches .ok _ then
-    if let some why ← mod.savedTraceRefusal? then
+    if let some why ← mod.savedTraceRefusal? (descrs?.bind (·.githash?)) then
       logVerbose s!"{mod.name}: its outputs are not reused by their saved trace: {why}"
       return .missing
   unless ← usageKeepCurrent saved.usageKeep? do return .missing
   -- A held keep replays, and if this build acts, it asks the service for its held outputs (`confirmHeldFiles`)
   if name?.isSome && saved.usageKeep?.isSome then
-    let (some record, some descrs) := (saved.remote?, saved.moduleOutputDescrs?) | return .missing
+    let (some record, some descrs) := (saved.remote?, descrs?) | return .missing
     unless ← mod.confirmHeld record descrs (standing := true) do return .missing
   return saved
 
@@ -4354,9 +4380,6 @@ public def Module.outputPartFile? (mod : Module) : String → Option FilePath
 def serviceEntryFile (store : Lake.Usage.Store) (name : Lake.Usage.EntryName) : FilePath :=
   store.root / "service" / name.hex
 
-def retiredHeldEntryReason (name : Sha256) : Lake.Usage.Reason :=
-  {rule := .heldRecords, detail := s!"the service outputs of usage entry {name.hex} were lost"}
-
 /--
 The record of the service compile that made the store entry `name`, `entry` (`Module.recordEntry` wrote it beside the
 entry), whose required output blobs are all in the store, so that the importers of the kept module take its outputs by
@@ -4476,7 +4499,7 @@ def Module.keepFromStore (mod : Module) (presetup : ModulePreSetup) (depTrace : 
   let store := (← getBuildContext).usage.store
   let refuse {α : Type} (detail : String) : Except Lake.Usage.Reason α :=
     .error {rule := .storeUnreadable, detail := s!"usage entry {name.hex}: {detail}"}
-  if ← heldEntryRetired (some name) then return .error (retiredHeldEntryReason name)
+  if ← heldEntryRetired (some name) then return .error (Lake.Usage.retiredHeldEntryReason name)
   let service? ← match ← mod.heldStoreEntry? store name entry presetup with
     | .ok service => pure service
     | .error reason => return .error reason
@@ -4488,7 +4511,7 @@ def Module.keepFromStore (mod : Module) (presetup : ModulePreSetup) (depTrace : 
     | some file, some h => some (file, h)
     | _, _ => none
   let restored ← mod.withPublicationLock do
-    if ← heldEntryRetired (some name) then return .error (retiredHeldEntryReason name)
+    if ← heldEntryRetired (some name) then return .error (Lake.Usage.retiredHeldEntryReason name)
     removeFileIfExists mod.traceFile
     mod.clearOutputArtifacts
     mod.clearOutputHashes
@@ -4528,6 +4551,7 @@ def Module.keepFromStore (mod : Module) (presetup : ModulePreSetup) (depTrace : 
         (remote? := service?.map (·.1)) (held := (service?.map (·.2)).getD {})
       let arts := {arts with
         contribSha256? := some entry.contrib.hex
+        githash? := ← outputsGithash?
         heldEntry? := service?.map (fun _ => name)
       }
       let line ← match ← appendDecision record with
@@ -4573,6 +4597,42 @@ inductive DecideOutcome where
   | compile (spec? : Option Lake.Usage.CompileSpec)
 
 /--
+Makes the output `file` the artifact cache's entry of `descr` when it is not, as `restoreArtifact` relinks a
+file: it hard-links the entry at a private temporary name (`uniqueTmpPath`), then renames that link to `file` if `file`
+and then the link hash to `descr.hash`. Otherwise, and on any error, `file` stays as it is; a failed rename is logged at
+the verbose level. The caller holds the module's publication lock (`Module.stampOutputDescrs`, `Module.publishKept`), so
+that no other build publishes between the hash of `file` and the rename.
+-/
+def linkCacheEntry (cache : Cache) (descr : ArtifactDescr) (file : FilePath) : JobM Unit := do
+  let entry := cache.artifactDir / descr.relPath
+  unless (← (file.isSameFile entry).toBaseIO) matches .ok false do return
+  let tmp ← uniqueTmpPath file
+  let .ok _ ← (IO.FS.hardLink entry tmp).toBaseIO | return
+  let hashes (path : FilePath) : BaseIO Bool := do
+    return (← (computeBinFileHash path).toBaseIO).toOption == some descr.hash
+  -- The link, not the entry's path: another process may replace the entry after the link
+  let holds ← withBuildSlot do
+    if (← hashes file) then hashes tmp else pure false
+  holdOutputStep (file.fileName.getD "") "relink"
+  if holds then
+    let link? ← fileId? tmp
+    match (← (IO.FS.rename tmp file).toBaseIO) with
+    | .ok _ =>
+      -- A write into the entry since `hashes` that put the size and the modification time back shows in no later stat:
+      -- the rename renewed the status-change time. Without the file, the module gets no stamp and is restored again,
+      -- and without its stat, the entry is read then
+      let still ← withBuildSlot do return (← hashes file)
+      unless still do
+        if link?.isSome && (← fileId? file) == link? then
+          logWarning s!"{file}: another program changed its cache entry while Lake linked it, so Lake removed the file; \
+            the next build restores it"
+          discard <| (removeFileIfExists (entryStatFile entry)).toBaseIO
+          discard <| (removeFileIfExists file).toBaseIO
+      return
+    | .error e => logVerbose s!"could not relink {file} to its cache entry, keeping the file: {e}"
+  discard <| (removeFileIfExists tmp).toBaseIO
+
+/--
 Publishes a keep's outputs by input hash, as a compile's are (C4, task 1.14): each part the entry lists is checked on
 disk against the SHA-256 the entry gives it (`parts`); then the parts are saved to Lake's cache
 (`Module.cacheOutputArtifacts`), and the outputs go to the write-back queue of the shared remote cache, if it is on, and
@@ -4603,9 +4663,16 @@ def Module.publishKept (mod : Module) (presetup : ModulePreSetup) (depTrace : Bu
   if let some record := arts.remote? then
     let cache ← getLakeCache
     let restore ← mod.pkg.restoreAllArtifacts
+    -- Where the package restores its artifacts, a record becomes a link of its cache entry now, not in the next build
+    -- (`Module.stampOutputDescrs`): many modules share the entry of a read record, whose status each new link changes,
+    -- and the next build reads every record. The file is another object after that, so none is stored with the hash
     let save (file : FilePath) (art? : Option Artifact) : JobM (Except String (Option Artifact)) := do
       let some art := art? | return .ok none
-      return (← cache.saveArtifactIfMatches file (some art.hash) art.ext (useLocalFile := restore) (pin := .link)).map some
+      match ← cache.saveArtifactIfMatches file (some art.hash) art.ext (useLocalFile := restore) (pin := .link) with
+      | .error why => return .error why
+      | .ok saved =>
+        if restore then linkCacheEntry cache saved.descr file
+        return .ok (some {saved with id? := none, state? := none})
     -- The outputs that are here, not at the service alone, each with the bytes that the record gives it
     for (ext, file) in mod.requiredOutputFiles presetup.isModule presetup.postponeCompile do
       let some art := arts.find? ext | continue
@@ -4633,7 +4700,8 @@ def Module.publishKept (mod : Module) (presetup : ModulePreSetup) (depTrace : Bu
       logVerbose s!"{mod.name}: kept; no cache mapping: {file} could not be read: {e}"
       return arts
   let cached ← mod.cacheOutputArtifacts presetup.isModule (← mod.pkg.restoreAllArtifacts) presetup.postponeCompile
-  let cached := {cached with contribSha256? := arts.contribSha256?, ltar? := arts.ltar?}
+  let cached := {cached with
+    contribSha256? := arts.contribSha256?, githash? := arts.githash?, ltar? := arts.ltar?}
   if cached.cacheSkipped then
     logVerbose s!"{mod.name}: kept; no cache mapping: Lake's cache cannot hold its outputs"
     return cached
@@ -4755,8 +4823,8 @@ compile's identity needs the manifest that the admission read; else rule `bindin
 identity (`Module.usageSpec`). Neither has an identity (`Lake.Usage.refuseUnidentified`). For a module that goes to the
 build service, `pin?` is the runtime the build pinned for its compiles there, so that a keep takes only an entry of that
 runtime. On both routes a keep takes only an entry whose compile read no file that this build would not hand it
-(`handedDecideFiles`). An entry whose service outputs were lost is not kept (`heldEntryRetired`), and neither is one of a
-`module` file over a marked module that its compile does not load (`Lake.Usage.checkBelow`). It writes nothing.
+(`handedDecideFiles`). An entry whose service outputs were lost is not kept (`Lake.Usage.refuseKeep?`), and neither is
+one of a `module` file over a marked module that its compile does not load (`Lake.Usage.checkBelow`). It writes nothing.
 -/
 def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Option ServiceRuntimePin := none) :
     JobM (Option Lake.Usage.CompileSpec × Lake.Usage.Verdict × Lake.Usage.DecisionRecord × Lake.Usage.DeltaOut) := do
@@ -4788,9 +4856,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
     (out? := some out)
   if let .keep name := verdict then
     let refused? : Option Lake.Usage.Reason ← do
-      if (← getLakeEnv).usageKeepOff then
-        pure <| some {rule := .keepOff, detail := s!"usage entry {name.hex} would be kept, but LAKE_USAGE_KEEP is off"}
-      else if ← heldEntryRetired (some name) then pure <| some (retiredHeldEntryReason name)
+      if let some reason ← Lake.Usage.refuseKeep? store name (← getLakeEnv).usageKeepOff then pure (some reason)
       else if !presetup.isModule then pure none
       else if let .ok adm := admission then
         let ws ← getWorkspace
@@ -4802,11 +4868,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
           | .error reason => some reason
       else pure none
     if let some reason := refused? then
-      return (some spec, .compile reason,
-        {record with
-          verdict := some "compile", rule := some reason.rule, provider := reason.provider?, entry := none,
-          compile := none},
-        {(← out.get) with kept? := none})
+      return (some spec, .compile reason, record.refused reason, {(← out.get) with kept? := none})
   return (some spec, verdict, record, ← out.get)
 
 /--
@@ -4825,7 +4887,7 @@ def Module.decideModule (mod : Module) (presetup : ModulePreSetup) (depTrace : B
   match verdict with
   | .keep name =>
     let refuse (reason : Lake.Usage.Reason) : JobM DecideOutcome := do
-      noteDecision {record with verdict := some "compile", rule := some reason.rule, entry := none, compile := none}
+      noteDecision (record.refused reason)
       logVerbose s!"Compiling {mod.name}: {reason.render}"
       return .compile spec?
     -- A keep is stamped with the store identity and control generation it was decided under (C4): a control that
@@ -5153,6 +5215,11 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
       pure closure
   let some tc := (← (ctx.usage.toolchain.atomically get : BaseIO _)).bind (·.toOption) | return
   if (← (ctx.usage.storeUnwritable.atomically get : BaseIO _)).isSome then return
+  -- The entry names the build that writes it, read here, where the build still runs
+  let build ← Internal.runningBuildId
+  if build.isNone then
+    logVerbose s!"{mod.name}: no store entry: no build runs that it could name"
+    return
   -- A store that cannot be written fails no compile: its first failure is kept for the build's one warning at its end
   -- (`settleBuild`), and no entry is written from then on (`writeUsageEntries`, from each checkpoint)
   let replaced ← IO.mkRef false
@@ -5197,7 +5264,7 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
           (ReadCheck.toJsonSet (verdict.checks.map (·.rooted (store.readRoots spec))))).toUTF8 :
         IO (Option Sha256))
       times := ← times?.mapM (putChecked "qtimes" mod.qtimesFile.toString), commands := none
-      outputs, toolchain := tc.githash, compiler := tc.compilerDigest, writer := "lake", commit := none
+      outputs, toolchain := tc.githash, compiler := tc.compilerDigest, writer := "lake", build, commit := none
       createdAt := ← utcNowText
     }
   let put : IO Lake.Usage.Entry := do
@@ -5782,6 +5849,7 @@ def Module.buildLean
         oleanServer? := art? mod.oleanServerFile, oleanPrivate? := art? mod.oleanPrivateFile
         irSig? := art? mod.irSigFile, ir? := art? mod.irFile, c? := art? mod.cFile, bc? := art? mod.bcFile
         reads? := art? mod.readsFile, qcontrib? := art? mod.qcontribFile, contribSha256? := contribSha?.map (·.hex)
+        githash? := ← outputsGithash?
       }
     catch e =>
       -- A compile that fails before its publication removes nothing: the outputs in place are the last publication's,
@@ -5819,7 +5887,8 @@ def Module.cacheCompiledArtifacts (mod : Module) (presetup : ModulePreSetup) (ma
   if saved.restorable then
     let cached ← mod.cacheOutputArtifacts presetup.isModule useLocalFile presetup.postponeCompile
     let trace ← readTraceFile mod.traceFile
-    let arts := {cached with contribSha256? := trace.moduleOutputDescrs? >>= (·.contribSha256?)}
+    let descrs? := trace.moduleOutputDescrs?
+    let arts := {cached with contribSha256? := descrs? >>= (·.contribSha256?), githash? := descrs? >>= (·.githash?)}
     return (arts.cacheIfMade (some made), trace)
   else
     let arts ← mod.computeArtifacts presetup.isModule presetup.postponeCompile
@@ -6013,7 +6082,7 @@ def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
     (heldFiles : Lake.Usage.DecideFiles := .disk) : JobM ModuleOutputArtifacts := do
   let contribSha? : Option Sha256 ←
     if ← mod.qcontribFile.pathExists then some <$> sha256File mod.qcontribFile else pure none
-  let arts := {arts with contribSha256? := contribSha?.map Sha256.hex}
+  let arts := {arts with contribSha256? := contribSha?.map Sha256.hex, githash? := ← outputsGithash?}
   if arts.untraced then
     removeFileIfExists mod.qkeysFile
     return arts
@@ -6402,7 +6471,7 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
   let retraced ← mod.retraceInputs handedOnly s
   let held ← if s.cfg.lazy && !needsArchive && retraced.isOk && req.records then
       match ← mod.heldOutputHashes s record (retraced.toOption.getD presetup.trace).hash .missing
-          (made := mod.outputHashes result) (rerunLost := false) with
+          (made := ← mod.outputHashes result) (rerunLost := false) with
       | .error e => return .error e
       | .ok held => pure (held.getD {})
     else pure {}
@@ -6952,6 +7021,26 @@ structure RemoteBuild where
 
 instance : ToOutputJson RemoteBuild := ⟨(ToOutputJson.toOutputJson ·.arts)⟩
 
+/--
+The request `params` of the module's own compile (`Module.buildRemote`) with each part of its outputs in
+`fetchOutputs` as well, where this build puts every part in place (`LAKE_REMOTE_EXEC_LAZY=0`): the parts come with the
+run, over the connection that the proxy has open to the store, so that a module whose result is stored starts one
+process in all and none for each part. Where outputs stay on the service (lazy), only Lake's records come with the run,
+and a part that a reader needs is fetched then. The set is no part of the action: `fetchOutputs` becomes the client's
+`--download_regex` (`Reclient.runStaged`), which the action's key does not hold, so a result that another Lake stored
+is still this action's.
+
+A promotion's and a replay's requests (`Module.promoteUnder`, `Module.replayServiceRecord`) take the parts they need
+from the record, and many of them have the outputs already: they keep the records alone.
+-/
+def Module.fetchingParts (mod : Module) (s : RemoteSession) (params : Json) : Json := Id.run do
+  if s.cfg.lazy then return params
+  let outs := (params.getObjValAs? (Array String) "outputs").toOption.getD #[]
+  let fetched := (params.getObjValAs? (Array String) "fetchOutputs").toOption.getD #[]
+  let parts := outs.filter fun rel => !fetched.contains rel &&
+    mod.remoteOutputFiles.any fun (name, ext, _) => name == rel && (mod.outputPartFile? ext).isSome
+  return params.setObjVal! "fetchOutputs" (toJson (fetched ++ parts))
+
 /-- For `Module.buildRemote`, which is `partial`. -/
 instance : Nonempty (JobK ρ RemoteBuild) := ⟨error "no service build"⟩
 
@@ -6995,10 +7084,14 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
   let pos ← getLogPos
   outcome.set (.error "request")
   let request ← IO.mkRef ({} : ModuleRequestInputs)
+  -- What the runs of this build action brought with them, so that the files of those that nothing places go
+  let parked ← IO.mkRef (#[] : Array RemoteExec.FetchedOutput)
   let runRequest (skip : Bool) : JobK ρ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
     -- In `runRetryingLost`'s monad, `JobK` here: the request's wait for its imports holds no worker (`settleImports`)
     let answer ← runRetryingLost s fun byPath => do
       let answer ← mod.serviceRequest presetup s setup? req (concurrent := true) (inputs? := some request) byPath
+      -- The outputs of the module's own compile come with its run where this build puts them all in place
+      let answer := answer.map fun (params, inputs) => (mod.fetchingParts s params, inputs)
       -- With `noCache` (the unpinned compile after the runtime bound) the compile neither reads nor fills the action
       -- cache (the probe's form)
       let answer := if noCache then
@@ -7009,25 +7102,39 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
         answer.map fun (params, inputs) => (params.setObjVal! "skipCacheLookup" (true : Json), inputs)
       else answer
     match answer with
-    | .ok answer => pure answer
+    | .ok (epoch, r) =>
+      if let .ok result := r then parked.modify (· ++ result.fetched)
+      pure (epoch, r)
     | .error e => e.leave s outcome attempt pos
-  let (runEpoch, r) ← runRequest skipCache
-  -- A failure of the action cache; a success is judged below, once its records are here. One that a pinned runtime
-  -- refused is neither: the job pins again
-  let staleFailure ← match r with
-    | .ok result => if result.exitCode == 0 || (pin?.isSome && result.exitCode == 78) then pure false else
-        mod.staleResult s result (← request.get).handed
-    | .error _ => pure false
-  let (runEpoch, r) ← if staleFailure then runRequest true else pure (runEpoch, r)
-  let result ← match r with
-    | .ok r => pure r
-    | .error e => leaveRunError s outcome attempt pos runEpoch mod.name.toString recordRemoteModule e
-  -- A compile under another runtime than the pinned one, or one whose own code exited with 78: nothing of it is
-  -- published, and the job pins again (`Module.fetchRemote`)
-  if let (some _, some repin) := (pin?, attempt.repin?) then
-    if result.exitCode == 78 then
-      repin.set true
-      throw pos
+  let dropParked : JobK ρ Unit := do
+    for o in ← parked.swap #[] do discard <| (IO.FS.removeFile o.file).toBaseIO
+  -- Until the module's own work below takes the run's result, whose `finally` removes the files that it did not place,
+  -- each way out removes them: a stale result's run, a repin, a failure or a throw
+  let taken ← IO.mkRef false
+  let result ← do
+    try
+      let (runEpoch, r) ← runRequest skipCache
+      -- A failure of the action cache; a success is judged below, once its records are here. One that a pinned runtime
+      -- refused is neither: the job pins again
+      let staleFailure ← match r with
+        | .ok result => if result.exitCode == 0 || (pin?.isSome && result.exitCode == 78) then pure false else
+            mod.staleResult s result (← request.get).handed
+        | .error _ => pure false
+      if staleFailure then dropParked
+      let (runEpoch, r) ← if staleFailure then runRequest true else pure (runEpoch, r)
+      let result ← match r with
+        | .ok r => pure r
+        | .error e => leaveRunError s outcome attempt pos runEpoch mod.name.toString recordRemoteModule e
+      -- A compile under another runtime than the pinned one, or one whose own code exited with 78: nothing of it is
+      -- published, and the job pins again (`Module.fetchRemote`)
+      if let (some _, some repin) := (pin?, attempt.repin?) then
+        if result.exitCode == 78 then
+          repin.set true
+          throw pos
+      taken.set true
+      pure result
+    finally
+      unless ← taken.get do dropParked
   let counted ← IO.mkRef result.cached
   let replaced ← IO.mkRef false
   try
@@ -7121,7 +7228,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
     mod.registerServiceReplay s record (pure presetup) req
     let held ← if s.cfg.lazy then do
         let inputHash := ((← mod.retraceInputs presetup s).toOption.map (·.hash)).getD (← getTrace).hash
-        match ← mod.heldOutputHashes s record inputHash savedTrace (made := mod.outputHashes result) with
+        match ← mod.heldOutputHashes s record inputHash savedTrace (made := ← mod.outputHashes result) with
         | .ok hashes? => pure (hashes?.getD {})
         | .error e => e.leave s outcome attempt pos
       else pure {}
@@ -7131,7 +7238,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
         (files.filterMap fun (ext, file, o) =>
           if (mod.outputPartFile? ext).isNone || retained.any (·.1 == ext) then none
           else some (o.digest, file, o.executable))
-        (inAction? := some (outcome, attempt, pos)) do
+        (inAction? := some (outcome, attempt, pos)) (fetched := result.fetched) do
       remoteUnavailable s outcome attempt pos (← remoteEpoch)
         s!"the build service did not supply {mod.name}'s outputs"
     let (checked, _) ← checkServiceOutputs s mod.pkg mod.name.toString files
@@ -7160,13 +7267,15 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
             (locked := true) do
           error s!"{mod.name}: the build service did not supply its untraced outputs"
         let localArts ← mod.computeArtifacts presetup.isModule presetup.postponeCompile (remote? := some record)
-        pure {localArts with untraced := true, contribSha256? := arts.contribSha256?}
+        pure {localArts with
+          untraced := true, contribSha256? := arts.contribSha256?, githash? := arts.githash?}
       else pure arts
     mod.clearRecordRejection s record
     return {arts, record, outcome := run, depTrace, log, recordable? := grant?}
   finally
     -- A result that another run replaced is not the module's: that run counted
     if (← attempt.why.get).isNone && !(← replaced.get) then recordRemoteModule (← counted.get)
+    dropParked
 
 /--
 Whether outputs go to the service, given the record of those that the caller would use and whether they come from an
@@ -7200,6 +7309,7 @@ def Module.replayHeld? (mod : Module) (presetup : ModulePreSetup) (savedTrace : 
   let arts ← mod.computeArtifacts presetup.isModule presetup.postponeCompile (remote? := some record) (held := hashes)
   return some {(arts.withObjs objs) with
     contribSha256? := descrs.contribSha256?
+    githash? := descrs.githash?
     heldEntry? := descrs.heldEntry?
   }
 
@@ -7336,6 +7446,7 @@ def Module.fetchRemote (mod : Module) (presetup : ModulePreSetup) (keyPin? : Opt
               return some {(arts.withObjs objs).cacheIfMade savedTrace.moduleOutputDescrs? with
                 fromRemoteCache := savedTrace.fromRemoteCache
                 contribSha256? := savedTrace.moduleOutputDescrs?.bind (·.contribSha256?)
+                githash? := savedTrace.moduleOutputDescrs?.bind (·.githash?)
                 heldEntry? := savedTrace.moduleOutputDescrs?.bind (·.heldEntry?)
               }
       unless noRestore do
@@ -7512,6 +7623,7 @@ def Module.outputArtifacts (mod : Module) (descrs : ModuleOutputDescrs) (mtime :
     reads? := ← descrs.reads?.mapM (art · mod.readsFile)
     qcontrib? := ← descrs.qcontrib?.mapM (art · mod.qcontribFile)
     contribSha256? := descrs.contribSha256?
+    githash? := descrs.githash?
     heldEntry? := descrs.heldEntry?
   }
 
@@ -7596,42 +7708,6 @@ def hashFilesHold (files : Array (ArtifactDescr × FilePath × IO.FS.Metadata)) 
 def isCacheEntry (cache : Cache) (descr : ArtifactDescr) (m : IO.FS.Metadata) : BaseIO Bool := do
   let .ok e ← (cache.artifactDir / descr.relPath).metadata.toBaseIO | return false
   return m.device == e.device && m.inode == e.inode
-
-/--
-Makes the output `file` the artifact cache's entry of `descr` when it is not, as `restoreArtifact` relinks a
-file: it hard-links the entry at a private temporary name (`uniqueTmpPath`), then renames that link to `file` if `file`
-and then the link hash to `descr.hash`. Otherwise, and on any error, `file` stays as it is; a failed rename is logged at
-the verbose level. The caller holds the module's publication lock (`Module.stampOutputDescrs`), so that no other build
-publishes between the hash of `file` and the rename.
--/
-def linkCacheEntry (cache : Cache) (descr : ArtifactDescr) (file : FilePath) : JobM Unit := do
-  let entry := cache.artifactDir / descr.relPath
-  unless (← (file.isSameFile entry).toBaseIO) matches .ok false do return
-  let tmp ← uniqueTmpPath file
-  let .ok _ ← (IO.FS.hardLink entry tmp).toBaseIO | return
-  let hashes (path : FilePath) : BaseIO Bool := do
-    return (← (computeBinFileHash path).toBaseIO).toOption == some descr.hash
-  -- The link, not the entry's path: another process may replace the entry after the link
-  let holds ← withBuildSlot do
-    if (← hashes file) then hashes tmp else pure false
-  holdOutputStep (file.fileName.getD "") "relink"
-  if holds then
-    let link? ← fileId? tmp
-    match (← (IO.FS.rename tmp file).toBaseIO) with
-    | .ok _ =>
-      -- A write into the entry since `hashes` that put the size and the modification time back shows in no later stat:
-      -- the rename renewed the status-change time. Without the file, the module gets no stamp and is restored again,
-      -- and without its stat, the entry is read then
-      let still ← withBuildSlot do return (← hashes file)
-      unless still do
-        if link?.isSome && (← fileId? file) == link? then
-          logWarning s!"{file}: another program changed its cache entry while Lake linked it, so Lake removed the file; \
-            the next build restores it"
-          discard <| (removeFileIfExists (entryStatFile entry)).toBaseIO
-          discard <| (removeFileIfExists file).toBaseIO
-      return
-    | .error e => logVerbose s!"could not relink {file} to its cache entry, keeping the file: {e}"
-  discard <| (removeFileIfExists tmp).toBaseIO
 
 /--
 Removes the module's output at `path`, which a check read as other bytes than the ones that `descrs`, the description of
@@ -8079,7 +8155,8 @@ where
           let some record := hit.remote? | return false
           -- the restore below replaces local files whose bytes differ, so a local file proves nothing
           unless ← mod.confirmHeld record arts.descrs (mapped? := some arts) do return false
-        if let some why ← mod.storedContribRefusal? arts.contribSha256? (arts.qcontrib?.map (·.path)) then
+        let why? ← mod.storedContribRefusal? arts.contribSha256? arts.githash? (arts.qcontrib?.map (·.path))
+        if let some why := why? then
           logVerbose s!"{mod.name}: the outputs Lake's cache holds for its input are not reused: {why}"
           return false
         if let some why ← cachedReadsRefusal? (← handed) (arts.reads?.map (·.path)) then
@@ -8154,7 +8231,8 @@ where
         (← usageKeepCurrent savedTrace.usageKeep?)
       let refusal? ← if current then do
           let archivedReads? := if ← mod.readsFile.pathExists then some mod.readsFile else none
-          let why? ← mod.storedContribRefusal? (descrs?.bind (·.contribSha256?)) (some mod.qcontribFile)
+          let why? ← mod.storedContribRefusal? (descrs?.bind (·.contribSha256?)) (descrs?.bind (·.githash?))
+            (some mod.qcontribFile)
           if why?.isSome then pure why? else cachedReadsRefusal? (← handed) archivedReads?
         else pure (some "the archive's held usage entry is unavailable, or its keep is of another store, generation or Lake")
       if let some why := refusal? then
@@ -8175,6 +8253,7 @@ where
         if (← mod.pkg.isArtifactCacheWritable) then
           let arts := {(← mod.cacheOutputArtifacts presetup.isModule restoreAll presetup.postponeCompile) with
             contribSha256? := arts.contribSha256?
+            githash? := arts.githash?
             heldEntry? := arts.heldEntry?
           }
           -- Note: Cache service metadata is not preserved on an output update because it would
@@ -8612,7 +8691,8 @@ where
       (← usageKeepCurrent savedTrace.usageKeep?)
     let refusal? ← if current then do
         let archivedReads? := if ← mod.readsFile.pathExists then some mod.readsFile else none
-        let why? ← mod.storedContribRefusal? (descrs?.bind (·.contribSha256?)) (some mod.qcontribFile)
+        let why? ← mod.storedContribRefusal? (descrs?.bind (·.contribSha256?)) (descrs?.bind (·.githash?))
+          (some mod.qcontribFile)
         if why?.isSome then pure why? else cachedReadsRefusal? (← mod.setupLoads presetup) archivedReads?
       else pure (some "the archive's held usage entry is unavailable, or its keep is of another store, generation or Lake")
     if let some why := refusal? then

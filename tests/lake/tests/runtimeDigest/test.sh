@@ -19,6 +19,8 @@
 # - a startup file whose stamp moves during the compile makes the sweep fail;
 # - a compile that writes a key record beside its read record scans its mappings once at its end, for the read record,
 #   which holds both of those libraries; without a read record the key record says that a mapping changed.
+# - a compile whose last scan can list no mapping, neither by the query nor by the text (`NoMaps.c`), after its plugin
+#   loaded a library no scan has seen, says so by one `mapping` row that matched no file, so it gets no key;
 # - the plugin's rows are the same whether each scan finds new mappings by the kernel's `PROCMAP_QUERY` or by the text
 #   of `/proc/self/maps` (`LEAN_RUNTIME_MAPS=text`), and a planted query that reports none of them fails the checks. Below
 #   the libraries the query asks for executable mappings alone (`chosen_addresses_end`): the rows of a compile that maps
@@ -49,6 +51,7 @@ LIBM=$(ldd "$(lean --print-prefix)/bin/lean" | awk '$1 == "libm.so.6" {print $3}
 echo "libm: $LIBM"
 test_exp -f "$LIBM"
 cp "$LIBM" lib/libm.so.6
+chmod u+w lib/libm.so.6  # a copy from the Nix store is read-only, and the test changes it in place
 D2=$(LD_LIBRARY_PATH=$PWD/lib digest)
 echo "with the copy: $D2"
 test_exp "$D2" != "$D1"
@@ -274,3 +277,23 @@ test_exp "${ALONE/"$CHANGED"/}" != "$ALONE"
 MATCHED=$(keys matched "")
 echo "alone, every library in place: $MATCHED"
 test_exp "${MATCHED/"$CHANGED"/}" = "$MATCHED"
+
+# The last scan of a compile under a preload that then fails every open of `/proc/self/maps`: the library the plugin's
+# initializer loaded is in no row, so the record must say by an unmatched mapping that it does not know what was loaded.
+# The same preload without that library lists every mapping (the control)
+cc -shared -fPIC -o lib/libnomaps.so ../NoMaps.c -ldl
+unlisted() {  # unlisted NAME [VAR=VALUE...]: counts the rows of the plugin, of the library and of no file
+  local name=$1
+  shift
+  env LEAN_READ_RECORD_FULL=1 LD_PRELOAD="$PWD/lib/libnomaps.so" "$@" \
+    lean --plugin=lib/libplugin.so --reads="$name.json" Keys.lean
+  python3 - "$name.json" "$PWD/lib" <<'EOF'
+import json, os, sys
+lib = os.path.realpath(sys.argv[2])
+rows = json.load(open(sys.argv[1]))["reads"]
+of = lambda name: sum(e[1] == "dlopen" and e[0] == f"{lib}/{name}" and e[7] != "" for e in rows)
+print(f"plugin {of('libplugin.so')} library {of('liblazy.so')} unmatched {sum(e[1] == 'mapping' for e in rows)}")
+EOF
+}
+test_exp "$(unlisted listed)" = "plugin 1 library 0 unmatched 0"
+test_exp "$(unlisted unlisted RUNTIME_TEST_LAZY="$PWD/lib/liblazy.so")" = "plugin 1 library 0 unmatched 1"

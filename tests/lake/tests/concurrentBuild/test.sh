@@ -10,7 +10,7 @@ export LAKE_ARTIFACT_CACHE=true
 # just before, and removes the directory after the compile.
 wait_for_slow() {
   for _ in $(seq 600); do
-    compgen -G '.lake/build/stage/Test.Slow.*/Slow.setup.json' > /dev/null && return 0
+    glob_exists '.lake/build/stage/Test.Slow.*/Slow.setup.json' && return 0
     sleep 0.1
   done
   return 1

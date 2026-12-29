@@ -42,6 +42,15 @@ jobs:
       CXX: c++
       MACOSX_DEPLOYMENT_TARGET: 11.0
     steps:
+      # A hosted Linux runner has about 14 GiB free, less than the build and the Lake tests write.
+      - name: Free Disk Space
+        if: runner.os == 'Linux' && matrix.test
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost || true
+          df -h /
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
         if: runner.os == 'Linux' && !matrix.cmultilib
@@ -279,6 +288,18 @@ jobs:
           fi
           cargo --version  # fails step if not found
           make -C build/$TARGET_STAGE nanoda con-ron
+      # The three builds above run the stdlib's `lake build` again after `compiler_digest` stamped every `.olean` header in
+      # place. Lake then builds once more each module whose outputs the stamp changed, and the new outputs carry no stamp:
+      # the tests refuse the toolchain, and the installed toolchain does not verify. Stamp the target stage again.
+      - name: Stamp Target Stage Again
+        if: matrix.release && !matrix.wasm
+        run: |
+          if grep -q '^compiler_digest:' build/$TARGET_STAGE/Makefile; then
+            make -C build/$TARGET_STAGE compiler_digest
+            if [[ '${{ runner.os }}' == Linux && -z '${{ matrix.cross }}' ]]; then
+              build/$TARGET_STAGE/bin/lean --verify-toolchain
+            fi
+          fi
       - name: Install
         run: |
           # Copies the built toolchain without building again: `make install` would run the stdlib's `lake build`

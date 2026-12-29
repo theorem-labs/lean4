@@ -22,10 +22,21 @@ import (
 
 type recordingCAS struct {
 	*fakes.CAS
-	missing            atomic.Pointer[digest.Digest]
-	readOverride       func(digest.Digest) ([]byte, bool)
-	byteStreamFault    func(digest.Digest) error
+	missing         atomic.Pointer[digest.Digest]
+	readOverride    func(digest.Digest) ([]byte, bool)
+	byteStreamFault func(digest.Digest) error
+	// batchReadFault, where set, is asked for each blob of a BatchReadBlobs request before the store answers it, with
+	// the request's context: an error becomes that blob's status in the answer, as for a blob the store cannot give. A
+	// client reads small blobs this way and large ones by ByteStream (`byteStreamFault`); reproxy reads the outputs that
+	// come with a run (`--download_regex`) so. `readFault` plants one fault on both.
+	batchReadFault     func(context.Context, digest.Digest) error
 	observeReadContext func(context.Context, digest.Digest)
+}
+
+// readFault plants `fault` on both ways that a client reads a blob: by ByteStream and in a batch.
+func (cas *recordingCAS) readFault(fault func(digest.Digest) error) {
+	cas.byteStreamFault = fault
+	cas.batchReadFault = func(_ context.Context, d digest.Digest) error { return fault(d) }
 }
 
 func (cas *recordingCAS) FindMissingBlobs(ctx context.Context, req *repb.FindMissingBlobsRequest) (*repb.FindMissingBlobsResponse, error) {
@@ -45,12 +56,29 @@ func (cas *recordingCAS) FindMissingBlobs(ctx context.Context, req *repb.FindMis
 }
 
 func (cas *recordingCAS) BatchReadBlobs(ctx context.Context, req *repb.BatchReadBlobsRequest) (*repb.BatchReadBlobsResponse, error) {
+	refused := map[digest.Digest]*status.Status{}
+	if cas.batchReadFault != nil {
+		for _, in := range req.GetDigests() {
+			d := digest.NewFromProtoUnvalidated(in)
+			if err := cas.batchReadFault(ctx, d); err != nil {
+				refused[d] = status.Convert(err)
+			}
+		}
+	}
 	answer, err := cas.CAS.BatchReadBlobs(ctx, req)
-	if err != nil || cas.readOverride == nil {
+	if err != nil {
 		return answer, err
 	}
 	for _, entry := range answer.Responses {
-		if data, overridden := cas.readOverride(digest.NewFromProtoUnvalidated(entry.Digest)); overridden {
+		d := digest.NewFromProtoUnvalidated(entry.Digest)
+		if refusal, ok := refused[d]; ok {
+			entry.Data, entry.Status, entry.Compressor = nil, refusal.Proto(), repb.Compressor_IDENTITY
+			continue
+		}
+		if cas.readOverride == nil {
+			continue
+		}
+		if data, overridden := cas.readOverride(d); overridden {
 			entry.Data = data
 			entry.Status = status.New(codes.OK, "").Proto()
 			entry.Compressor = repb.Compressor_IDENTITY

@@ -11,6 +11,7 @@ public import Lake.Build.ModuleReads
 import Lean.Util.ToolchainDigest
 public import Lake.Build.Usage.Delta
 import Lean.ConstTrie
+import Lake.Build.HeldQueue
 public import Lake.Build.Usage.ByName
 
 /-!
@@ -568,6 +569,77 @@ public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref 
       return loaded
     | .error r => refuseWith {r with provider? := r.provider?.getD m}
 
+/-- The modules that the threads of `CompileSpec.preload` have not taken yet, every module they were ever given, and how
+many of the threads are at work. -/
+structure Preload where
+  todo : Array Name
+  given : Std.HashSet Name
+  running : Nat := 0
+
+/-- Gives modules of `state` to `act`, and adds those that it returns, until none is left and no other thread can add
+one. -/
+partial def Preload.work (state : Std.Mutex Preload) (woken : Std.Condvar) (act : Name → BaseIO (Array Name)) :
+    BaseIO Unit := do
+  let ready : Std.AtomicT Preload BaseIO Bool := do
+    let s ← get
+    return !s.todo.isEmpty || s.running == 0
+  let batch ← state.atomicallyOnce woken ready do
+    let s ← get
+    let rest := s.todo.size - 16
+    let batch := s.todo.extract rest s.todo.size
+    unless batch.isEmpty do set {s with todo := s.todo.extract 0 rest, running := s.running + 1}
+    return batch
+  if batch.isEmpty then
+    woken.notifyAll
+    return
+  let mut found : Array Name := #[]
+  for m in batch do found := found ++ (← act m)
+  state.atomically do modify fun s => Id.run do
+    let mut s := {s with running := s.running - 1}
+    for m in found do
+      unless s.given.contains m do s := {s with todo := s.todo.push m, given := s.given.insert m}
+    return s
+  woken.notifyAll
+  Preload.work state woken act
+
+/--
+Reads the contribution records in the closure of `spec`'s compile into the build's memo on eight threads, for the walk
+of the closure (`CompileSpec.closure`), which would read them one after the other: that is most of the time that an entry
+takes in a build that compiles one module above a large closure. Only for the first closures of a build
+(`Memo.preloads`). It takes the modules that the walk takes: those that the setup lists and, for a setup by name, the
+toolchain's modules that their imports reach. It decides nothing: a record that it cannot read is left for the walk,
+which reads it again and says why the closure is refused.
+-/
+public def CompileSpec.preload (spec : CompileSpec) (store : Store) (adm : Admission) : BaseIO Unit := do
+  unless (← store.memo.preloads.modifyGet fun n => (n, n - 1)) > 0 do return
+  let listed := spec.setup.importArts
+  let libDir := adm.root / "lib" / "lean"
+  let below (imports : Array Import) : Array Name :=
+    if spec.setup.toolchainByName then
+      imports.filterMap fun i => if listed.contains i.module then none else some i.module
+    else #[]
+  let act (m : Name) : BaseIO (Array Name) := do
+    let some arts := listed.find? m
+      | let .ok (some tm) ← (store.memo.toolchainModule? libDir adm.exact? m).toBaseIO | return #[]
+        return below tm.imports
+    let some contrib := arts.contrib? | return #[]
+    let load : DecideM LoadedContrib := if arts.origin? != some .toolchain then store.memo.loadContribOnce contrib else
+      match toolchainFile? spec contrib, spec.contribDigests.find? m with
+      | some path, some sha256 => store.memo.loadToolchain path sha256
+      | _, _ => refuse {rule := .binding, detail := s!"no record of {m}"}
+    let .ok (.ok loaded) ← load.run.toBaseIO | return #[]
+    return below loaded.head.imports
+  let mut names : Array Name := listed.foldl (init := #[]) fun ns m _ => ns.push m
+  for m in below spec.imports do
+    unless names.contains m do names := names.push m
+  if names.isEmpty then return
+  let state ← Std.Mutex.new {todo := names, given := .ofArray names : Preload}
+  let woken ← Std.Condvar.new
+  let others ← (Array.range 7).mapM fun _ =>
+    BaseIO.asTask (prio := .dedicated) (Preload.work state woken act)
+  Preload.work state woken act
+  for t in others do IO.wait t
+
 /-- The roots of the file checks of `spec`'s entries in `store` (`ReadCheck.rooted` when an entry is written,
 `ReadCheck.check` when one is decided): the store's workspace, and the toolchain a compile would run on. -/
 public def Store.readRoots (store : Store) (spec : CompileSpec) : ReadRoots :=
@@ -694,17 +766,41 @@ public def Admission.check (admission : Except (FilePath × String) Admission) (
     return adm
 
 /-- The record of a decision about `module`: DECISION.json's producer for every verdict. A keep's names the compile
-binding it decided on, `compile?` (`compileBinding`), which `lake usage audit sample` recompiles from. -/
+binding it decided on, `compile?` (`compileBinding`), which `lake usage audit sample` recompiles from, and where the
+kept entry was and which build wrote it, `held?`. -/
 public def recordOf (module : Name) (identity? : Option Sha256) (v : Verdict) (candidates questions answerNs
-    generation : Nat) (compile? : Option Sha256 := none) : DecisionRecord :=
+    generation : Nat) (compile? : Option Sha256 := none) (held? : Option (EntryStore × EntryWriter) := none) :
+    DecisionRecord :=
   let base : DecisionRecord := {
     module, identity := identity?, verdict := some "keep", candidates, questions, answerNs, generation }
   match v with
-  | .keep name => {base with entry := some name, compile := compile?}
+  | .keep name => {base with
+      entry := some name, store := held?.map (·.1), writer := held?.map (·.2), compile := compile?}
   | .compile r => {base with
       verdict := some "compile", rule := some r.rule
       question := (r.question?.map (·.render)) <|> (r.path?.map (s!"io {·}"))
       old := r.old?.map (·.text), new := r.new?.map (·.text), provider := r.provider?}
+
+/-- The record of a keep that does not stand after all, for `r`: a compile, which names no entry. -/
+public def DecisionRecord.refused (d : DecisionRecord) (r : Reason) : DecisionRecord :=
+  {d with
+    verdict := some "compile", rule := some r.rule, provider := r.provider?, entry := none, store := none
+    writer := none, compile := none}
+
+/-- Why the entry `name` is not kept once the store marked it as retired (`retiredHeldEntryFile`). -/
+public def retiredHeldEntryReason (name : EntryName) : Reason :=
+  {rule := .heldRecords, detail := s!"the service outputs of usage entry {name.hex} were lost"}
+
+/--
+Why a keep of the entry `name` that the decision gave (`decide`) does not stand, whatever the compile: `LAKE_USAGE_KEEP`
+is off (`keepOff`), or the build service lost an output of the entry. `lake build` and `lake explain`
+(`Module.usageDecision`) and `lake decide` (`decideCli`) all ask it here.
+-/
+public def refuseKeep? (store : Store) (name : EntryName) (keepOff : Bool) : BaseIO (Option Reason) := do
+  if keepOff then
+    return some {rule := .keepOff, detail := s!"usage entry {name.hex} would be kept, but LAKE_USAGE_KEEP is off"}
+  if ← (retiredHeldEntryFile store name).pathExists then return some (retiredHeldEntryReason name)
+  return none
 
 /-- The decision `reason` for a compile of `module` that has no identity, because its toolchain is not admitted, so that
 nothing vouches for the compiler its identity would name, or because the build can describe no compile: the record has
@@ -921,6 +1017,7 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   if let some ref := out? then ref.set out
   let questions := reported?.elim 0 (·.asked.size)
   let compile? := if verdict matches .keep _ then compileBinding handed else none
-  return (verdict, recordOf spec.module (some identity) verdict names.size questions answerNs generation compile?)
+  let held? ← kept?.mapM fun cand => do return (← store.holds cand.name, cand.entry.writtenBy)
+  return (verdict, recordOf spec.module (some identity) verdict names.size questions answerNs generation compile? held?)
 
 end Lake.Usage

@@ -896,17 +896,14 @@ bool query_new_maps(runtime_state & s, std::vector<mapping> & out) {
 }
 
 /* Binds each object mapped since the last scan (`query_new_maps`, else `read_new_maps`), and the searches that loaded
-them, with the state's mutex held; `requested` is the library the scan follows the load of, if any. */
+them, with the state's mutex held; `requested` is the library the scan follows the load of, if any. A scan that can list
+no mapping leaves one that matches no file: what it did not see would be in no row. */
 void scan_new(runtime_state & s, char const * requested) {
     std::vector<mapping> fresh;
     maps_way way = maps_way_of_env();
     bool queried = way != maps_way::text && query_new_maps(s, fresh);
-    if (!queried && way == maps_way::query) {
+    if (!queried && (way == maps_way::query || !read_new_maps(s, fresh))) {
         add_row(s, {"/proc/self/maps", "mapping", "c", "unmatched", "", "", "0", ""});
-        s.loaded_ok = false;
-        return;
-    }
-    if (!queried && !read_new_maps(s, fresh)) {
         s.loaded_ok = false;
         return;
     }

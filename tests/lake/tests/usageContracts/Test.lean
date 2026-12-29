@@ -77,7 +77,18 @@ def main : IO UInt32 := do
   refused failures "COMPILE.json with a source size spelled with a leading zero" (edit compile ":120\"" ":0120\"")
     (CompileSpec.fromJson? · *> pure ())
   refused failures "ENTRY.json of version 4, which names no key record"
-    (edit entry "\"v\":7," "\"v\":4,") (Entry.fromJson? · *> pure ())
+    (edit entry "\"v\":8," "\"v\":4,") (Entry.fromJson? · *> pure ())
+  -- the version before the build's id: refused by its number, with its own keys, and never read as an entry of no build
+  let buildKey := "\"build\":\"0123456789abcdef0123456789abcdef\","
+  let version7 := edit (edit entry buildKey "") "\"v\":8," "\"v\":7,"
+  check failures (match Json.parse version7 >>= Entry.fromJson? with
+    | .error e => e == "ENTRY.json: version 7, expected 8"
+    | .ok _ => false) "ENTRY.json of version 7, which names no build, is refused for its version"
+  check failures (RetainedEntry.ofBytes? (sha256Bytes version7.toUTF8) version7.toUTF8 matches .ok _)
+    "a collection still reads an entry of version 7"
+  refused failures "ENTRY.json without its build" (edit entry buildKey "") (Entry.fromJson? · *> pure ())
+  roundTrip failures "ENTRY.json that `lake cache usage-record` wrote, of no build"
+    (edit entry buildKey "\"build\":null,") fun j => return canonicalJson (← Entry.fromJson? j).toJson
   refused failures "ENTRY.json without its key record" (edit entry "\"keys\":\"" "\"asked\":\"")
     (Entry.fromJson? · *> pure ())
   roundTrip failures "ENTRY.json without a question trace" (edit entry ("\"trace\":\"" ++ "".pushn 'd' 64 ++ "\"")
@@ -89,8 +100,8 @@ def main : IO UInt32 := do
     (Entry.fromJson? · *> pure ())
   refused failures "DECISION.json of an unknown verdict" (edit decision "\"verdict\":\"compile\""
     "\"verdict\":\"maybe\"") (DecisionRecord.fromJson? · *> pure ())
-  refused failures "DECISION.json of version 1" (edit decision "\"v\":2," "\"v\":1,") (DecisionRecord.fromJson? · *> pure ())
-  refused failures "DECISION.json of version 3" (edit decision "\"v\":2," "\"v\":3,") (DecisionRecord.fromJson? · *> pure ())
+  refused failures "DECISION.json of version 2" (edit decision "\"v\":3," "\"v\":2,") (DecisionRecord.fromJson? · *> pure ())
+  refused failures "DECISION.json of version 4" (edit decision "\"v\":3," "\"v\":4,") (DecisionRecord.fromJson? · *> pure ())
   -- the entry's name is the SHA-256 of its canonical bytes
   match Json.parse entry >>= Entry.fromJson? with
   | .ok e => check failures (e.name == sha256Bytes entry.toUTF8) "an entry is named by the SHA-256 of its bytes"
@@ -105,9 +116,16 @@ def main : IO UInt32 := do
     "COMPILE.json's contrib_digests names the toolchain module's record by the manifest's digest"
   let id0 := compileIdentity base
   -- A compile with no launcher (a local compile) has the identity it had before `launcher?` existed, apart from the
-  -- format values, which are part of it (`identityJson`'s `formats`): `identity.golden` holds the golden COMPILE.json's identity
-  -- without the field, for key record version 1, contribution record version 9 and entry version 7. A change of any
-  -- `formats` value moves it.
+  -- format values, which are part of it (`identityJson`'s `formats`): `identity.golden` holds that identity, for key
+  -- record version 1, contribution record version 9 and entry format 7. The entry format is `identityEntryFormat`,
+  -- which is not `entryVersion` and does not follow it: `entryVersion` is 8 here. A change of any `formats` value
+  -- moves the identity.
+  --
+  -- `identity.golden` holds the value the last release computed for this `compile.json`, and it must keep holding
+  -- it. The equality says that the same compile description gives the same identity as in the last release, so the
+  -- identity's shape has not moved. It does not say that a user's modules keep their identities: the compiler digest
+  -- is a field of the identity, so a release with another compiler moves every one of them. A difference in this row
+  -- is a result to explain and to decide on, never a golden to refresh. Do not edit the file to make the row pass.
   IO.println s!"identity of the golden COMPILE.json: {id0.hex}"
   match (← (IO.FS.readFile "identity.golden").toBaseIO) with
   | .ok g =>

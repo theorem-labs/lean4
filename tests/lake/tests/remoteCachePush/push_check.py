@@ -93,7 +93,7 @@ def data(args):
 
 def artifacts(args):
     """Prints each cache artifact that the queue's only entry for a target names. A module's `qcs`, the SHA-256 of
-    its contribution record, names no artifact (its `qc` does)."""
+    its contribution record, names no artifact (its `qc` does), nor does `gh`, its toolchain's githash."""
     entries = [e for e in queue_entries(args.queue) if e["target"] == args.target]
     if len(entries) != 1:
         sys.exit(f"expected one queue entry for {args.target}, found {len(entries)}")
@@ -106,7 +106,7 @@ def artifacts(args):
                 yield from names(v)
         elif isinstance(value, dict):
             for k, v in value.items():
-                if k != "qcs":
+                if k not in ("qcs", "gh"):
                     yield from names(v)
 
     for name in names(entries[0]["data"]):

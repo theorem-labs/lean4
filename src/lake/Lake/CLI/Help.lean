@@ -294,7 +294,8 @@ line. Exits 0 whatever the verdict.
 
 DECISION.json is one line of JSON: `v`, `module`, `identity`, `verdict`
 (`keep` or `compile`), `rule`, `question`, `old`, `new`, `provider`, `entry`,
-`candidates`, `questions`, `answerNs`, `generation`, `compile` (of a keep, the
+`store` and `writer` (of a keep: the entry, `local` or `shared` for the store
+that held it, and the build that wrote it), `candidates`, `questions`, `answerNs`, `generation`, `compile` (of a keep, the
 compile binding it was decided on). `lake build` appends one line
 to the file LAKE_USAGE_DECISIONS names for each decision it makes."
 

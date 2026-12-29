@@ -287,9 +287,7 @@ def recordDir (store : Store) (spec : CompileSpec) (dir scratch : FilePath) (wri
     | .error e => return .error e
   -- the self-check reads the toolchain's records only under an admission of the compile's toolchain, as a build does
   let verified := store.root / ".." / "toolchain-verified"
-  let start ← match ← (Lean.Toolchain.admitPinned spec.toolchainRoot verified outputProc).toBaseIO with
-    | .ok r => pure r
-    | .error e => pure (.error (spec.toolchainRoot, toString e))
+  let start ← Lake.Usage.admitToolchain spec.toolchainRoot verified
   let (closure, list) ← match ← SelfCheck.run (Admission.ofStart start) spec store (Asked.of keys) checks
       head.searchLoads (trace?.map (·.2.2)) with
     | .error reason => return .error s!"its closure's records do not bind: {reason.render}"
@@ -340,7 +338,7 @@ def recordDir (store : Store) (spec : CompileSpec) (dir scratch : FilePath) (wri
     contrib := contribD.sha256, closure := closureSha
     reads := reads?.map (·.sha256), times := times?.map (·.sha256), commands := none
     outputs := parts.map fun (p, d?) => (p, d?.map (·.sha256))
-    toolchain := spec.toolchainGithash, compiler := spec.compilerDigest, writer, commit := commit?
+    toolchain := spec.toolchainGithash, compiler := spec.compilerDigest, writer, build := none, commit := commit?
     createdAt := ← utcNowText }
   let entryText := canonicalJson entry.toJson
   return .ok {entry, blobs, row := {

@@ -32,6 +32,9 @@ for f in LeanCheckerTests/*.lean; do
 
         capture_only "$f.export" \
           lake env leanchecker --from-export "$export_file"
+        # The count of checked declarations is the size of the export's closure, which every change of the library
+        # moves; the expected output holds the line, not the number.
+        perl -p -i -e 's/^checked [0-9]+ declarations?$/checked N declarations/' "$f.export.out.produced"
         check_out_file
         if grep -q "accepts the solution" "$f.export.out.produced"; then
             check_exit_is_success

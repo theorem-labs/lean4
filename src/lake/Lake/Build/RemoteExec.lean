@@ -878,8 +878,8 @@ public def runAction [MonadWaitTask m] (s : RemoteSession) (epoch : Nat) (params
     if noteOutage then noteClientError s epoch lost r
     return r
 
-/-- Puts the blobs `files` in place: those that came with a run (`RunResult.fetched`) from their bytes, the others with
-a fetch each. -/
+/-- Puts the blobs `files` in place: those that came with a run (`RunResult.fetched`) from their files, once they pass
+their check, the others with a fetch each (`RemoteExec.materialize`). -/
 public def materializeFiles [MonadWaitTask m] (s : RemoteSession) (epoch : Nat)
     (files : Array (RemoteExec.Digest × FilePath × Bool)) (lost : Array RemoteExec.Digest := #[])
     (fetched : Array RemoteExec.FetchedOutput := #[]) :
@@ -2237,11 +2237,7 @@ public partial def promotionRun (s : RemoteSession) (msg : String → String) (p
     found?.getD (pure none)
   let unlock : BaseIO Unit := do
     if let some l ← held.swap none then l.release
-  let finishAnswer (epoch : Nat) (answer : Except RemoteExec.Error RemoteExec.RunResult) :
-      JobM (Except PromotionError α) := do
-    let result ← match answer with
-      | .ok r => pure r
-      | .error e => return .error (.ofError e epoch (msg s!"the build service's run failed: {e.message}"))
+  let finishResult (result : RemoteExec.RunResult) : JobM (Except PromotionError α) := do
     if requiresRuntime && result.exitCode == 78 then
       return .error (.runtime (msg s!"the build service's run exited with code 78: it ran under another runtime than \
         the pinned one, or its own code exited with 78"))
@@ -2254,6 +2250,13 @@ public partial def promotionRun (s : RemoteSession) (msg : String → String) (p
     unless result.exitCode == 0 do
       return .error (.failed (msg s!"the build service's run exited with code {result.exitCode}"))
     finish result
+  -- The files that came with the run and that `finish` did not place go (`RunResult.dropFetched`)
+  let finishAnswer (epoch : Nat) (answer : Except RemoteExec.Error RemoteExec.RunResult) :
+      JobM (Except PromotionError α) := do
+    let result ← match answer with
+      | .ok r => pure r
+      | .error e => return .error (.ofError e epoch (msg s!"the build service's run failed: {e.message}"))
+    try finishResult result finally result.dropFetched
   try
     if let some a ← lock then return .ok a
     let (params, byDigest) ← match beforeRun? with
@@ -2440,17 +2443,20 @@ public def runRetryingLost [MonadJobK m] (s : RemoteSession)
 blobs of `files`, which a request for several targets got (`materializeTogether`): the first try takes it as the answer
 of its own request. A missing blob cannot be replayed when `rerunLost` is false. Inside an action
 (`inAction?`), an outage uses that action's retry policy, not an independent reader retry. `asFile` gives the file that
-a download stands for, where it goes to a private name first: the producer of a lost blob is found by that file. -/
+a download stands for, where it goes to a private name first: the producer of a lost blob is found by that file.
+`fetched` are those of `files` that came with the run that made them (`RunResult.fetched`): each is checked and put in
+place instead of a fetch, or fetched if it fails its check (`RemoteExec.materialize`). -/
 public def materializeHeldFiles? [MonadJobK m] (s : RemoteSession) (target : String)
     (files : Array (RemoteExec.Digest × FilePath × Bool)) (replay? : Option BlobReplay := none)
     (lost? : Option RemoteExec.Error := none) (rerunLost := true) (asFile : FilePath → FilePath := id)
     (inAction? : Option (IO.Ref RemoteOutcome × ServiceAttempt × Log.Pos) := none)
-    (download? : Option (Nat → JobM (Except RemoteExec.Error RemoteExec.MaterializeResult)) := none) : m Bool := ofJobK do
+    (download? : Option (Nat → JobM (Except RemoteExec.Error RemoteExec.MaterializeResult)) := none)
+    (fetched : Array RemoteExec.FetchedOutput := #[]) : m Bool := ofJobK do
   if files.isEmpty then return true
   let digests := files.map (·.1)
   let download := fun epoch => match download? with
     | some materialize => JobK.lift (materialize epoch)
-    | none => materializeFiles s epoch files digests
+    | none => materializeFiles s epoch files digests (fetched := fetched)
   let first ← IO.mkRef (lost?.filter fun e => files.any fun (digest, _, _) => isLostBlob e digest)
   let fetch (outcome : IO.Ref RemoteOutcome) (attempt : ServiceAttempt) (pos : Log.Pos) : JobK _ Bool := do
     let epoch ← remoteEpoch

@@ -307,11 +307,19 @@ foreach(T ${LEANLAKETESTS})
         "
                set -eu
                export ${TEST_VARS}
-               LAKE=lake ./test.sh"
+               LAKE=lake ./test.sh
+               # a passed test leaves nothing behind, so that the suite fits on a small disk; a failed one keeps its files
+               if [ -f clean.sh ]; then bash ./clean.sh || true; fi"
     )
+    # a suite that lacks what it needs (a pinned fixture, a build tree) exits with 77
+    set_tests_properties("${T_PATH}" PROPERTIES SKIP_RETURN_CODE 77)
     # Each slice takes 8-11 min idle, so ctest's default 1500 s cuts it off on a loaded machine.
     if(T_PATH MATCHES "^tests/lake/tests/usageCutoff(Modules)?(Compiled|Reads|Refusals)/")
       set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
+    endif()
+    # It compares the time of two builds: beside other tests on a 4-core runner the ratio is the load's, not Lake's
+    if(T_PATH MATCHES "^tests/lake/tests/moduleListCost/")
+      set_tests_properties("${T_PATH}" PROPERTIES RUN_SERIAL TRUE)
     endif()
     # It takes 1000-1500 s or longer on a loaded machine, where ctest's default 1500 s cuts it off.
     if(T_PATH MATCHES "^tests/lake/tests/remoteCacheClaim/")

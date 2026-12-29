@@ -3,9 +3,12 @@ package fixtureloopback
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -207,6 +210,87 @@ func TestLakeRejectsInvalidServiceOutputs(t *testing.T) {
 	}
 }
 
+// launchKind is what one launch of a module's action was, read from the client's action log (`--action_log`), which
+// Lake keeps beside the launch's `.launch` file.
+type launchKind string
+
+const (
+	// The run whose fetch of the parts that come with it the store refused: the client's error, with the result's
+	// outputs in its log (Lake's `ReclientLog.lostFetch`).
+	launchFetchRefused launchKind = "fetch refused"
+	// The same action once more with nothing to fetch, which the action cache answers.
+	launchResultAlone launchKind = "result alone"
+	// A run of the action on a worker that fetched no part, or none that the store refused.
+	launchExecuted launchKind = "executed"
+)
+
+var (
+	launchSerial     = regexp.MustCompile(`/run\.[0-9]+\.([0-9]+)\.[0-9a-f]+\.tmp/`)
+	launchCompletion = regexp.MustCompile(`(?m)^completion_status: *(\S+)$`)
+	launchStatus     = regexp.MustCompile(`(?m)^\tstatus: *(\S+)$`)
+)
+
+// sessionLaunchKinds returns what each launch of `target` with a `.launch` file under `logs` was, in launch order.
+func sessionLaunchKinds(t *testing.T, logs, target string) []launchKind {
+	t.Helper()
+	type launch struct {
+		serial int
+		kind   launchKind
+	}
+	var launches []launch
+	err := filepath.WalkDir(logs, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".launch" {
+			return err
+		}
+		line, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(line), " for "+target+" (exec_root=") {
+			return err
+		}
+		m := launchSerial.FindStringSubmatch(string(line))
+		if m == nil {
+			return fmt.Errorf("no call number in %q", line)
+		}
+		serial, err := strconv.Atoi(m[1])
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(strings.TrimSuffix(path, ".launch"))
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		completion := ""
+		if c := launchCompletion.FindStringSubmatch(text); c != nil {
+			completion = c[1]
+		}
+		var statuses []string
+		for _, s := range launchStatus.FindAllStringSubmatch(text, -1) {
+			statuses = append(statuses, s[1])
+		}
+		kind := launchKind(fmt.Sprintf("other: %s %v", completion, statuses))
+		switch {
+		case (slices.Contains(statuses, "REMOTE_ERROR") || slices.Contains(statuses, "LOCAL_ERROR")) &&
+			strings.Contains(text, "\n\toutput_file_digests:"):
+			kind = launchFetchRefused
+		case completion == "STATUS_CACHE_HIT":
+			kind = launchResultAlone
+		case completion == "STATUS_REMOTE_EXECUTION":
+			kind = launchExecuted
+		}
+		launches = append(launches, launch{serial, kind})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(launches, func(a, b launch) int { return a.serial - b.serial })
+	kinds := make([]launchKind, len(launches))
+	for i, l := range launches {
+		kinds[i] = l.kind
+	}
+	return kinds
+}
+
 func TestLakeLogsServiceMaterializationFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string
@@ -223,13 +307,14 @@ func TestLakeLogsServiceMaterializationFailures(t *testing.T) {
 			var output atomic.Pointer[digest.Digest]
 			var reads atomic.Int64
 			const diagnostic = "fixture refused the P.A olean download"
-			c.fake.CAS.byteStreamFault = func(d digest.Digest) error {
+			// On both read paths: the olean comes with P.A's run in a batch read, and alone by ByteStream
+			c.fake.CAS.readFault(func(d digest.Digest) error {
 				if wanted := output.Load(); wanted != nil && d == *wanted {
 					reads.Add(1)
 					return status.Error(tc.fault, diagnostic)
 				}
 				return nil
-			}
+			})
 			worker := c.fake.handler
 			c.fake.handler = func(req *repb.ExecuteRequest) (*repb.ExecuteResponse, error) {
 				res, err := worker(req)
@@ -248,18 +333,36 @@ func TestLakeLogsServiceMaterializationFailures(t *testing.T) {
 				}
 				return nil, nil
 			})
-			root, log := logOutcomeTree(t), filepath.Join(t.TempDir(), "lake.jsonl")
-			out, err := runSessionBuild(t, c, root, t.TempDir(), "fail", []string{"LAKE_REMOTE_EXEC_LOG=" + log}, "+P")
+			root, log, logs := logOutcomeTree(t), filepath.Join(t.TempDir(), "lake.jsonl"), t.TempDir()
+			out, err := runSessionBuild(t, c, root, logs, "fail", []string{"LAKE_REMOTE_EXEC_LOG=" + log}, "+P")
 			retries := 0
 			if tc.recheckOK {
 				retries = 1
 			}
 			requireSessionExit(t, out, err, tc.exit, retries)
-			launches := 1 + retries
-			if tc.fault == codes.NotFound {
-				launches = 2 // Lake runs P.A once more for the output that the service lost.
+			// Each launch of P.A in order, so 2 x (1 + retries) launches, and 3 when the service lost the olean. The fault
+			// refuses the olean on both read paths each time it is read, so each request of P.A (one more after a healthy
+			// recheck) launches twice:
+			var launches []launchKind
+			for range 1 + retries {
+				launches = append(launches,
+					// the run whose parts come with it (`--download_regex`): the store refuses the olean
+					launchFetchRefused,
+					// the same action with nothing to fetch (`Lake.RemoteExec.run` on `ReclientLog.lostFetch`), which the
+					// action cache answers with the result alone; the fetch of the olean after it gets the fault
+					launchResultAlone)
 			}
-			requireSessionLaunches(t, out, "P.A", launches)
+			if tc.fault == codes.NotFound {
+				// Lake runs P.A once more, past the action cache, for the output that the service lost. That run fetches
+				// no part, so it launches once
+				launches = append(launches, launchExecuted)
+			}
+			requireSessionLaunches(t, out, "P.A", len(launches))
+			got := sessionLaunchKinds(t, logs, "P.A")
+			t.Logf("the launches of P.A: %q", got)
+			if !slices.Equal(got, launches) {
+				t.Fatalf("the launches of P.A: got %q, want %q\n%s", got, launches, out)
+			}
 			if tc.recheckOK && !strings.Contains(out, "1 cached (0 from manifest), 0 executed, 0 local;") {
 				t.Errorf("expected only the final cached action to count:\n%s", out)
 			}

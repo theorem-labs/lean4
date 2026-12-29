@@ -67,7 +67,8 @@ name = "D"
 			ready := make(chan struct{})
 			release := sync.OnceFunc(func() { close(ready) })
 			defer release()
-			c.fake.CAS.byteStreamFault = func(key digest.Digest) error {
+			// On both read paths: the olean comes with a run in a batch read (`--download_regex`), and alone by ByteStream
+			c.fake.CAS.readFault(func(key digest.Digest) error {
 				if saved := wanted.Load(); saved == nil || key != *saved {
 					return nil
 				}
@@ -86,7 +87,7 @@ name = "D"
 					return status.Error(codes.NotFound, "fixture lost the blob during refetch")
 				}
 				return nil
-			}
+			})
 			calls := observeNativeRoute(c, nil)
 			worker := c.fake.handler
 			c.fake.handler = func(req *repb.ExecuteRequest) (*repb.ExecuteResponse, error) {

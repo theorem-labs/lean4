@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 source ../common.sh
-# Lake's decision log (`LAKE_USAGE_DECISIONS`, DECISION.json version 2, doc/dev/usage-trace.md): a module whose Lake
+# Lake's decision log (`LAKE_USAGE_DECISIONS`, DECISION.json version 3, doc/dev/usage-trace.md): a module whose Lake
 # trace is stale writes exactly one decision line per build, its verdict and rule; a module whose trace is up to date,
 # or whose build never reaches the decision (a failed import, an unreadable header, a job stopped by `--fail-fast`),
 # writes none. A line's format and its parser (`Lake.Usage.DecisionRecord.fromJson?`) are usageDecisionWire's rows.
@@ -52,6 +52,13 @@ build 0 unused
 once unused.jsonl T.A T.B
 test_cmd usage_compiled unused.jsonl T.A no-entry
 test_cmd usage_kept unused.jsonl T.B
+# B's line names the store that held its entry, and the build that wrote it as the entry does
+test_cmd_eq local usage_decision unused.jsonl T.B store
+test_cmd_eq "$(python3 -c 'import json, sys
+e = json.load(open(sys.argv[1]))
+w = {k: e[k] for k in ("writer", "build", "commit", "createdAt")}
+print(json.dumps(w, separators=(",", ":"), sort_keys=True))' \
+  "cache/usage/v1/cas/$(usage_decision unused.jsonl T.B entry)")" usage_decision unused.jsonl T.B writer
 no_match_text 'Built T.B' unused.out
 no_match_text 'Built T.C' unused.out
 
