@@ -307,9 +307,13 @@ foreach(T ${LEANLAKETESTS})
         "
                set -eu
                export ${TEST_VARS}
-               LAKE=lake ./test.sh
-               # a passed test leaves nothing behind, so that the suite fits on a small disk; a failed one keeps its files
-               if [ -f clean.sh ]; then bash ./clean.sh || true; fi"
+               rc=0; LAKE=lake ./test.sh || rc=\$?
+               # a passed test leaves nothing behind, so that the suite fits on a small disk; a failed one keeps its files,
+               # except in CI, where nobody reads them and they fill the runner's disk before the suite ends
+               if [ \$rc = 0 ] || [ -n \"\${CI:-}\" ]; then
+                 if [ -f clean.sh ]; then bash ./clean.sh || true; else rm -rf work; fi
+               fi
+               exit \$rc"
     )
     # a suite that lacks what it needs (a pinned fixture, a build tree) exits with 77
     set_tests_properties("${T_PATH}" PROPERTIES SKIP_RETURN_CODE 77)
