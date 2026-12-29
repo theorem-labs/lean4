@@ -73,7 +73,8 @@ make_worker() {
   for entry in "$SYSROOT"/lib/*; do [ "${entry##*/}" = lean ] || ln -s "$entry" "$dir/lib/"; done
   for entry in "$SYSROOT"/lib/lean/*; do ln -s "$entry" "$dir/lib/lean/"; done
   cp "$LIBM" "$dir/lib/lean/libm.so.6"
-  if [ "${2:-}" = changed ]; then "$PYTHON" "$INPLACE" "$dir/lib/lean/libm.so.6"; fi
+  # the change is made in place, and a copy from a Nix store keeps its read-only mode (555)
+  if [ "${2:-}" = changed ]; then chmod u+w "$dir/lib/lean/libm.so.6"; "$PYTHON" "$INPLACE" "$dir/lib/lean/libm.so.6"; fi
 }
 # runtime_of DIR: the runtime a compile maps on the worker at DIR
 runtime_of() { LD_LIBRARY_PATH="$1/sysroot/lib/lean" "$1/sysroot/bin/lean" --runtime-digest; }
