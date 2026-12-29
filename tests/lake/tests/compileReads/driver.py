@@ -1196,16 +1196,25 @@ def once_case():
     print(f"LAYER1-RESULT[once-trace]: {status}: {json.dumps(row)}", flush=True)
 
 
-names = sys.argv[1:] or [f"{c}-{w}" for c in
-                         ("readfile", "includestr", "readdir", "pathexists", "spawn", "spawnpath", "declared",
-                          "caption", "dotdot", "dotdotsetup", "relinkdotdot", "relink", "tmpdotdot",
-                          "tmplinkdotdot", "tmpdel", "tmpdirdel", "aliashanded", "aliassetup", "tmpalias",
-                          "readfilestamped", "filedigest", "filedigeststamped", "filesha256stamped", "filestamp", "filemode",
-                          "stampsfine", "loaddynlib", "crlf")
-                         for w in ("trace", "decide")] + ["changed-trace", "symlink-trace", "declkeep-decide"]
-names = (names if sys.argv[1:] else [f"{r}-{w}" for r in list(RULE) + list(REGION) +
-                                     ["renamed", "restored", "listedtwice"]
-                                     for w in ("trace", "decide")] + ["hadkey-decide", "once-trace"] + names)
+read_names = [f"{c}-{w}" for c in
+              ("readfile", "includestr", "readdir", "pathexists", "spawn", "spawnpath", "declared",
+               "caption", "dotdot", "dotdotsetup", "relinkdotdot", "relink", "tmpdotdot",
+               "tmplinkdotdot", "tmpdel", "tmpdirdel", "aliashanded", "aliassetup", "tmpalias",
+               "readfilestamped", "filedigest", "filedigeststamped", "filesha256stamped", "filestamp", "filemode",
+               "stampsfine", "loaddynlib", "crlf")
+              for w in ("trace", "decide")] + ["changed-trace", "symlink-trace", "declkeep-decide"]
+# The rows of a run without arguments
+default_names = ([f"{r}-{w}" for r in list(RULE) + list(REGION) + ["renamed", "restored", "listedtwice"]
+                  for w in ("trace", "decide")] + ["hadkey-decide", "once-trace"] + read_names)
+# `--list` prints them, one to a line, and does nothing else: the parts of the suite (`../cases.sh`) name the rows
+# they run, and the check that every part makes compares their union with this list, so that a row this script gains
+# and no part names, or one that no part or two parts run, fails every part
+if sys.argv[1:] == ["--list"]:
+    shutil.rmtree(ROOT, ignore_errors=True)
+    shutil.rmtree(GATES, ignore_errors=True)
+    print("\n".join(default_names), flush=True)
+    raise SystemExit(0)
+names = sys.argv[1:] or default_names
 for n in names:
     c, w = n.rsplit("-", 1)
     if c in RULE:
