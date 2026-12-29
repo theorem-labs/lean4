@@ -1245,12 +1245,27 @@ endif()
 # of the built compiler, the stamp of every `.olean` header and binary, the toolchain modules' `.qcontrib` records read
 # back from their stamped parts and source headers, and the manifest. They run after every other target that writes the
 # toolchain's `bin/` or `lib/`, as the digest covers those files and the stamp changes them. Off Linux the toolchain
-# keeps its githash stamp when no Python is found.
+# keeps its githash stamp when no Python is found, and also when the Python found cannot read this build's paths: on
+# Windows `python3` is MSYS2's, a POSIX program that takes `D:/...` for a relative path and so opens neither the script
+# nor the build directory ("can't open file '/d/a/lean4/lean4/build/stage1/D:/a/lean4/lean4/src/../script/usage/
+# compiler-digest.py'"). The question is asked of the Python that was found, not of the system it runs on.
 if(STAGE GREATER 0 AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten")
   if(CMAKE_SYSTEM_NAME MATCHES "Linux")
     find_program(LEAN_PYTHON3 NAMES python3 REQUIRED)
   else()
     find_program(LEAN_PYTHON3 NAMES python3)
+    if(LEAN_PYTHON3)
+      execute_process(
+        COMMAND "${LEAN_PYTHON3}" -c "import os, sys; sys.exit(0 if os.path.isabs(sys.argv[1]) else 1)"
+                "${CMAKE_BINARY_DIR}"
+        RESULT_VARIABLE LEAN_PYTHON3_READS_PATHS OUTPUT_QUIET ERROR_QUIET
+      )
+      if(NOT LEAN_PYTHON3_READS_PATHS EQUAL 0)
+        message(STATUS "${LEAN_PYTHON3} does not read ${CMAKE_BINARY_DIR} as an absolute path: no compiler digest, "
+                       "the toolchain keeps its githash stamp")
+        set(LEAN_PYTHON3 "")
+      endif()
+    endif()
   endif()
   if(LEAN_PYTHON3)
     if(CMAKE_CROSSCOMPILING)
