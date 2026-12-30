@@ -14,6 +14,7 @@ import Lake.Util.IO
 import Lake.Util.JsonObject
 import Init.System.Platform
 import Lake.DSL.AttributesCore
+import Lean.Util.ToolchainDigest
 
 /-! # Lean Configuration Elaborator
 
@@ -161,10 +162,118 @@ where
     -- IR Extension (for constant evaluation)
     |>.insert ``IR.declMapExt
 
+/--
+The GNU build ID of the ELF file whose first bytes are `b` (64-bit, little-endian), as lowercase hex: the
+`NT_GNU_BUILD_ID` note of a `PT_NOTE` segment that lies in `b`. The linker computes it from the linked code and data,
+so any change of the code gives another, and reading it costs one small read. `none` for any other file, or one whose
+note lies past `b`.
+-/
+def elfBuildId? (b : ByteArray) : Option String := Id.run do
+  let u (i n : Nat) : Option Nat :=
+    if i + n ≤ b.size then
+      some <| (List.range n).foldl (init := 0) fun v k => v + (b.get! (i + k)).toNat <<< (8 * k)
+    else none
+  unless b.size ≥ 64 && b.get! 0 == 0x7f && b.get! 1 == 0x45 && b.get! 2 == 0x4c && b.get! 3 == 0x46 &&
+      b.get! 4 == 2 && b.get! 5 == 1 do
+    return none
+  let some phoff := u 0x20 8 | return none
+  let some phentsize := u 0x36 2 | return none
+  let some phnum := u 0x38 2 | return none
+  for i in [0:phnum] do
+    let p := phoff + i * phentsize
+    let some ptype := u p 4 | return none
+    if ptype != 4 then continue
+    let some off := u (p + 8) 8 | return none
+    let some size := u (p + 0x20) 8 | return none
+    let mut q := off
+    -- each note: name size, descriptor size, type, then the name and the descriptor, each padded to 4 bytes
+    for _ in [0:size / 12] do
+      if q + 12 > off + size then break
+      let some nameSize := u q 4 | return none
+      let some descSize := u (q + 4) 4 | return none
+      let some type := u (q + 8) 4 | return none
+      let name := q + 12
+      let desc := name + (nameSize + 3) / 4 * 4
+      if desc + descSize > b.size then return none
+      if type == 3 && nameSize == 4 && descSize > 0 && b.get! name == 0x47 && b.get! (name + 1) == 0x4e &&
+          b.get! (name + 2) == 0x55 && b.get! (name + 3) == 0 then
+        return some (Lean.Toolchain.hex (b.extract desc (desc + descSize)))
+      q := desc + (descSize + 3) / 4 * 4
+  return none
+
+/-- Up to the first `n` bytes of the file `path`. -/
+def readFileHead (path : FilePath) (n : Nat) : IO ByteArray := do
+  let h ← IO.FS.Handle.mk path .read
+  let mut out := ByteArray.empty
+  for _ in [0:n] do
+    if out.size ≥ n then break
+    let chunk ← h.read (n - out.size).toUSize
+    if chunk.isEmpty then break
+    out := out ++ chunk
+  return out
+
+/--
+The identity of the Lake code that runs in this process: `bid-<hex>`, the GNU build ID of the file that holds it, or
+`sha256-<hex>`, the SHA-256 of that file where it has no build ID. The file is the `libLake_shared.so` mapped into this
+process, else this program (a program linked with Lake's code), as `/proc/self/maps` names it; it is read only if the
+file at that path is still the object mapped (the same inode, before and after the read). `none` where that cannot be
+told: no `/proc/self/maps` (not Linux), a mapped file since deleted or replaced, or a read that failed.
+-/
+def readRunningLakeId : IO (Option String) := do
+  let .ok maps ← (IO.FS.readFile "/proc/self/maps").toBaseIO | return none
+  -- each line: range, permissions, offset, device, inode, then the path
+  let mapped := (maps.splitOn "\n").filterMap fun line =>
+    match (line.splitOn " ").filter (· != "") with
+    | _ :: _ :: _ :: _ :: inode :: path@(_ :: _) => some (inode, " ".intercalate path)
+    | _ => none
+  let exe ← match ← IO.appPath.toBaseIO with
+    | .ok p => pure (some p.toString)
+    | .error _ => pure none
+  let some (inode, path) :=
+      mapped.find? (fun (_, p) => (FilePath.mk p).fileName == some "libLake_shared.so") <|>
+      (exe.bind fun e => mapped.find? (fun (_, p) => p == e))
+    | return none
+  if path.endsWith "(deleted)" then return none
+  let sameObject : IO Bool := do
+    match ← (FilePath.mk path).metadata.toBaseIO with
+    | .ok m => return toString m.inode == inode
+    | .error _ => return false
+  unless ← sameObject do return none
+  let .ok head ← (readFileHead (FilePath.mk path) 65536).toBaseIO | return none
+  let mut id? : Option String := none
+  match elfBuildId? head with
+  | some id => id? := some s!"bid-{id}"
+  | none =>
+    -- only a file without a build ID is hashed
+    if let .ok sha ← (Lean.Toolchain.fileSha256 (FilePath.mk path)).toBaseIO then
+      id? := some s!"sha256-{Lean.Toolchain.hex sha}"
+  unless ← sameObject do return none
+  return id?
+
+builtin_initialize runningLakeIdRef : IO.Ref (Option (Option String)) ← IO.mkRef none
+
+/-- `readRunningLakeId`, read once in a process. -/
+def runningLakeId : IO (Option String) := do
+  if let some id? ← runningLakeIdRef.get then return id?
+  let id? ← readRunningLakeId
+  runningLakeIdRef.set (some id?)
+  return id?
+
+/--
+What a compiled configuration's trace names as the Lean and Lake that compiled it (`ConfigTrace.leanHash`): Lean's
+commit, `+lake.`, and the identity of the running Lake (`runningLakeId`), or `unknown`, which no Lake reuses. A Lake
+that wrote Lean's commit alone (before this field named Lake) reads another value here, and this Lake reads another
+value in its trace, so neither reuses the other's file: the file holds code of the Lake that compiled it (its inline
+functions' bodies, its configuration structures' layouts), which another Lake with the same Lean can run wrongly.
+-/
+def configCompilerId (leanGithash : String) (lakeId? : Option String) : String :=
+  s!"{leanGithash}+lake.{lakeId?.getD "unknown"}"
+
 structure ConfigTrace where
   idx : Nat
   name : Name
   platform : String
+  /-- Lean's commit and the Lake that compiled the configuration (`configCompilerId`). -/
   leanHash : String
   configHash : Hash
   options : NameMap String
@@ -224,8 +333,9 @@ def chooseConfigAttempt (election : FilePath) (resultPrefix : String) : IO Confi
 
 /--
 Import the `.olean` for the configuration file if `reconfigure` is not set and
-an up-to-date one exists (i.e., one with matching configuration and on the same
-toolchain). Otherwise, elaborate the configuration and save it to the `.olean`.
+an up-to-date one exists (i.e., one with matching configuration, compiled by the
+same Lean and the same Lake: `configCompilerId`). Otherwise, elaborate the
+configuration and save it to the `.olean`.
 -/
 public def importConfigFile (cfg : LoadConfig) : LogIO Environment := do
   let some configName := FilePath.mk <$> cfg.configFile.fileName
@@ -239,9 +349,13 @@ public def importConfigFile (cfg : LoadConfig) : LogIO Environment := do
   -- Older Lake opens `olean.lock` with truncation before it can take the lock.
   let election := configDir / configName.withExtension "olean.election"
   let resultPrefix := configName.withExtension "olean.attempt" |>.toString
+  -- The Lean and Lake that compile it now (`configCompilerId`); a file that another Lake compiled is compiled again,
+  -- and with no identity of the running Lake none is reused
+  let lakeId? ← runningLakeId
+  let compilerId := configCompilerId cfg.lakeEnv.leanGithash lakeId?
   let matchesConfig (trace : ConfigTrace) :=
-    trace.idx == cfg.pkgIdx && trace.name == cfg.pkgName && trace.configHash == configHash &&
-      trace.platform == System.Platform.target && trace.leanHash == cfg.lakeEnv.leanGithash &&
+    lakeId?.isSome && trace.idx == cfg.pkgIdx && trace.name == cfg.pkgName && trace.configHash == configHash &&
+      trace.platform == System.Platform.target && trace.leanHash == compilerId &&
       (!cfg.reconfigure || toJson trace.options == toJson cfg.lakeOpts)
   let readTrace (h : IO.FS.Handle) : IO Json := do
     return (Json.parse (← h.readToEnd)).toOption.getD .null
@@ -268,7 +382,7 @@ public def importConfigFile (cfg : LoadConfig) : LogIO Environment := do
       ((JsonObject.fromJson? json >>= (·.get "options")).toOption.getD cfg.lakeOpts)
     let trace : ConfigTrace := {
       platform := System.Platform.target
-      leanHash := cfg.lakeEnv.leanGithash
+      leanHash := compilerId
       configHash
       idx := cfg.pkgIdx
       name := cfg.pkgName
