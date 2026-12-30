@@ -94,10 +94,15 @@ def names(log, base, *wanted):
 
 
 def end(base):
+    """Ends each proxy under `base` that is still alive. One that ends between the look and a signal is gone, as wanted:
+    a proxy that is not stopped can end on SIGTERM before SIGCONT reaches it (`ProcessLookupError`)."""
     for directory in directories(base):
         if process := alive(directory):
-            os.kill(process, signal.SIGTERM)
-            os.kill(process, signal.SIGCONT)  # a stopped one ends only then
+            try:
+                os.kill(process, signal.SIGTERM)
+                os.kill(process, signal.SIGCONT)  # a stopped one ends only then
+            except ProcessLookupError:
+                pass
 
 
 def roots(*logs):
