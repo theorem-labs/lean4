@@ -37,10 +37,21 @@ permission.
 mark_archive.py --rename ARCHIVE OUT NAME NEW: writes to OUT the build archive ARCHIVE with its member NAME named NEW.
 """
 import hashlib, io, json, shutil, struct, subprocess, sys, tarfile, tempfile
-from compression import zstd
 from pathlib import Path
 
 LEANTAR = Path(subprocess.check_output(['lean', '--print-prefix'], text=True).strip()) / 'bin' / 'leantar'
+
+
+def zstd_frame(data):
+    """One zstd frame of `data`, with its content size: Python 3.14's `compression.zstd`, or else the `zstd` program on
+    a file, since an older Python (3.12 on GitHub's ubuntu-24.04-arm image) has no such module."""
+    try:
+        from compression import zstd
+    except ImportError:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'f').write_bytes(data)
+            return subprocess.run(['zstd', '-q', '-c', Path(d) / 'f'], stdout=subprocess.PIPE, check=True).stdout
+    return zstd.compress(data)
 
 
 def unpack(archive):
@@ -86,7 +97,7 @@ def rewrite(mapping, out, olean):
     expected = other_olean(trace) if olean else dict(trace, fromRemoteCache=True)
     written = dict(expected)
     del written['depHash']
-    frame = zstd.compress(json.dumps(written, separators=(',', ':')).encode())
+    frame = zstd_frame(json.dumps(written, separators=(',', ':')).encode())
     out.write_bytes(data[:name_end + 1] + b'\0' + struct.pack('<Q', len(frame)) + frame + data[entry_end:])
     got = unpack(out)
     got_trace = json.loads(got.pop(name.decode()))
