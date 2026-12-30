@@ -19,15 +19,24 @@ def timed (n : Nat) : IO (Nat × Nat) := do
   let t1 ← IO.monoNanosNow
   return (t1 - t0, size)
 
+/-- The least time of `k` runs of `timed n`, and the result's size: one run of a few hundred microseconds takes as long
+as the machine lets it, and beside other tests on a 4-CPU runner one slow run made the ratio 7.4. -/
+def leastOf (k n : Nat) : IO (Nat × Nat) := do
+  let mut best ← timed n
+  for _ in [1:k] do
+    let r ← timed n
+    if r.1 < best.1 then best := r
+  return best
+
 /-- `lean --run cost.lean N`:
-1. `sortDedup` on N and on 4N names, almost all one name, takes at most 5 times as long for 4N: `Array.qsort` with
-   `eraseReps` takes about 16 times as long, quadratic in the copies of one element.
+1. `sortDedup` on N and on 4N names, almost all one name, takes at most 5 times as long for 4N (the least of 5 runs
+   of each): `Array.qsort` with `eraseReps` takes about 16 times as long, quadratic in the copies of one element.
 2. On arrays without that shape it gives what `(xs.qsort lt).eraseReps` gives: sorted, each element once. -/
 def main (args : List String) : IO UInt32 := do
   let n := (args.headD "20000").toNat!
   let _ ← timed (n / 10)  -- warm-up
-  let (small, s1) ← timed n
-  let (big, s2) ← timed (4 * n)
+  let (small, s1) ← leastOf 5 n
+  let (big, s2) ← leastOf 5 (4 * n)
   let ratio := big.toFloat / small.toFloat
   IO.println s!"sortDedup: {n} names ({s1} distinct) {small / 1000} us, {4 * n} names ({s2} distinct) {big / 1000} us, \
     ratio {ratio} (fails at 5)"
