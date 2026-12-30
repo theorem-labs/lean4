@@ -12,6 +12,7 @@
 #      fails (`rfl`), as a clean build of the same sources does (T1 with the same change). A build that succeeds kept
 #      R.M against v2's questions: the red row.
 #   2b. The same input's restore, as in remoteExec D13-b (see below).
+#   2c. A read record of another compile beside that trace is not believed, and the build leaves none behind.
 # Mutants: a restore that leaves the tree's earlier `.qtrace`, and one that leaves the earlier `.qtimes` (the code before
 # f617cdfc): step 2b fails on both.
 source ../common.sh
@@ -76,24 +77,19 @@ if [ -f "$TEST/t2v1.qtimes" ]; then
 fi
 
 # 2b. The same input's restore, as in remoteExec D13-b: R.M's trace in T2 already has this input, an output is gone, and
-# the build directory holds R.M's records of another compile (v2's, planted, with their `.hash` files; its read record
-# with one more space, as the two compiles can read the same files). The restore, under the input lock
-# (`fetchFromCache?`, its `replayCachedIfUpToDate` branch, which clears nothing first), puts back the outputs, T1's read
-# record and T1's contribution record, and leaves no other compile's question trace or times.
+# the build directory holds R.M's question trace, times and contribution record of another compile (v2's, planted, with
+# their `.hash` files). The read record stays the one the trace names: one of other bytes is not believed (2c). The
+# restore, under the input lock (`fetchFromCache?`, its `replayCachedIfUpToDate` branch, which clears nothing first),
+# puts back the outputs and T1's contribution record, and leaves no other compile's question trace or times.
 test_exp -f "$TEST/t2v2.qtimes"
 test_exp -f "$TEST/t1.qcontrib"
 test_cmd_fails cmp -s "$TEST/t1.qcontrib" "$TEST/t2v2.qcontrib"
-for ext in qtrace qtimes reads.json qcontrib; do
+test_cmd cmp "$TEST/t1.reads.json" "t2/$LIB/M.reads.json"
+for ext in qtrace qtimes qcontrib; do
   rm -f "t2/$LIB/M.$ext" "t2/$LIB/M.$ext.hash"
   cp "$TEST/t2v2.$ext" "t2/$LIB/M.$ext"
   if [ -f "$TEST/t2v2.$ext.hash" ]; then cp "$TEST/t2v2.$ext.hash" "t2/$LIB/M.$ext.hash"; fi
 done
-chmod u+w "t2/$LIB/M.reads.json"
-printf ' ' >> "t2/$LIB/M.reads.json"
-if [ -f "t2/$LIB/M.reads.json.hash" ]; then
-  chmod u+w "t2/$LIB/M.reads.json.hash"
-  lean --run ../../buildCommit/hash.lean "t2/$LIB/M.reads.json" | tr -d '\n' > "t2/$LIB/M.reads.json.hash"
-fi
 rm "t2/$LIB/M.olean"
 cd t2
 test_out "restored artifact from cache to: $PWD/$LIB/M.olean" build R -v
@@ -104,6 +100,30 @@ absent_or_t1 t2same qtrace
 test_cmd cmp "$TEST/t1.reads.json" "$TEST/t2same.reads.json"
 test_cmd cmp "$TEST/t1.qcontrib" "$TEST/t2same.qcontrib"
 test_exp ! -f "$TEST/t2same.qtimes"
+
+# 2c. A read record of another compile beside the same trace (v2's, with one more space, as the two compiles can read
+# the same files, and its `.hash` file rewritten), and an output gone: its bytes are not the ones the trace names, so it
+# is not believed, as a missing record is not (`Module.believedReads`). R.M compiles or is kept, and the build leaves a
+# record that the next build believes, not the planted one.
+cp "$TEST/t2v2.reads.json" "$TEST/planted.reads.json"
+chmod u+w "$TEST/planted.reads.json"
+printf ' ' >> "$TEST/planted.reads.json"
+rm -f "t2/$LIB/M.reads.json" "t2/$LIB/M.reads.json.hash"
+cp "$TEST/planted.reads.json" "t2/$LIB/M.reads.json"
+if [ -f "$TEST/t2v2.reads.json.hash" ]; then
+  lean --run ../../buildCommit/hash.lean "$TEST/planted.reads.json" | tr -d '\n' > "t2/$LIB/M.reads.json.hash"
+fi
+rm "t2/$LIB/M.olean"
+cd t2
+test_out "R.M: its read record holds other bytes than the ones its trace names" build R -v
+cd "$TEST"
+test_exp -f "t2/$LIB/M.olean"
+test_cmd_fails cmp -s "$TEST/planted.reads.json" "t2/$LIB/M.reads.json"
+cd t2
+test_out "Build completed successfully" build R -v
+no_match_text "holds other bytes" produced.out
+no_match_text "Built R.M" produced.out
+cd "$TEST"
 
 # 3.
 for t in t1 t2; do printf 'def Imp.a : Nat := 2\ndef Imp.b : Nat := 1\n' > "$t/R/Imp.lean"; done

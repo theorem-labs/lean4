@@ -1199,7 +1199,7 @@ def Module.believedReads (mod : Module) (saved : SavedTrace) (fresh : Bool) : Jo
     -- as other trees restore the same entry; its bytes do not
     if (← readAtRest mod.readsFile descr.hash (churn := true)) matches .differs then
       logVerbose s!"{mod.name}: its read record holds other bytes than the ones its trace names, so it is not \
-        believed and the module compiles"
+        believed, as a missing record is not"
       return .unknown
   ModuleReads.load mod.readsFile fresh
 
