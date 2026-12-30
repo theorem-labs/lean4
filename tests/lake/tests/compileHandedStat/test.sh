@@ -36,7 +36,7 @@ unit() {
   cat work/unit.log
   if [ "$rc" -ne 0 ] || grep -q '^failed:' work/unit.log; then result unit "BAD: exit $rc"
   elif ! grep -q '^row: ' work/unit.log; then result unit "BAD: no row ran"
-  else result unit "OK: $(grep -c '^row: ' work/unit.log) rows"; fi
+  else result unit "OK: $(grep -c '^row: ' work/unit.log) rows, $(grep -c '^SKIPPED: ' work/unit.log || :) skipped"; fi
 }
 tree() {
   mkdir -p "$1/T"
