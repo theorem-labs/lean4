@@ -202,7 +202,8 @@ echo "# ROW runtime"
 LIBM=$(ldd "$(command -v lean)" | awk '/libm\.so\.6/ {print $3}')
 if [ -z "$LIBM" ] || [ ! -f "$LIBM" ]; then fail "runtime: UNKNOWN: lean loads no libm.so.6 ($(ldd "$(command -v lean)" | tr '\n' ' '))"
 else
-  RT=$WORK/rtlib; mkdir -p "$RT"; cp "$LIBM" "$RT/libm.so.6"
+  # each copy is changed in place below, and a copy from a Nix store keeps its read-only mode (555)
+  RT=$WORK/rtlib; mkdir -p "$RT"; cp "$LIBM" "$RT/libm.so.6"; chmod u+w "$RT/libm.so.6"
   pkg "$WORK/rt"
   RTENV=(LAKE_LEAN_ENV=LD_LIBRARY_PATH LD_LIBRARY_PATH="$RT")
   build "$LEAN_ROOT" "$WORK/rt" "$WORK/rt-cache" rt0 "${RTENV[@]}" || fail "runtime: the first build failed"
@@ -236,7 +237,7 @@ echo "# ROW runtimekey"
 # key before task 4.21) restores R1's entry at rk1.
 if [ -z "$LIBM" ] || [ ! -f "$LIBM" ]; then fail "runtimekey: UNKNOWN: lean loads no libm.so.6"
 else
-  RK=$WORK/rklib; mkdir -p "$RK"; cp "$LIBM" "$RK/libm.so.6"
+  RK=$WORK/rklib; mkdir -p "$RK"; cp "$LIBM" "$RK/libm.so.6"; chmod u+w "$RK/libm.so.6"
   pkg "$WORK/rk"
   RKENV=(LAKE_LEAN_ENV=LD_LIBRARY_PATH LD_LIBRARY_PATH="$RK")
   build "$LEAN_ROOT" "$WORK/rk" "$WORK/rk-cache" rk0 "${RKENV[@]}" LAKE_ARTIFACT_CACHE=true ||
@@ -274,7 +275,7 @@ echo "# ROW interposer"
 # and the entry is not kept. Control: emptied again and built without it, the entry is kept.
 if [ -z "$LIBM" ] || [ ! -f "$LIBM" ]; then fail "interposer: UNKNOWN: lean loads no libm.so.6"
 else
-  IP=$WORK/iplib; mkdir -p "$IP"; cp "$LIBM" "$IP/libm.so.6"
+  IP=$WORK/iplib; mkdir -p "$IP"; cp "$LIBM" "$IP/libm.so.6"; chmod u+w "$IP/libm.so.6"
   off=$(unloaded_byte "$IP/libm.so.6")
   if [ "$off" -lt 0 ]; then fail "interposer: UNKNOWN: no section-header string table in the copied libm"
   else

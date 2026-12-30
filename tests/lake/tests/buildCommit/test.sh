@@ -330,7 +330,9 @@ cd "$TEST"
 export LAKE_CACHE_DIR=$TEST/cache6
 LIBM=$(ldd "$(command -v lean)" | awk '/libm\.so\.6/ {print $3}')
 if [ -z "$LIBM" ] || [ ! -f "$LIBM" ]; then echo "FAILURE: UNKNOWN: lean loads no libm.so.6"; exit 1; fi
-RTL=$TEST/rtlib; mkdir -p "$RTL"; cp "$LIBM" "$RTL/libm.so.6"
+# `cp` keeps the source's mode, and a C library in a Nix store is read-only (555), so the copy is made writable for
+# the change below
+RTL=$TEST/rtlib; mkdir -p "$RTL"; cp "$LIBM" "$RTL/libm.so.6"; chmod u+w "$RTL/libm.so.6"
 off=$(python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); i = b.find(b".shstrtab\0"); print(i + 8 if i >= 0 else -1)' \
   "$RTL/libm.so.6")
 if [ "$off" -lt 0 ]; then echo "FAILURE: UNKNOWN: no section-header string table in the copied libm"; exit 1; fi
