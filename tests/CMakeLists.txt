@@ -310,7 +310,7 @@ foreach(T ${LEANLAKETESTS})
                rc=0
                LAKE=lake ./test.sh || rc=$?
                # A passed or skipped test leaves nothing behind, so that the suite fits on a small disk: its `clean.sh`
-               # runs, or, for a test that has none (82 of the 469 registered Lake tests, 55 of them slices of six
+               # runs, or, for a test that has none (82 of the 473 registered Lake tests, 55 of them slices of six
                # sliced suites), the `work/` beside its `test.sh` goes, where such a test writes. A failed test keeps
                # its files, except where LAKE_TEST_CLEAN_FAILED=1 (CI, whose runner ends with the job and whose JUnit
                # file or job log holds the test's output) and it left no file named core, which the job's stacktrace
