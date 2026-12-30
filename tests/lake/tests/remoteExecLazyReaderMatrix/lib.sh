@@ -1062,6 +1062,10 @@ assert_command() {
     [ "$EXP" = success ] || bargs+=(--fails)
     if [ "$fault" = F11 ]; then case $cmd in pack | upload) bargs+=(--archive) ;; esac; fi
     if [ "$cmd" = shake ]; then bargs+=(--check-build); fi
+    # plain shake's check (`BuildConfig.checkOnly`) writes nothing to the Lake cache for an output of the build service
+    # that the build directory holds, whatever an eager start holds (F14's restores from the shared cache fill the Lake
+    # cache with each setting, on purpose)
+    case $fault:$cmd in F13:shake) bargs+=(--reader-cache) ;; esac
     if [ "$fault" = F15 ] && [[ $var == present.* ]] && entry_expected olean; then
       bargs+=("--f15-cache-stat=$C/on")
     fi

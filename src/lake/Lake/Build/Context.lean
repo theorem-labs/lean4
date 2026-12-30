@@ -113,6 +113,16 @@ public structure BuildConfig extends LogConfig where
   offline : Bool := false
   /-- Set by the gather of `lake usage audit sample` alone (`AuditGather`). -/
   auditGather? : Option AuditGather := none
+  /--
+  Whether the build is one of Lake's own runs that build nothing: the check of `lake shake` (`Workspace.checkNoBuild`)
+  or the gather of `lake usage audit sample` (`Workspace.tryNoBuild`). As a reader's fetch (`heldReader`), such a run
+  saves nothing in Lake's cache for an output of the build service that the build directory holds (`getCacheReader`).
+  An output that Lake builds itself (a package's own C object, a static library, an executable, a custom target, and
+  each module where no service runs) the check saves to a writable cache, as upstream Lake does; the gather saves none
+  (`noRestore`). The user's `--no-build` does not set it: that run restores the cache's mappings and entries, as a build
+  does.
+  -/
+  checkOnly : Bool := false
 
 /--
 Whether the build should show progress information.
@@ -571,6 +581,16 @@ reader's run (`BuildConfig.heldReader`). -/
 @[inline, inherit_doc BuildConfig.heldReader]
 public def getHeldReader [Functor m] [MonadBuild m] : m Bool :=
   (·.heldReader) <$> getBuildConfig
+
+/-- Whether the build only reads Lake's cache: a reader's fetch (`BuildConfig.heldReader`) or one of Lake's own runs that
+build nothing (`BuildConfig.checkOnly`). For an output of the build service that the build directory holds, such a run
+adds no cache entry, queues no mapping, relinks no file and writes no `.hash` file. An output that it downloads goes
+into the cache first where artifacts are restored. An output that Lake builds itself (a package's own C object, a static
+library, an executable, a custom target, and each module where no service runs) is saved to a writable cache, as
+upstream Lake does, but not by the gather of `lake usage audit sample` (`noRestore`). The user's `--no-build` is
+neither: it restores the cache's mappings and entries, as a build does. -/
+@[inline] public def getCacheReader [Functor m] [MonadBuild m] : m Bool :=
+  (fun cfg => cfg.heldReader || cfg.checkOnly) <$> getBuildConfig
 
 @[inline, inherit_doc BuildConfig.noRestore]
 public def getNoRestore [Functor m] [MonadBuild m] : m Bool :=

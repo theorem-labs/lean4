@@ -1140,7 +1140,9 @@ def monitorBuild (mctx : MonitorContext) (job : Job (Job α)) : BaseIO (BuildRes
 /--
 Returns whether a build is needed to validate `build`. Does not report on the attempted build.
 
-This is equivalent to checking whether `lake build --no-build` exits with code 0.
+This is equivalent to checking whether `lake build --no-build` exits with code 0. Unlike that build, the check writes
+nothing to Lake's cache for an output of the build service that the build directory holds (`BuildConfig.checkOnly`); an
+output that Lake builds itself it saves to a writable cache, as upstream Lake's check does.
 -/
 public def Workspace.checkNoBuild
   (ws : Workspace) (build : FetchM (Job α))
@@ -1148,7 +1150,7 @@ public def Workspace.checkNoBuild
   if ← ws.packages.anyM (·.hasCutUnpack) then return false
   let plants ← ws.readPlants
   let jobs ← mkJobQueue
-  let cfg := {noBuild := true}
+  let cfg := {noBuild := true, checkOnly := true}
   let mctx ← mkMonitorContext cfg jobs
   let bctx ← mkBuildContext ws plants cfg jobs
   let job ← startBuild bctx build
@@ -1162,8 +1164,8 @@ public def Workspace.checkNoBuild
 /--
 Runs `build` under `--no-build` (`BuildConfig.noBuild`) and gives its result, or `none` when a job failed, as when a
 module of it is not up to date, or when the build's last checkpoint retracted it: the build compiles nothing, restores
-nothing from Lake's artifact cache (`BuildConfig.noRestore`), sets no stamp, and removes no output that its check at
-rest finds changed
+nothing from Lake's artifact cache (`BuildConfig.noRestore`) and writes nothing to it for an output that the build
+service made (`BuildConfig.checkOnly`), sets no stamp, and removes no output that its check at rest finds changed
 (`Module.outputsAtRest`). Takes no build lock and ends its build as every build ends (`writeStamps`, `settleBuild`), so
 that the next one can begin, but finishes none (no push, no outputs file). `lake usage audit sample` gathers its
 compiles so, without the lock: it never waits for a `lake build` of the same workspace, nor makes one wait.
@@ -1174,7 +1176,7 @@ public def Workspace.tryNoBuild
   if ← ws.packages.anyM (·.hasCutUnpack) then return none
   let plants ← ws.readPlants
   let jobs ← mkJobQueue
-  let cfg := {cfg with noBuild := true, noRestore := true}
+  let cfg := {cfg with noBuild := true, noRestore := true, checkOnly := true}
   let mctx ← mkMonitorContext cfg jobs
   let bctx ← mkBuildContext ws plants cfg jobs
   let job ← startBuild bctx build

@@ -402,9 +402,13 @@ def cmd_check_b(on_before, on_after, on_log, off_before, off_after, off_log, rec
     setting off alone is no difference. With `--archive` (`lake pack` or `lake upload` with no setting-off run) the
     archive that the command writes in `.lake` is allowed too. `bookkeeping` counts on neither side. With
     `--check-build` (plain shake, whose check of the default targets is a build) the setting-on run may add as many
-    build records, whose names are random, as the setting-off run. Module traces are compared by `same_trace`, archives
-    by `same_archive`."""
+    build records, whose names are random, as the setting-off run. With `--reader-cache` (plain shake under F13, whose
+    check runs under `--no-build`) the setting-on run writes no mapping to the Lake cache and adds no entry but
+    that of a file it adds to the build directory (a download), whatever the setting-off run's start holds: `same_end`
+    would take a cache entry or a mapping that the command adds for one that an eager start made. Module traces are compared by `same_trace`,
+    archives by `same_archive`."""
     fails = '--fails' in opts
+    reader_cache = '--reader-cache' in opts
     archive = '--archive' in opts
     load = lambda p: {} if p == '-' else json.loads(Path(p).read_text())
     on_end, off_end = load(on_after), load(off_after)
@@ -455,6 +459,7 @@ def cmd_check_b(on_before, on_after, on_log, off_before, off_after, off_log, rec
     archive_group = option_value(opts, '--f15u-group')
     assert bool(archive_case) == bool(archive_group)
     rest = {p: c for p, c in on.items() if p not in allowed}
+    downloaded = {c['raw'] for p, c in on.items() if p.startswith('.lake/') and c['kind'] == 'added' and c.get('raw')}
     for path in sorted(rest.keys() | off.keys()):
         x, y = rest.get(path), off.get(path)
         if archive_case and re.fullmatch(r'\.lake/cutoff-[^/]+\.tar\.gz', path):
@@ -465,6 +470,10 @@ def cmd_check_b(on_before, on_after, on_log, off_before, off_after, off_log, rec
                     and compare_f15u_archive(Path(archive_case), path, Path(archive_group))):
                 continue
             bad.append(f'{path}: expected equivalent archives added by both F15u pack commands')
+            continue
+        if reader_cache and x and (path.startswith('cache/outputs/') or path.startswith('cache/artifacts/') and not (
+                x['kind'] == 'added' and x.get('raw') in downloaded)):
+            bad.append(f'on only: {describe(path, x)}: a write of the Lake cache by a run that may build nothing')
             continue
         if x and y and same_change(x, y, path):
             continue
@@ -565,6 +574,22 @@ def writes_selftest():
     def modes(rel, on_mode, off_mode):
         return lambda side, on, when: put(side, rel, b'x', on_mode if on else off_mode)
 
+    def held_off(rel, data, mode):
+        """A start in which the setting off's side holds REL (an eager start), the setting on's not."""
+        return lambda side, on: None if on else put(side, rel, data, mode)
+
+    mapping = 'cache/outputs/cutoff/0123456789abcdef.json'
+
+    def eager_off(on_files, off_files):
+        """A start in which each side holds its files (path, bytes, mode): the setting off's an eager start's."""
+        return lambda side, on: [put(side, *f) for f in (on_files if on else off_files)]
+
+    def on_adds(*files):
+        return lambda side, on, when: [put(side, *f) for f in files] if on else None
+
+    tree_file, tree_link = (f'{lib}/A.olean', b'entry', 0o644), (f'{lib}/A.olean', b'entry', 0o444)
+    cache_entry = (entry, b'entry', 0o444)
+
     def builds(n_on, n_off):
         def end(side, on, when):
             for i in range(n_on if on else n_off):
@@ -595,6 +620,17 @@ def writes_selftest():
         ('one build record on each side', nothing, builds(1, 1), ('--check-build',), 0),
         ('a build record of a reader', nothing, builds(1, 1), (), 1),
         ('one build record more', nothing, builds(2, 1), ('--check-build',), 1),
+        ('a cache entry that a reader adds and an eager start holds', held_off(entry, b'entry', 0o444),
+         on_only(entry, b'entry', 0o444), (), 0),
+        ('a cache entry that a reader adds and an eager start holds, under --reader-cache', held_off(entry, b'entry', 0o444),
+         on_only(entry, b'entry', 0o444), ('--reader-cache',), 1),
+        ('a cache mapping that a reader adds and an eager start holds, under --reader-cache',
+         held_off(mapping, b'{}', 0o644), on_only(mapping, b'{}'), ('--reader-cache',), 1),
+        ('a stat record beside its entry, under --reader-cache', with_entry, on_only(stat_record), ('--reader-cache',), 0),
+        ('the cache entry of a file that a reader downloads, under --reader-cache',
+         eager_off([], [tree_link, cache_entry]), on_adds(tree_link, cache_entry), ('--reader-cache',), 0),
+        ('a cache entry of a file in the tree before, under --reader-cache',
+         eager_off([tree_file], [tree_link, cache_entry]), on_adds(tree_link, cache_entry), ('--reader-cache',), 1),
         ('a copy against a link in the tree', nothing, modes(f'{lib}/A.olean', 0o644, 0o444), (), 0),
         ('another executable bit in the tree', nothing, modes(f'{lib}/A.so', 0o755, 0o644), (), 1),
         ('a writable entry in the cache', nothing, modes(entry, 0o644, 0o444), (), 1),

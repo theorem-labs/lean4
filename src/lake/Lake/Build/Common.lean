@@ -1901,7 +1901,9 @@ record, archive mark and keep) to the cache, unless a mapping for the `inputHash
 trace whose build's commit record covers it, or that is `restored` (from a mapping of the current namespace: no other
 is read). A trace of the running build counts through the queue: the mapping is a pending publication
 (`publishAfterAdmission`), which the checkpoint whose record covers the trace writes, since the trace was written
-before it was queued.
+before it was queued. A run that only reads Lake's cache (a reader's fetch, the check of `lake shake`: `getCacheReader`)
+queues no mapping; the user's `--no-build` queues one, as a build does, so that a mapping removed from the cache comes
+back.
 
 **For internal use only.**
 -/
@@ -1914,7 +1916,7 @@ before it was queued.
         try
           unless ← usageKeepCurrent data.usageKeep? do return none
           let arts ← resolveOutputs (CacheOutput.ofData out data.remote?)
-          if (← pkg.isArtifactCacheWritable) then
+          if (← pkg.isArtifactCacheWritable) && !(← getCacheReader) then
             let cache ← getLakeCache
             -- A publication makes the build check the toolchain and write a commit record at its end, so none is queued
             -- that would leave the mapping as it is: a build that changes nothing has nothing to publish
@@ -2103,13 +2105,14 @@ The artifact of `file` with the hash that its saved trace records, if the file h
 `none` where it does not, or the trace records no hash, as one that `buildUnlessUpToDate` or `buildFileUnlessUpToDate'`
 wrote for the same file: nothing then says which bytes the file should hold. The `.hash` file is written where it gives
 another hash: it alone can describe other bytes than the file holds, as a copy of `.lake` taken during a build can hold
-the file and its `.hash` from before a compile, and the trace that the compile wrote.
+the file and its `.hash` from before a compile, and the trace that the compile wrote. A run that only reads Lake's cache
+(`getCacheReader`) writes no `.hash`: the artifact has the trace's hash all the same.
 -/
 def SavedTrace.fileArtifact? (saved : SavedTrace) (file : FilePath) (ext := "art") (text := false) :
     JobM (Option Artifact) := do
   let some descr := saved.artifactDescr? | return none
   let some obj ← artifactAtRest? file descr.hash text | return none
-  unless (← Hash.load? (FilePath.mk (file.toString ++ ".hash"))) == some descr.hash do
+  unless (← getCacheReader) || (← Hash.load? (FilePath.mk (file.toString ++ ".hash"))) == some descr.hash do
     writeFileHash file descr.hash
     -- No lock is held (as in `fetchFileHash`): a build that replaced the file meanwhile, under its lock, writes its
     -- own `.hash`, so this one stays only if the file is still the object that held these bytes
@@ -2765,7 +2768,10 @@ replays an up-to-date artifact: with a writable Lake cache, from the cache entry
 entry, `file` is saved under `ext` with the trace's log and record, if it still has the hash that the trace records:
 else it is quarantined, with a warning that names `target`, and the result is `none` (`recacheArtifact?` with the link
 pin, because another job can read the file during the save). Without a writable Lake cache, it is the file with the
-trace's hash (`SavedTrace.fileArtifact?`).
+trace's hash (`SavedTrace.fileArtifact?`), and so it is in a run that only reads Lake's cache (a reader's fetch, the
+check of `lake shake`: `getCacheReader`) where the file is not the cache entry already: such a run relinks nothing, adds
+no cache entry and queues no mapping, which would also make it write a commit record. The next build saves the file.
+The user's `--no-build` saves it, as a build does.
 -/
 public def replayServiceArtifact
   (pkg : Package) (inputHash : Hash) (savedTrace : SavedTrace) (target : String) (file : FilePath)
@@ -2787,6 +2793,7 @@ public def replayServiceArtifact
   let exe := record?.any (·.executable recordExt)
   unless (← pkg.isArtifactCacheWritable) do
     return (← savedTrace.fileArtifact? file ext).map (·, record?)
+  let cacheReader ← getCacheReader
   if let some (art : XArtifact exe) ← getArtifactsUsingTrace? inputHash savedTrace pkg then
     -- A file that is the entry already (or a held artifact) is taken as it is, on one look at it (`artifactInPlace?`),
     -- which writes nothing and which nothing compares again, so it takes no lock, as `buildArtifactUnlessUpToDate`
@@ -2798,9 +2805,11 @@ public def replayServiceArtifact
       restoreArtifact? file art exe
     let restored? ← match inPlace? with
       | some restored => pure (some restored)
-      | none => relink
+      | none => if cacheReader then pure none else relink
     if let some restored := restored? then
       return some (restored, record?)
+  if cacheReader then
+    return (← savedTrace.fileArtifact? file ext).map (·, record?)
   let some descr := savedTrace.artifactDescr? | return none
   -- The save can relink the file to an entry, and takes the file away where it holds other bytes than the trace says. So it
   -- holds the file's native lock, while the trace there still gives the file these bytes: another build can have published
