@@ -325,6 +325,7 @@ build "$TA" "$WORK/adm" "$WORK/adm-cache" adm3
 if reused adm3; then fail "admission: a module was reused after bin/lean changed"; fi
 expect_unadmitted adm3 T.K bin/lean
 
+rm -rf "$TA"  # the copies of the rows above (copy_toolchain)
 echo "# ROW lakefiles"
 TL=$WORK/tc-lakefiles
 copy_toolchain "$TL" || fail "lakefiles: the copy does not verify: $(cat "$WORK/verify-tc-lakefiles.log")"
@@ -425,6 +426,7 @@ id2=$(usage_decision "$WORK/pre2.dec" T.K identity 2>/dev/null || echo none)
 echo "T.K's identity under the two prefixes: $id1 / $id2"
 [ "$id1" != none ] && [ "$id1" = "$id2" ] || fail "prefixes: T.K's identity differs between the two prefixes"
 
+rm -rf "$P1" "$P2"  # the copies of the rows above (copy_toolchain)
 echo "# ROW verify"
 TV=$WORK/tc-verify
 copy_toolchain "$TV" || fail "verify: the copy does not verify: $(cat "$WORK/verify-tc-verify.log")"
@@ -447,6 +449,7 @@ else
   else echo "EXPECT ok: verify: refused: $(head -n 2 "$WORK/verify-bad.log")"; fi
 fi
 
+rm -rf "$TV"  # the copies of the rows above (copy_toolchain)
 echo "# ROW corerecord"
 # A copy of the toolchain keeps from the store the toolchain filled (it is verified again and has the same identity);
 # a copy whose core contribution record was edited, its manifest line edited with it and the manifest replaced by a
@@ -475,6 +478,7 @@ else
   expect cr2 T.K compile no-entry
 fi
 
+rm -rf "$TP" "$TF"  # the copies of the rows above (copy_toolchain)
 echo "# ROW selfcheckmiss"
 # A self-check miss publishes nothing (Module.recordEntry, SelfCheck.run): on a copy of the toolchain whose record of
 # `Lean.Data.NameMap.Basic` has `Lean.NameMap.find?`'s exact digest changed (the manifest line rewritten with it, so the
@@ -508,6 +512,7 @@ rm -rf "$WORK/sm/.lake/build"
 build "$TM" "$WORK/sm" "$WORK/sm-cache" sm1 || fail "selfcheckmiss: the second build failed"
 expect sm1 T.F compile no-entry
 
+rm -rf "$TM"  # the copies of the rows above (copy_toolchain)
 echo "# ROW lakeimport"
 # A module that imports a Lake module (T.L) has a key and keeps after an unrelated edit (T.K2's source), its outputs
 # emptied so that the build decides: the trace writer reads the toolchain's manifest for the outside mix (C1 R2), and
@@ -557,6 +562,7 @@ else
     fail "outsiderecord: the refusal does not say that the toolchain's other modules differ: $(grep -m1 'T\.L' "$WORK/or2.log")"
 fi
 
+rm -rf "$TO"  # the copies of the rows above (copy_toolchain)
 echo "# ROW coreoutput"
 # A copy whose core output (in compilerDigest's projection) was edited, its manifest's exact and normalized lines
 # rewritten to match and the manifest replaced by a rename: (a) with the manifest's digest kept, full verification
@@ -621,6 +627,7 @@ else
   done
 fi
 
+rm -rf "$TOA" "$TOB" "$TOC"  # the copies of the rows above (copy_toolchain)
 echo "# ROW slices"
 # A copy whose `lib/lean/usage-slices.json` lists a slice its `bin/lean` does not register (a name no slice takes),
 # the file's manifest line rewritten to match and the manifest replaced by a rename: copy admission verifies it again
@@ -658,6 +665,7 @@ pkg "$WORK/sl"
 build "$TS" "$WORK/sl" "$WORK/sl-cache" sl1 || fail "slices: the build with the forged copy failed"
 expect sl1 T.K compile toolchain-unverified
 
+rm -rf "$TS"  # the copies of the rows above (copy_toolchain)
 echo "# ROW relocated"
 TR=$WORK/tc-redirect LAKEMOD=Lake/Util/Lift OTHER=Lake/Util/Error
 copy_toolchain "$TR" || fail "relocated: the copy does not verify: $(cat "$WORK/verify-tc-redirect.log")"
@@ -713,6 +721,7 @@ print(s.get("importArtsComplete"), s.get("toolchainByName"), len(tc))
 EOF
 }
 
+rm -rf "$TR"  # the copies of the rows above (copy_toolchain)
 echo "# ROW norecords"
 TN=$WORK/tc-norecords
 copy_toolchain "$TN" || fail "norecords: the copy does not verify: $(cat "$WORK/verify-tc-norecords.log")"
@@ -761,6 +770,7 @@ if [[ $NRE =~ ^[0-9a-f]{64}$ && $NRI =~ ^[0-9a-f]{64}$ ]]; then
   else fail "norecords: the refusal does not name $NRM: $(grep -m1 'Compiling T.K' "$WORK/nr4.log")"; fi
 else fail "norecords: UNKNOWN: no one entry of T.K ('$NRE') or no identity on the copy ('$NRI') to plant it under"; fi
 
+rm -rf "$TN"  # the copies of the rows above (copy_toolchain)
 echo "# ROW nodigest"
 TD=$WORK/tc-nodigest
 copy_toolchain "$TD" || fail "nodigest: the copy does not verify: $(cat "$WORK/verify-tc-nodigest.log")"
@@ -779,6 +789,7 @@ if build "$TD" "$WORK/nd" "$WORK/nd-cache" nd1; then
   [ "$(usage_entries "$NDS" T.K)" = "$NDE" ] || fail "nodigest: the build without a digest wrote an entry of T.K"
 else fail "nodigest: the build without a digest failed: $(tail -n 20 "$WORK/nd1.log")"; fi
 
+rm -rf "$TD"  # the copies of the rows above (copy_toolchain)
 echo "# ROW olean"
 TL=$WORK/tc-olean
 copy_toolchain "$TL" || fail "olean: the copy does not verify: $(cat "$WORK/verify-tc-olean.log")"
@@ -803,6 +814,7 @@ read -r flag byname ents <<<"$(setup_flag "$WORK/ol" T/K)"
 if [ "$flag" != True ]; then echo "EXPECT ok: olean: T.K's setup has no importArtsComplete ($flag, $ents toolchain entries)"
 else fail "olean: T.K's setup sets importArtsComplete, its closure listed from an .olean the manifest does not bind"; fi
 
+rm -rf "$TL"  # the copies of the rows above (copy_toolchain)
 echo "# ROW entryold"
 # A store entry of version 2 can lack the checks of its library's `needs` files without saying so (`Lake.ReadVerdict.checks`,
 # LINUX-2693): it is refused by the rule `version`, and the module compiles. The workspace's entries written again at
@@ -874,6 +886,7 @@ build "$TS" "$WORK/sa" "$WORK/sa-cache" sa1 LAKE_ARTIFACT_CACHE=true ||
   fail "startadmission: the build after verification failed: $(tail -n 20 "$WORK/sa1.log")"
 grep -q 'Built T\.K' "$WORK/sa1.log" || fail "startadmission: T.K was reused from an unadmitted build"
 
+rm -rf "$TS"  # the copies of the rows above (copy_toolchain)
 echo "# ROW waited"
 # Lake reads the toolchain's compiler digest when it starts, and admits the toolchain once it has the workspace's lock.
 TW=$WORK/tc-waited TN=$WORK/tc-waited-new
