@@ -1,0 +1,1 @@
+Counts this process's threads; interpreted, the workers that `lean` started to elaborate the file count too.

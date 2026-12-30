@@ -878,8 +878,12 @@ class task_manager {
         return m_eager_std_workers != UINT_MAX;
     }
 
+    // Queued tasks lack a worker, and the pool may grow. A worker that was told of a queued task still counts as idle
+    // until it dequeues one, so tasks lack a worker while there are more queued tasks than idle workers, not only while
+    // no worker is idle: else a burst queued while one worker is idle runs on that worker, one task after another
+    // (leanprover/lean4#17184).
     bool starved() const {
-        return m_queues_size > 0 && m_idle_std_workers == 0 && m_std_workers.size() < m_max_std_workers;
+        return m_queues_size > m_idle_std_workers && m_std_workers.size() < m_max_std_workers;
     }
 
     // Starts `n` workers, at most one per queued task and within the pool's limit.
@@ -970,7 +974,7 @@ class task_manager {
         m_queues[prio].push_back(t);
         m_queues_size++;
         m_queued_tasks++;
-        if (!m_idle_std_workers && m_std_workers.size() < m_max_std_workers)
+        if (starved())
             grow();
         else
             m_queue_cv.notify_one();
@@ -1219,10 +1223,14 @@ public:
         }
         if (in_pool) {
             m_max_std_workers++;
-            if (m_idle_std_workers == 0)
-                grow();
-            else
+            // The raised limit lets one more task run. A worker that the limit held back sleeps, still idle, until it
+            // is told (see the worker loop): tell one, else in a paced pool at its limit the queued tasks and this wait
+            // can wait for it forever. Grow, as `enqueue_core` does, only while queued tasks lack a worker within the
+            // limit (`starved`), or while no worker is idle at all.
+            if (m_idle_std_workers > 0)
                 m_queue_cv.notify_one();
+            if (m_idle_std_workers == 0 || starved())
+                grow();
         }
         m_task_finished_cv.wait(lock, [&]() { return t->m_value != nullptr; });
         if (in_pool) {

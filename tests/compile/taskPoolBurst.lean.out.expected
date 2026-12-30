@@ -1,0 +1,8 @@
+unpaced: ran in parallel
+paced: ran in parallel
+paced, 1 eager worker, run 1: ran in parallel
+paced, 1 eager worker, run 2: ran in parallel
+paced, 1 eager worker, run 3: ran in parallel
+paced, 1 eager worker, run 4: ran in parallel
+paced, 1 eager worker, run 5: ran in parallel
+paced, 1 eager worker, polled: 100 bursts ran in parallel

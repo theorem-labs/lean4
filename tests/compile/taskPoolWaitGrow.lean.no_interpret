@@ -1,0 +1,1 @@
+Interpreted, `lean` has started workers of its own to elaborate the file, and an idle one of them can run `y`, so the case passes without the growth that it tests.

@@ -1,0 +1,1 @@
+Spawns `IO.appPath` for each case, which is the `lean` binary when interpreted.

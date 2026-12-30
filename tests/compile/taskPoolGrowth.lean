@@ -80,8 +80,7 @@ def main (args : List String) : IO Unit := do
     report "unpaced barrier" (· ≥ 32)
     return
   if args == ["sleepers"] then
-    -- In the parent, workers left idle by the cases before count as free until they take a task,
-    -- and a task queued while one counts as free does not make the pool grow. Here no worker is
+    -- In a child process, so that no worker is left idle by the cases before. Here no worker is
     -- idle while tasks are queued: each holds its task until all 32 have started, and all are
     -- queued well inside the pacer's first delay. It reaches 32 workers after 9 delays (1.8 s), at
     -- one worker per delay after 28 (5.6 s); without growth only the 4 eager workers start.

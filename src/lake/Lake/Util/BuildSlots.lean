@@ -200,9 +200,9 @@ long it waited (in milliseconds) before `act` runs.
 Runs `request` as `withRequestTurn` does, as a task: it waits for its turn holding no thread, and
 then runs on a thread of its own (`Task.Priority.dedicated`), never on a worker of the task pool.
 Requests that block their thread on a process and must run at the same time start this way: two
-tasks queued back to back can get one pool worker between them when one worker is idle (the
-runtime's `enqueue_core` starts a worker only when none is idle). The turns bound these threads:
-at most `most` run at once.
+tasks queued back to back can get one pool worker between them: the pool starts no worker past
+its limit, and Lake's paced pool starts one past its eager workers only after a delay (the
+runtime's `enqueue_core` and `grow`). The turns bound these threads: at most `most` run at once.
 -/
 public def requestTurnTask (most : Nat) (prio : Task.Priority) (request : BaseIO α) :
     BaseIO (Task α) := do
