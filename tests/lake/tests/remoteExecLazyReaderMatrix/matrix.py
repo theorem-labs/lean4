@@ -1752,11 +1752,19 @@ def baseline_diff(want, got, want_names=None, got_names=None):
             a = sorted(host_free(w, want_names) for w in a or [])
             b = sorted(host_free(w, got_names) for w in b or [])
         elif k == 'requests':
-            a = ['probe' if item == 'hello' else item for item in a or []]
+            a = ['probe' if item == 'hello' else scratch_name(item) for item in a or []]
             b = b or []
         if a != b:
             bad.append(k)
     return bad
+
+
+def scratch_name(text):
+    """TEXT with each scratch directory of a download as `.lake-re.<id>`. The client downloads each file to a directory
+    of its own beside it, `.<session tag>-<serial>` (`Reclient.place`): the tag is random (`mktemp` at c180a1e4, now
+    `lake-re` and `uniqueTmpSuffix`, `.<pid>.<n>.<random>.tmp`) and the serial counts the session's earlier processes
+    and downloads, so neither says which file a request asks for."""
+    return re.sub(r'/\.lake-re\.[^/]*-\d+/', '/.lake-re.<id>/', text)
 
 
 def request_list(requests):
@@ -1772,9 +1780,7 @@ def request_list(requests):
         if m == 'run':
             out.append(f'run {p.get("mnemonic")} {p.get("target")}{"!" if p.get("skipCacheLookup") else ""}')
         elif m == 'materialize':
-            # The client downloads each file to a directory of its own, whose name `mktemp` makes
-            files = (re.sub(r'/\.lake-re\.\w+-(\d+)/', r'/.lake-re.<id>-\1/', norm_text(f.get('path', '')))
-                     for f in p.get('files') or [])
+            files = (scratch_name(norm_text(f.get('path', ''))) for f in p.get('files') or [])
             out.append(' '.join(['materialize', *sorted(files)]))
         else:
             out.append(m)
@@ -2195,6 +2201,20 @@ def cmd_baseline_selftest():
         faults, _ = download_failure(fault, ('olean',), text, events, before, after, output, blobs)
         if bool(faults) != should_fail:
             print(f'native download control failed: {name}: {faults}')
+            sys.exit(1)
+    # A download's scratch directory: the record's name at c180a1e4 against today's, which another tag and serial give
+    scratch = 'materialize <tree>/.lake/build/lib/lean/T/{}/blob'
+    recorded = dict(want, requests=[scratch.format('.lake-re.<id>-0'), 'probe'])
+    today = '.lake-re.1170100.1.1c672a818d03251e.tmp-1'
+    for name, item, same in (
+            ("today's tag and serial", scratch.format(today), True),
+            ('another file', scratch.format(today).replace('/blob', '/other'), False),
+            ('another directory', scratch.format(today).replace('/T/', '/U/'), False),
+            ('no scratch directory', scratch.format('x'), False)):
+        diff = baseline_diff(recorded, dict(want, requests=sorted([scratch_name(item), 'probe'])), want_names,
+                             want_names)
+        if (not diff) != same:
+            print(f'baseline control: a download\'s scratch directory: {name}: {diff or "matches"} (wrong)')
             sys.exit(1)
     bad = []
     for name, got, got_names, same, *record in cases:
