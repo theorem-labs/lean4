@@ -2038,12 +2038,13 @@ rf_outlevel_c_check() { rf_failed_b; }
 # A cross-module table entry written without a read of the declaration it names: B adds a unification hint for A's
 # `h` with `unificationHintExtension.add` and never looks `h` up, so only B's table record (its `.olean`) holds `h`'s
 # digest. State 1 changes `h`'s value: a fresh compile of B stores another record, so B must compile. Control: the
-# same change to A's `other`, which B's record does not name, keeps B.
+# same change to A's `other`, which B's record does not name, keeps B. The hint has a key: `DiscrTree.insertKeyValue`
+# panics on an empty key sequence, and a compile that panics may get no key.
 rf_table_a() { printf 'def h : Nat := %s\ndef other : Nat := %s\n' "$1" "$2" > T/A.lean; }
 rf_table_files() {
   rd_package
   rf_table_a 1 0
-  printf 'import T.A\nimport Lean.Meta.UnificationHint\nopen Lean Meta\nrun_meta unificationHintExtension.add { keys := #[], val := `h }\n' > T/B.lean
+  printf 'import T.A\nimport Lean.Meta.UnificationHint\nopen Lean Meta\nrun_meta unificationHintExtension.add { keys := #[DiscrTree.Key.other], val := `h }\n' > T/B.lean
 }
 rf_table_hint_s0() { rf_table_files; }
 rf_table_hint_s1() { rf_table_a 2 0; }
