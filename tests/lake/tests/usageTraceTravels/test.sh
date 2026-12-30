@@ -17,6 +17,9 @@ A="$WORK_DIR/cache-a"
 B="$WORK_DIR/cache-b"
 mkdir -p "$WORK_DIR"
 cp -r lakefile.toml Test.lean Test "$WORK_DIR/"
+# `cp` keeps the files' modes, and CI makes every tracked file read-only before the tests ("Protect Source Tree" in
+# build-template.yml): the copy must be writable, since the rows edit Test/Basic.lean
+chmod -R u+w "$WORK_DIR"
 cd "$WORK_DIR"
 init_git
 export ELAN_TOOLCHAIN=
@@ -100,6 +103,8 @@ judge() {
   LAKE_CACHE_DIR="$B" test_not_out 'Built Test' build Test -v
   match_text 'Unpacked Test' produced.out
   travelled
+  # the file's mode, owner and folder before the edit (GitHub run 52589541712's aarch64 job: "Permission denied")
+  stat -c 'before the edit: %A %U:%G %n' Test/Basic.lean Test
   echo 'def unused := 1' >> Test/Basic.lean
   rm -f "$1.dec"
   LAKE_CACHE_DIR="$B" LAKE_USAGE_DECISIONS="$PWD/$1.dec" test_run build Test -v
