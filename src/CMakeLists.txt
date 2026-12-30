@@ -1245,24 +1245,28 @@ endif()
 # of the built compiler, the stamp of every `.olean` header and binary, the toolchain modules' `.qcontrib` records read
 # back from their stamped parts and source headers, and the manifest. They run after every other target that writes the
 # toolchain's `bin/` or `lib/`, as the digest covers those files and the stamp changes them. Off Linux the toolchain
-# keeps its githash stamp when no Python is found, and also when the Python found cannot read this build's paths: on
-# Windows `python3` is MSYS2's, a POSIX program that takes `D:/...` for a relative path and so opens neither the script
-# nor the build directory ("can't open file '/d/a/lean4/lean4/build/stage1/D:/a/lean4/lean4/src/../script/usage/
-# compiler-digest.py'"). The question is asked of the Python that was found, not of the system it runs on.
+# keeps its githash stamp when no Python is found, and also when the Python found cannot run this build's script by its
+# path: on Windows `python3` is MSYS2's, whose interpreter takes the script path `D:/...` for a relative path and so
+# opens no script ("can't open file '/d/a/lean4/lean4/build/stage1/D:/a/lean4/lean4/src/../script/usage/
+# compiler-digest.py'"). Its `os.path.isabs` says yes to `D:/...` (MSYS2 patches it), so the question is asked as the
+# target asks it: the Python found runs a script named by an absolute path of this build, from the same directory, and
+# that script must find the build directory.
 if(STAGE GREATER 0 AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten")
   if(CMAKE_SYSTEM_NAME MATCHES "Linux")
     find_program(LEAN_PYTHON3 NAMES python3 REQUIRED)
   else()
     find_program(LEAN_PYTHON3 NAMES python3)
     if(LEAN_PYTHON3)
+      set(_probe "${CMAKE_BINARY_DIR}/CMakeFiles/lean-python3-runs-build-paths.py")
+      file(WRITE "${_probe}" "import os, sys\nsys.exit(0 if os.path.isdir(sys.argv[1]) else 1)\n")
       execute_process(
-        COMMAND "${LEAN_PYTHON3}" -c "import os, sys; sys.exit(0 if os.path.isabs(sys.argv[1]) else 1)"
-                "${CMAKE_BINARY_DIR}"
+        COMMAND "${LEAN_PYTHON3}" "${_probe}" "${CMAKE_BINARY_DIR}"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         RESULT_VARIABLE LEAN_PYTHON3_READS_PATHS OUTPUT_QUIET ERROR_QUIET
       )
       if(NOT LEAN_PYTHON3_READS_PATHS EQUAL 0)
-        message(STATUS "${LEAN_PYTHON3} does not read ${CMAKE_BINARY_DIR} as an absolute path: no compiler digest, "
-                       "the toolchain keeps its githash stamp")
+        message(STATUS "${LEAN_PYTHON3} cannot run ${_probe} on ${CMAKE_BINARY_DIR} (${LEAN_PYTHON3_READS_PATHS}): "
+                       "no compiler digest, the toolchain keeps its githash stamp")
         set(LEAN_PYTHON3 "")
       endif()
     endif()
