@@ -135,7 +135,8 @@ public structure Env where
   /--
   Whether the builds of this Lake keep no module (`LAKE_USAGE_KEEP=off`): a stale module that the decision would keep
   compiles, with the rule `keep-off` (`Module.usageDecision`). A module whose trace is up to date is replayed as always,
-  and no store's control (`ctl/cutoff`) changes.
+  and no store's control (`ctl/cutoff`) changes. A result of the build service leaves no entry in the usage store
+  (`Module.noteServiceRecords`); a local compile leaves one as always.
   -/
   usageKeepOff : Bool := false
   /--
