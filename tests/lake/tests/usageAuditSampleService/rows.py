@@ -335,7 +335,8 @@ def plugin_no_record():
     (`Lake.Usage.checkNatives`), and there is no keep of it to audit. With no service record in its trace, Q's library is one
     that a build makes again: the audit makes and sends nothing, and Q is stale."""
     global TREE
-    cc = next(filter(None, map(shutil.which, ("cc", "gcc", "clang", "clang-21"))), None)
+    # test.sh's compiler, which Lake can bind and which links a release's Lean library (PLUGIN_CC), else one on PATH
+    cc = os.environ.get("PLUGIN_CC") or next(filter(None, map(shutil.which, ("cc", "gcc", "clang", "clang-21"))), None)
     if not check(cc, "plugin_no_record: this machine has a C compiler", "UNKNOWN: none, so the row says nothing"):
         return
     was, TREE = TREE, f"{W}/plugin"
