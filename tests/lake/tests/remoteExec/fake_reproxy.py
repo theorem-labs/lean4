@@ -229,14 +229,22 @@ def unauthenticated(tools, path, target):
     return "the token expired"
 
 
-def process_stopped(pid):
-    """Whether every thread of the process `pid` is stopped by a signal (or has ended)."""
-    states = []
-    with contextlib.suppress(OSError):
-        for task in Path(f"/proc/{pid}/task").iterdir():
-            with contextlib.suppress(OSError, IndexError):
-                states.append(task.joinpath("stat").read_text().rsplit(")", 1)[1].split()[0])
-    return bool(states) and all(state in ("T", "t", "Z", "X") for state in states)
+def end_or_stop(pid, signum):
+    """Sends SIGKILL or SIGSTOP to the proxy `pid` and returns when none of its threads can run any more. `kill` returns
+    before that, and the proxy could still answer the call that is to lose it."""
+    os.kill(pid, signum)
+    limit = time.monotonic() + 30
+    while True:
+        states = set()
+        for stat in Path(f"/proc/{pid}/task").glob("*/stat"):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                states.add(stat.read_text().rpartition(")")[2].split()[0])
+        if states <= {"Z", "X"} if signum == signal.SIGKILL else states == {"T"}:
+            return
+        if time.monotonic() > limit:
+            # Not an `OSError`, which `call` takes for a lost proxy
+            raise RuntimeError(f"the proxy {pid} still runs 30 s after signal {signum}: {sorted(states)}")
+        time.sleep(0.005)
 
 
 def call(tools, flags, run):
@@ -287,16 +295,11 @@ def call(tools, flags, run):
         if flags["command_id"] == os.environ.get("FAKE_PROXY_DIE_ON"):
             with contextlib.suppress(FileExistsError):
                 (tools / "died").touch(exist_ok=False)
-                os.kill(int(Path(f"{path}.pid").read_text()), signal.SIGKILL)
+                end_or_stop(int(Path(f"{path}.pid").read_text()), signal.SIGKILL)
         if flags["command_id"] == os.environ.get("FAKE_PROXY_STOP_ON"):
             with contextlib.suppress(FileExistsError):
                 (tools / "stopped").touch(exist_ok=False)
-                pid = int(Path(f"{path}.pid").read_text())
-                os.kill(pid, signal.SIGSTOP)
-                # `kill` returns before every thread of the proxy has stopped, and one that still runs would answer
-                until = time.monotonic() + 5
-                while not process_stopped(pid) and time.monotonic() < until:
-                    time.sleep(0.01)
+                end_or_stop(int(Path(f"{path}.pid").read_text()), signal.SIGSTOP)
         # `rewrapper` writes the action's log from the proxy's answer, so there is none before it
         log = Path(flags["action_log"])
         text = log.read_text() if log.exists() else None
