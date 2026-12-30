@@ -48,6 +48,14 @@ popd
 
 # Build with v2
 echo "# TEST: v2"
+# The checkout of v2 fails if a file that the commit tracks has other bytes now (GitHub run 52589541712: git refused,
+# "Your local changes to the following files would be overwritten by checkout: b.txt.trace"). Print each such file,
+# its bytes as committed and as they are, and its time, so that a failure shows what Lake wrote
+git -C .lake/packages/dep diff --name-only | while read -r f; do
+  echo "the build changed $f, which v1 tracks: $(stat -c '%s bytes, modified %y' ".lake/packages/dep/$f")"
+  echo "--- as committed:"; git -C .lake/packages/dep show "HEAD:$f" | od -A d -c
+  echo "--- as it is:"; od -A d -c ".lake/packages/dep/$f"
+done
 test_run update
 test_cmd_eq "2" cat .lake/packages/dep/a.txt
 test_cmd_eq "2b" cat .lake/packages/dep/b.txt
