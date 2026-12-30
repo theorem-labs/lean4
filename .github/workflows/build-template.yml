@@ -355,6 +355,10 @@ jobs:
         if: runner.os == 'Linux' && matrix.test
       - name: Test
         id: test
+        # A failed test's files stay on a workstation; here the runner ends with the job and the JUnit file holds the
+        # output, so they go too, except beside a core file (tests/CMakeLists.txt)
+        env:
+          LAKE_TEST_CLEAN_FAILED: 1
         run: |
           ulimit -c unlimited  # coredumps
           # `LEAN_GITHASH` from "Build Stage 0 & Configure Stage 1" names the stage0 tree, which keys the core build's
@@ -403,6 +407,8 @@ jobs:
           nix develop -c make -C ../build -j$NPROC bench
         if: matrix.test-bench
       - name: Check rebootstrap
+        env:
+          LAKE_TEST_CLEAN_FAILED: 1
         run: |
           set -e
           git config user.email "stage0@lean-fro.org"
