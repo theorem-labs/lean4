@@ -347,6 +347,17 @@ foreach(T ${LEANLAKETESTS})
     if(T_PATH MATCHES "^tests/lake/tests/remoteCacheClaim/")
       set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
     endif()
+    # Three tests make and remove a probe file in the shared toolchain's `bin/`: remoteExecToolchainReads, and the
+    # usageFaults slices that run the cases `rk_appears` and `rk_archive` (usageFaults/cases.sh; slices 5 and 7 of 8 by
+    # their place in `all_cases`). sharedToolchainStamps fails when any file there comes or goes while it runs, so it takes
+    # the lock of each, and each of them only its own: they still run beside each other
+    if(T_PATH MATCHES "^tests/lake/tests/sharedToolchainStamps/")
+      set_tests_properties("${T_PATH}" PROPERTIES RESOURCE_LOCK "toolchain_bin_reads;toolchain_bin_uf5;toolchain_bin_uf7")
+    elseif(T_PATH MATCHES "^tests/lake/tests/remoteExecToolchainReads/")
+      set_tests_properties("${T_PATH}" PROPERTIES RESOURCE_LOCK toolchain_bin_reads)
+    elseif(T_PATH MATCHES "^tests/lake/tests/usageFaults/s([57])/")
+      set_tests_properties("${T_PATH}" PROPERTIES RESOURCE_LOCK "toolchain_bin_uf${CMAKE_MATCH_1}")
+    endif()
   endif()
 endforeach(T)
 
