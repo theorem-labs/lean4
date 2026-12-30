@@ -29,6 +29,8 @@ def LeanExe.recBuildExe (self : LeanExe) : FetchM (Job FilePath) :=
   infoJob.mapM fun info => do
     let args := self.exeOnlyLinkArgs ++ info.args
     addPureTrace self.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
+    -- This link goes straight to `buildLeanExeSync`, not through `buildLeanExe`, so the files that its arguments name
+    -- (the executable's own `-l`, and the library's) go into the trace in `buildLeanExeSync`, which links it
     buildLeanExeSync self.file info.objs info.libs args self.sharedLean (prepare := do
       fetchNativeFiles info.objs
       fetchNativeLibraries info.libs)

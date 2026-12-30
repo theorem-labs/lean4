@@ -1168,14 +1168,57 @@ def usageReadsTrace? (reads : ModuleReads) (loadsHold := true) : FetchM (Option 
   reads.trace? (← getBuildContext).usage.store.memo.files (← usageReadRoots) loadsHold
 
 /--
+Decodes a module's output descriptors (as recorded by `buildAction`/`writeFetchTrace`, see
+`ToOutputJson ModuleOutputArtifacts`) from a saved trace, if present and well-formed.
+-/
+def SavedTrace.moduleOutputDescrs? (self : SavedTrace) : Option ModuleOutputDescrs := do
+  let .ok data := self | none
+  let some outputs := data.outputs? | none
+  (ModuleOutputDescrs.fromJson? outputs).toOption
+
+/--
+The module's read record (`Module.readsFile`) as a build may believe it: its bytes must be the ones the module's saved
+trace names (`ModuleOutputDescrs.reads?`, the `rd` field, which every compile and every restore writes with the other
+outputs). The record says what the compile read and whether its key covers it, and Lake keeps and restores outputs by
+it, so a record that something other than Lake wrote over is not the one this module's compile left: it is not
+believed. Such a module has no known record and compiles, as one with a record that is missing, unreadable or of
+another version does (`ModuleReads.load`, `tests/lake/tests/compileReadsRecord`).
+
+`fresh`: the module was never built in this tree (neither trace nor record), where a record of a compile that observed
+only what its key determines stands (`ModuleReads.load`).
+
+Only bytes that DIFFER are another compile's. A saved trace that names no record has nothing to compare, and the
+record is read as it is: a trace of a Lake that wrote no name, or one rewritten to drop it, leaves the record as
+good as a missing name makes it, and what the record then says still has to hold (its checks) before anything is
+kept. A record that cannot be read at rest, or whose file is not settled yet, is read as it is as well: a build that
+has just written it reads its own file.
+-/
+def Module.believedReads (mod : Module) (saved : SavedTrace) (fresh : Bool) : JobM ModuleReads := do
+  if let some descr := saved.moduleOutputDescrs?.bind (·.reads?) then
+    -- `churn`: a restored record is a hard link to Lake's cache entry, whose status-change time and link count move
+    -- as other trees restore the same entry; its bytes do not
+    if (← readAtRest mod.readsFile descr.hash (churn := true)) matches .differs then
+      logVerbose s!"{mod.name}: its read record holds other bytes than the ones its trace names, so it is not \
+        believed and the module compiles"
+      return .unknown
+  ModuleReads.load mod.readsFile fresh
+
+/--
 Why outputs that Lake's cache holds under a module's key are not restored by it, given the read record `file?` stored
 with them: there is none (every compile writes one), it cannot be read, a compile that is handed `handed` would load
 something else than the recorded one, or another Lake kept them (`ModuleReads.loadsHold`), or one of its checks
 (`ModuleReads.checks`), which the key does not cover, does not hold now. The module's decision or its compile then says
 what its outputs are. `none` if they can be restored. Every restore by a key asks this.
 -/
-def cachedReadsRefusal? (handed : HandedLoads) (file? : Option FilePath) : FetchM (Option String) := do
+def cachedReadsRefusal? (handed : HandedLoads) (file? : Option FilePath)
+    (descr? : Option ArtifactDescr := none) : FetchM (Option String) := do
   let some file := file? | return some "no read record is stored with them"
+  -- `descr?`: what describes those outputs says which bytes the record has (the trace of the archive, or the
+  -- descriptor of the artifact in Lake's cache). A record of other bytes is not the one that compile wrote, as for a
+  -- record beside the outputs (`Module.believedReads`): every caller names it.
+  if let some descr := descr? then
+    if (← readAtRest file descr.hash (churn := true)) matches .differs then
+      return some "their read record holds other bytes than the ones that describe it"
   let reads ← ModuleReads.load file (fresh := false)
   unless reads.known do return some "their read record is not known"
   if reads.loads?.isNone then return some "their read record does not say what their compile loaded"
@@ -1368,11 +1411,12 @@ def Module.recFetchPreSetup (mod : Module) : FetchM (Job ModulePreSetup) := ensu
     -- A module never built in this tree (no trace) and with no record has the record of a compile that observed only
     -- that, the key under which a cache entry of such a compile is found; a built one with no record is unknown
     let fresh := !(← mod.traceFile.pathExists) && !(← mod.readsFile.pathExists)
-    let reads ← ModuleReads.load mod.readsFile fresh
+    let saved ← if fresh then pure .missing else readTraceFile mod.traceFile
+    let reads ← mod.believedReads saved fresh
     let loadsHold ← if fresh then pure true else do
       let handed ← mod.handedLoads dynlibs.size libFiles
       -- Only the trace of a `platformIndependent` module leaves the libraries out, and only there a keep differs
-      let kept ← if handed.independent then (·.usageKeep?.isSome) <$> readTraceFile mod.traceFile else pure false
+      let kept := handed.independent && saved.usageKeep?.isSome
       reads.loadsHold handed (ownTrace := true) (kept := kept)
     let readsTrace? ← usageReadsTrace? reads loadsHold
     let neededFiles ← (← mod.lib.neededInputFiles).mapM fun (p, _) => return (p, ← handedFileHash p)
@@ -2270,15 +2314,6 @@ where
 
 instance : ToOutputJson ModuleOutputArtifacts := ⟨(toJson ·.descrs)⟩
 
-/--
-Decodes a module's output descriptors (as recorded by `buildAction`/`writeFetchTrace`, see
-`ToOutputJson ModuleOutputArtifacts`) from a saved trace, if present and well-formed.
--/
-def SavedTrace.moduleOutputDescrs? (self : SavedTrace) : Option ModuleOutputDescrs := do
-  let .ok data := self | none
-  let some outputs := data.outputs? | none
-  (ModuleOutputDescrs.fromJson? outputs).toOption
-
 /-- The message for a module whose source is not the one its key holds (`Module.sourceChanged?`,
 `Module.sourceText?`). -/
 def Module.sourceChangedMessage (mod : Module) (presetup : ModulePreSetup) : String :=
@@ -3034,7 +3069,7 @@ public def Module.unaccountedOutput? (mod : Module) (records? : Option (Array Fi
 
 def Module.usesSharedServiceCache (mod : Module) : JobM Bool := do
   return (← mod.pkg.isArtifactCacheWritable) && (← mod.pkg.restoreAllArtifacts) &&
-    (← ModuleReads.load mod.readsFile (fresh := false)).known
+    (← mod.believedReads (← readTraceFile mod.traceFile) false).known
 
 /--
 Checks the bytes that a fetch of `out`, the module's output `file` that `descr` describes, put at `tmp`, a private name
@@ -3046,7 +3081,8 @@ def Module.verifyFetchedOutput (mod : Module) (record : RemoteExec.Record) (out 
     (file tmp : FilePath) (descr : ArtifactDescr) (cacheable := true) (locked : Bool) : JobM Unit := do
   let readOnly := (← getHeldReader) || (← getNoBuild)
   let cache? ← if cacheable && !readOnly && (← mod.pkg.isArtifactCacheWritable) &&
-      !(← mod.recordRejected (some record)) && (← ModuleReads.load mod.readsFile (fresh := false)).known
+      !(← mod.recordRejected (some record)) &&
+      (← mod.believedReads (← readTraceFile mod.traceFile) false).known
     then some <$> getLakeCache else pure none
   unless ← saveMaterializedArtifact cache? out tmp descr (writeHash := !readOnly) do
     removeOutputFile tmp
@@ -3549,7 +3585,7 @@ def Module.restorePromoted? (mod : Module) (s : RemoteSession) (grant : Recordab
   if let some why ← mod.storedContribRefusal? arts.contribSha256? arts.githash? (arts.qcontrib?.map (·.path)) then
     logVerbose s!"{mod.name}: the cached promotion is not reused: {why}"
     return none
-  if (← cachedReadsRefusal? handed (arts.reads?.map (·.path))).isSome then return none
+  if (← cachedReadsRefusal? handed (arts.reads?.map (·.path)) (arts.reads?.map (·.descr))).isSome then return none
   -- The messages that the entry keeps (as r25.9), not those of the trace in the tree
   let log := out.log?.getD {}
   let hadLtar ← mod.ltarFile.pathExists
@@ -4653,7 +4689,7 @@ def Module.publishKept (mod : Module) (presetup : ModulePreSetup) (depTrace : Bu
   unless current.usageKeep? == some keep && current.describes arts.descrs do
     logVerbose s!"{mod.name}: kept; no cache mapping: another build replaced its outputs since"
     return arts
-  let reads ← ModuleReads.load mod.readsFile (fresh := false)
+  let reads ← mod.believedReads current false
   unless reads.restorable do
     logVerbose s!"{mod.name}: kept; no cache mapping: its read record is not one its input hash covers"
     return arts
@@ -5883,7 +5919,7 @@ record itself, so that a restore by input hash brings the record back with those
 def Module.cacheCompiledArtifacts (mod : Module) (presetup : ModulePreSetup) (made : ModuleOutputDescrs)
     (useLocalFile : Bool) : JobM (ModuleOutputArtifacts × SavedTrace) :=
   mod.withPublicationLock do
-  let saved ← ModuleReads.load mod.readsFile (fresh := false)
+  let saved ← mod.believedReads (← readTraceFile mod.traceFile) false
   if saved.restorable then
     let cached ← mod.cacheOutputArtifacts presetup.isModule useLocalFile presetup.postponeCompile
     let trace ← readTraceFile mod.traceFile
@@ -8159,23 +8195,26 @@ where
         if let some why := why? then
           logVerbose s!"{mod.name}: the outputs Lake's cache holds for its input are not reused: {why}"
           return false
-        if let some why ← cachedReadsRefusal? (← handed) (arts.reads?.map (·.path)) then
+        if let some why ← cachedReadsRefusal? (← handed) (arts.reads?.map (·.path)) (arts.reads?.map (·.descr)) then
           logVerbose s!"{mod.name}: the outputs Lake's cache holds for its input are not reused: {why}"
           return false
       if hit.fromRemoteCache || hit.fromRemoteRestore then return true
       let archive := hit.arts matches .ltar ..
       return !(← needRecord (if archive then none else hit.remote?) (archive || hit.fromArchive))
-    let hit? ← match hit? with
+    -- A hit already asked carries that it was (the second value): its read record, its contribution record and the
+    -- service's hold are asked once per hit, never twice, since each read costs a read of a file at rest
+    let hit? : Option (CacheHit ModuleOutputs × Bool) ← match hit? with
       | some hit => do
         if !(← acceptable hit) then
-          if remoteOnly then pure none else shared
+          if remoteOnly then pure none else pure ((← shared).map (·, false))
         else if line?.isSome && !remoteOnly && !savedTrace.hasInputHash inputHash &&
             hit.remote?.isNone && !hit.fromRemoteCache && !hit.fromRemoteRestore then
-          pure ((← shared) <|> some hit)
-        else pure (some hit)
+          pure (((← shared).map (·, false)) <|> some (hit, true))
+        else pure (some (hit, true))
       | none => pure none
-    let some hit := hit? | return .incomplete savedTrace none
-    unless ← acceptable hit do return .incomplete savedTrace none
+    let some (hit, asked) := hit? | return .incomplete savedTrace none
+    unless asked do
+      unless ← acceptable hit do return .incomplete savedTrace none
     let checked := (hit.fromRemoteCache || hit.fromRemoteRestore) && hit.remote?.isNone
     holdOutputStep mod.name.toString "restore"
     -- Under the publication lock, as a compile publishes: no other build's outputs or trace mix with these
@@ -8233,7 +8272,8 @@ where
           let archivedReads? := if ← mod.readsFile.pathExists then some mod.readsFile else none
           let why? ← mod.storedContribRefusal? (descrs?.bind (·.contribSha256?)) (descrs?.bind (·.githash?))
             (some mod.qcontribFile)
-          if why?.isSome then pure why? else cachedReadsRefusal? (← handed) archivedReads?
+          if why?.isSome then pure why? else
+            cachedReadsRefusal? (← handed) archivedReads? (descrs?.bind (·.reads?))
         else pure (some "the archive's held usage entry is unavailable, or its keep is of another store, generation or Lake")
       if let some why := refusal? then
         logVerbose s!"{mod.name}: the archive Lake's cache holds for its input is not reused: {why}"
@@ -8523,7 +8563,7 @@ where
           -- and no queue line: the key does not describe them. Nor do outputs that no trace describes (another build
           -- was killed while it replaced them), or a trace that does not speak for this input: nothing says whether they
           -- were kept
-          let keyed := (← ModuleReads.load mod.readsFile (fresh := false)).restorable
+          let keyed := (← mod.believedReads current false).restorable
           let traced := current.speaksFor depTrace.hash
           unless arts.cacheSkipped || !keyed || !traced do
             if (← compiledHere) then
@@ -8693,7 +8733,8 @@ where
         let archivedReads? := if ← mod.readsFile.pathExists then some mod.readsFile else none
         let why? ← mod.storedContribRefusal? (descrs?.bind (·.contribSha256?)) (descrs?.bind (·.githash?))
           (some mod.qcontribFile)
-        if why?.isSome then pure why? else cachedReadsRefusal? (← mod.setupLoads presetup) archivedReads?
+        if why?.isSome then pure why? else
+          cachedReadsRefusal? (← mod.setupLoads presetup) archivedReads? (descrs?.bind (·.reads?))
       else pure (some "the archive's held usage entry is unavailable, or its keep is of another store, generation or Lake")
     if let some why := refusal? then
       logVerbose s!"{mod.name}: its local archive is not reused: {why}"
@@ -8914,7 +8955,7 @@ where
     let track : JobM ModuleOutputArtifacts := do
       let publication ← (← moduleBuildState).publication.atomically (m := BaseIO) get
       if (publication.promoted.find? mod.name).isSome then return arts
-      unless (← ModuleReads.load mod.readsFile (fresh := false)).restorable do return arts
+      unless (← mod.believedReads (← readTraceFile mod.traceFile) false).restorable do return arts
       let source ← match ← mod.archiveSource arts with
         | .ok source => pure source
         | .error reason =>

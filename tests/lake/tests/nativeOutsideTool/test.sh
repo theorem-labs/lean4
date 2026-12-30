@@ -4,20 +4,32 @@ source ../common.sh
 # content (`Lake.Internal.nativeReuse`, `CcIdentity`): a no-change build runs no compiler and no linker, and each of the
 # compiler's binary, a flag, or a header in an include directory it searches outside the toolchain and the workspace,
 # when it changes, builds the native steps again. The compiler is a machine-code program at a path of the test's
-# (`$W/bin/cc`, see `compiler`), which runs the system's `cc`; the package precompiles `T.A`, so its build compiles `T.A`'s C object and
-# links `T`'s shared library, both with that compiler; `$W/inc` is an include directory outside the workspace that the
-# compiler searches (`-isystem`). A script in the compiler's place builds the native steps on every build, the reason
-# named, since no identity holds what a script runs (rows script to script-ar).
+# (`$W/bin/cc`, see `compiler`), which runs the system's `cc`; the package precompiles `T.A`, so its build compiles
+# `T.A`'s C object and links `T`'s shared library, both with that compiler. `$W/inc` is an include directory outside
+# the workspace that the compiler searches of its own accord: the program puts `-isystem $W/inc` before the arguments
+# it passes on, as a compiler's own configuration adds a directory, so the directory is in the search list that the
+# compiler's identity reads. The package writes no such argument: an `-isystem` that a package writes is not on Lake's
+# list of native arguments, and each step it reaches would be built in every build, which no row here could tell from
+# a rebuild. A script in the compiler's place builds the native steps on every build, the reason named, since no
+# identity holds what a script runs (rows script to script-ar).
 ./clean.sh
 mkdir -p work
 W=$PWD/work
 mkdir -p "$W/bin" "$W/inc" "$W/t/T"
 SYS_CC=$(command -v cc)
-# compiler FILE TEXT: a machine-code program FILE that runs the system's `cc` with its arguments; TEXT changes its bytes
-# alone
+# compiler FILE TEXT: a machine-code program FILE that runs the system's `cc` with `-isystem $W/inc` and then its own
+# arguments; TEXT changes its bytes alone
 compiler() {
-  printf '#include <unistd.h>\n__attribute__((used)) static const char text[] = "%s";\nint main(int c, char **v) { (void)c; v[0] = "%s"; execv("%s", v); return 127; }\n' \
-    "$2" "$SYS_CC" "$SYS_CC" | "$SYS_CC" -x c -o "$1.new" -
+  {
+    printf '#include <stdlib.h>\n#include <unistd.h>\n'
+    printf '__attribute__((used)) static const char text[] = "%s";\n' "$2"
+    printf 'int main(int c, char **v) {\n'
+    printf '  char **a = calloc(c + 3, sizeof *a);\n'
+    printf '  if (!a) return 127;\n'
+    printf '  a[0] = "%s"; a[1] = "-isystem"; a[2] = "%s";\n' "$SYS_CC" "$W/inc"
+    printf '  for (int i = 1; i < c; i++) a[i + 2] = v[i];\n'
+    printf '  execv("%s", a);\n  return 127;\n}\n' "$SYS_CC"
+  } | "$SYS_CC" -x c -o "$1.new" -
   mv "$1.new" "$1"
 }
 compiler "$W/bin/cc" one
@@ -29,13 +41,13 @@ lakefile() {
   printf 'name = "t"\ndefaultTargets = ["T"]\n\n[[lean_lib]]\nname = "T"\nprecompileModules = true\nmoreLeancArgs = [%s]\n' \
     "$1" > lakefile.toml
 }
-lakefile "\"-isystem\", \"$W/inc\""
+# no argument at first: the include directory comes from the compiler itself
+lakefile ""
 printf 'def T.a : Nat := 1\n' > T/A.lean
 printf 'import T.A\ndef T.b : Nat := T.a + 1\n' > T.lean
 # native NAME: `lake build -v` into NAME.out; prints how many native steps it built (C objects, shared libraries)
 native() {
-  # to stderr: the callers take stdout into a variable, so that a failed build's output would be lost
-  "$LAKE" build -v > "$1.out" 2>&1 || { cat "$1.out" >&2; echo "FAILURE: build $1 failed" >&2; exit 1; }
+  "$LAKE" build -v > "$1.out" 2>&1 || { cat "$1.out"; echo "FAILURE: build $1 failed"; exit 1; }
   grep -cE 'Built T[^ ]*:(c\.o|shared|dynlib)' "$1.out" || true
 }
 first=$(native first)
@@ -49,8 +61,8 @@ test_cmd_eq 0 native noop
 compiler "$W/bin/cc" two
 n=$(native othercc); echo "another compiler: $n"; test_exp "$n" -ge 2
 test_cmd_eq 0 native othercc-noop
-# 3. a changed flag builds them again
-lakefile "\"-isystem\", \"$W/inc\", \"-O1\""
+# 3. a changed flag builds them again (`-O1`, which is on Lake's list of native arguments, so the steps stay keyed)
+lakefile '"-O1"'
 n=$(native flag); echo "changed flag: $n"; test_exp "$n" -ge 1
 test_cmd_eq 0 native flag-noop
 # 4. a changed header in an include directory the compiler searches builds them again

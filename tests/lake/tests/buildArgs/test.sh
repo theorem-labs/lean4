@@ -30,18 +30,20 @@ test_run build +Hello:o -R
 test_fails build +Hello:o -R -KweakLeancArgs=-DBAR --no-build
 test_out "Built Hello:c.o" build +Hello:o -R -KweakLeancArgs=-DBAR -v
 
-# Test `linkArgs`
+# Test `linkArgs`. The argument is a `-D`, which a link ignores and which is of the allow-list that Lake reads a
+# package's native arguments by, so each link keeps its key and the rebuild comes from that key. An argument outside
+# the list, such as a `-L`, would build the link in every build, whatever its key held.
 test_run build +Hello:dynlib Hello:shared hello -R
-test_out "Built Hello:dynlib" build +Hello:dynlib -R -KlinkArgs=-L.lake/build/lib -v
-test_out "Built Hello:shared" build Hello:shared -R -KlinkArgs=-L.lake/build/lib -v
-test_out "Built hello" build hello -R -KlinkArgs=-L.lake/build/lib -v
+test_out "Built Hello:dynlib" build +Hello:dynlib -R -KlinkArgs=-DBAR -v
+test_out "Built Hello:shared" build Hello:shared -R -KlinkArgs=-DBAR -v
+test_out "Built hello" build hello -R -KlinkArgs=-DBAR -v
 
-# Test `weakLinkArgs`
+# Test `weakLinkArgs`, with the same `-D`: the work that `--no-build` finds is the change of the key
 test_run build +Hello:dynlib Hello:shared hello  -R
-test_fails build +Hello:dynlib -R -KweakLinkArgs=-L.lake/build/lib  --no-build
-test_out "Built Hello:dynlib" build +Hello:dynlib -R -KweakLinkArgs=-L.lake/build/lib -v
-test_out "Built Hello:shared" build Hello:shared -R -KweakLinkArgs=-L.lake/build/lib -v
-test_out "Built hello" build hello -R -KweakLinkArgs=-L.lake/build/lib -v
+test_fails build +Hello:dynlib -R -KweakLinkArgs=-DBAR  --no-build
+test_out "Built Hello:dynlib" build +Hello:dynlib -R -KweakLinkArgs=-DBAR -v
+test_out "Built Hello:shared" build Hello:shared -R -KweakLinkArgs=-DBAR -v
+test_out "Built hello" build hello -R -KweakLinkArgs=-DBAR -v
 
 # With the decision on: arguments that return to an earlier compile's give that compile's identity, so the decision
 # keeps its store entry (no compile), and the kept `.olean` has the bytes the earlier compile wrote.

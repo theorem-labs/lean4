@@ -10,10 +10,11 @@ another. Sub-cases:
   envdecl    the same variable, declared in `LAKE_CC_ENV`
   weakc      the same target, its C file holding the macro `SEL`, which a weak argument of `buildO` defines
              (`-DSEL="a"`, then `-DSEL="b"`): only the lakefile's weak argument changes
-  weakleanc  a library's weak C argument (`weakLeancArgs`), on the object of its module `T.N` (`T.N:c.o`):
-             `-fno-function-sections`, then `-ffunction-sections` (after the toolchain's own flags, so they decide),
-             which puts `T.f`'s code in a section of its own (`.text.<symbol of T.f>`) in the object; only the
-             lakefile's weak argument changes
+  weakleanc  a library's weak C argument (`weakLeancArgs`), on the object of its module `T.N` (`T.N:c.o`): `-g0`,
+             then `-g` (after the toolchain's own flags, so they decide), which puts debug information (a
+             `.debug_info` section) in the object; only the lakefile's weak argument changes. Both are on Lake's
+             list of native arguments, so both objects are keyed (`-fno-function-sections` is not on it: an object
+             built with it is built in every build, so this case could not see a key that missed the argument)
 Each case builds state 0 and state 1 from scratch in trees of their own (the fresh values), then state 0 and state 1
 one after the other in one tree. Its result is:
   GAP        the state-1 build in the shared tree exited 0, did not compile the object, and the object names another
@@ -54,8 +55,7 @@ OBJ = {
     "env": (".lake/build/sel.o", "sel.o", r"p/sel\.o", found(rb"BUILT-ON ([A-Z][a-z]{2} [ 0-9][0-9] [0-9]{4})")),
     "weakc": (".lake/build/sel.o", "sel.o", r"p/sel\.o", found(rb"BUILT-WITH ([ab])\b")),
     "weakleanc": (".lake/build/ir/T/N.c.o.export", "T.N:c.o", r"T\.N:c\.o",
-                  lambda b: f"own section {m.group(1).decode()}" if (m := re.search(rb"(\.text\.[\w.]*T_f)\x00", b))
-                  else "shared section"),
+                  lambda b: "debug info" if re.search(rb"\.debug_info\x00", b) else "no debug info"),
 }
 OBJ["envdecl"] = OBJ["env"]
 
@@ -73,7 +73,7 @@ def write_state(p, case, state):
     v = "b" if state else "a"
     if case == "weakleanc":
         put(p / "lakefile.toml", 'name = "p"\n[[lean_lib]]\nname = "T"\n'
-            f'weakLeancArgs = ["-f{"" if state else "no-"}function-sections"]\n')
+            f'weakLeancArgs = ["-g{"" if state else "0"}"]\n')
         put(p / "T/N.lean", 'def T.f (n : Nat) : Nat := n + 1\n')
     elif case == "weakc":
         put(p / "lakefile.lean", TARGET.replace("@WEAK@", f'"-DSEL=\\"{v}\\""'))

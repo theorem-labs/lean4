@@ -443,7 +443,14 @@ def IdentityMemo.task [BEq κ] [Hashable κ]
     | none => (none, m.insert key new)
   if let some task := task? then
     return task
-  discard <| BaseIO.asTask (prio := .dedicated) do promise.resolve (← compute.run)
+  discard <| BaseIO.asTask (prio := .dedicated) do
+    let r ← compute.run
+    -- A failure is not remembered. One probe that could not answer — a time limit, a compiler that could not start —
+    -- would otherwise stand for the rest of this process: every later step with those arguments would be built, kept
+    -- out of every store and asked of no service. The key goes before the answer is given, so that a caller which
+    -- wakes on the error and asks again starts a new probe.
+    if r matches .error _ then memo.modify (·.erase key)
+    promise.resolve r
   return new
 
 builtin_initialize programMemo : IdentityMemo (String × Bool) ← IO.mkRef {}
@@ -546,7 +553,7 @@ where
         hash := hash.mix (.ofString lib)
     return hash
 
-builtin_initialize dirTreeMemo : IdentityMemo String ← IO.mkRef {}
+builtin_initialize dirTreeMemo : IdentityMemo String (Hash × Std.HashMap String Hash) ← IO.mkRef {}
 
 /-- **For internal use only.** A stamp file (`Lake.Build.StampStore`) with the hashes of the headers that a build read,
 and whether this build writes it. -/
@@ -577,11 +584,11 @@ def headerHash (stamps? : Option HeaderStamps) (known : Std.HashMap String Strin
     setStamp stampFile key (headerStamp hash obj)
   return some hash
 
-/-- **For internal use only.** The hash of every file under the directory `real`, by its path relative to `real` and its
-bytes, in the order of those paths. The directory is listed each time; `stamps?` saves reads of its files only
-(`headerHash`), and the hash is the same without it. -/
-public def headerTreeHash (real : FilePath) (stamps? : Option HeaderStamps) : ExceptT String BaseIO Hash := do
-  unless ← real.isDir do return Hash.ofString s!"no directory {real}"
+/-- **For internal use only.** The hash of every file under the directory `real` (`headerTreeHash`), with the hash of
+each file by its path relative to `real`. -/
+def headerTreeFiles (real : FilePath) (stamps? : Option HeaderStamps) :
+    ExceptT String BaseIO (Hash × Std.HashMap String Hash) := do
+  unless ← real.isDir do return (Hash.ofString s!"no directory {real}", {})
   let .ok paths ← (real.walkDir).toBaseIO
     | throw s!"failed to list '{real}'"
   let known : Std.HashMap String String ← match stamps? with
@@ -589,12 +596,21 @@ public def headerTreeHash (real : FilePath) (stamps? : Option HeaderStamps) : Ex
     | none => pure {}
   let rel (p : FilePath) := (p.toString.drop (real.toString.length + 1)).copy
   let mut hash := Hash.nil
+  let mut files : Std.HashMap String Hash := {}
   for p in paths.qsort (fun a b => a.toString < b.toString) do
     if ← p.isDir then continue
     match ← headerHash stamps? known p with
-    | some h => hash := hash.mix (.ofString (rel p)) |>.mix h
+    | some h =>
+      hash := hash.mix (.ofString (rel p)) |>.mix h
+      files := files.insert (rel p) h
     | none => hash := hash.mix (.ofString s!"{rel p}: unreadable")
-  return hash
+  return (hash, files)
+
+/-- **For internal use only.** The hash of every file under the directory `real`, by its path relative to `real` and its
+bytes, in the order of those paths. The directory is listed each time; `stamps?` saves reads of its files only
+(`headerHash`), and the hash is the same without it. -/
+public def headerTreeHash (real : FilePath) (stamps? : Option HeaderStamps) : ExceptT String BaseIO Hash :=
+  (·.1) <$> headerTreeFiles real stamps?
 
 /-- The header stamps of the build that runs (`setHeaderStamps`). -/
 builtin_initialize headerStampsRef : IO.Ref (Option HeaderStamps) ← IO.mkRef none
@@ -608,7 +624,27 @@ public def setHeaderStamps (stamps? : Option HeaderStamps) : BaseIO Unit :=
 directory that does not exist hashes as such. -/
 def dirTreeHash (dir : FilePath) : ExceptT String BaseIO Hash := do
   let real := (← (IO.FS.realPath dir).toBaseIO).toOption.getD dir
-  ExceptT.mk <| IO.wait (← dirTreeMemo.task real.toString do headerTreeHash real (← headerStampsRef.get))
+  let task ← dirTreeMemo.task real.toString do headerTreeFiles real (← headerStampsRef.get)
+  let (hash, _) ← ExceptT.mk (IO.wait task)
+  return hash
+
+/--
+Whether the hash of the directory `dir` that this Lake process takes once (`dirTreeHash`) holds `file` with the bytes it
+has now. The compiler's identity holds that one hash, whichever asks first, this or the identity (`searchDirsHash`): a
+header that a job of this build writes into `dir` after the hash was taken is not in it. `false` where `file` is not
+under `dir` as walked, or cannot be read.
+-/
+def dirTreeHolds (dir file : FilePath) : BaseIO Bool := do
+  let real := (← (IO.FS.realPath dir).toBaseIO).toOption.getD dir
+  let task ← dirTreeMemo.task real.toString do headerTreeFiles real (← headerStampsRef.get)
+  let .ok (_, files) ← IO.wait task | return false
+  let fileReal := (← (IO.FS.realPath file).toBaseIO).toOption.getD file
+  let some rel := (fileReal.toString.dropPrefix? (real.toString ++ FilePath.pathSeparator.toString)).map (·.copy)
+    | return false
+  let some held := files[rel]? | return false
+  match ← (hashFileChunked fileReal).toBaseIO with
+  | .ok now => return now == held
+  | .error _ => return false
 
 /-- Whether `path` is under the directory `root` (both as given, after resolving symbolic links where they exist). -/
 def isUnder (path root : FilePath) : BaseIO Bool := do
@@ -638,6 +674,73 @@ def heldDirs (dirs : Array FilePath) (sysroot : FilePath) : BaseIO (Array FilePa
   let cwd := ((← (IO.currentDir).toBaseIO).toOption).getD ""
   dirs.filterM fun dir => return !(← isUnder dir sysroot) && !(← isUnder dir cwd)
 
+/-- Every flag by which a step asks for a dependency file of its own, which ours would overwrite. -/
+public def depFlags : Array String :=
+  #["-M", "-MM", "-MD", "-MMD", "-MF", "-MG", "-MP", "-MT", "-MQ", "-MJ"]
+
+/-- The flags that take the next argument as their value where the preprocessor reads them itself, handed on by
+`-Wp,` or `-Xpreprocessor` (where `-MD file` and `-MMD file` name the list's file), or by `-Xclang` to clang's own front
+end (`-dependency-file file`). -/
+def handedDepValueFlags : Array String :=
+  #["-MD", "-MMD", "-MF", "-MT", "-MQ", "-MJ", "-dependency-file"]
+
+/--
+`args` without any flag that makes the compiler WRITE a dependency file.
+
+A probe of the compiler's identity runs with the step's own arguments (`cc <args> -E -v -x c -` for the search order),
+whether or not the allow-list knows them (`unknownNativeArg?`). With the step's `-MD -MF path` among them, the PROBE
+writes its own list to that path, over the one the real compile wrote: the user's file then names `<stdin>` and
+nothing else. A probe must leave the step's files alone.
+
+`-MF`, `-MT`, `-MQ` and `-MJ` take a value in the next argument or in the same one (`-MQtarget`), and the value is
+dropped with the flag: a value left behind is an input to the probe, and `gcc dep.json -dM -E -x c -` fails, as do
+`gcc -MQtarget -dM -E -x c -` (a target with no `-M`) and `gcc -Xpreprocessor x.d -dM -E -x c -` (two inputs; all three
+measured with gcc 14.2). A flag handed on by `-Xpreprocessor` or `-Xclang` is one unit with its hand, and its value is
+the next unit (`-Xpreprocessor -MF -Xpreprocessor x.d`). In a `-Wp,` list only the dependency flags and their values are
+dropped, and the rest stays (`-Wp,-MD,x.d,-include,cfg.h` keeps `-Wp,-include,cfg.h`), so the probe still reads the
+header that the list names.
+-/
+public def withoutDepFlags (args : Array String) : Array String := Id.run do
+  let takesValue := #["-MF", "-MT", "-MQ", "-MJ"]
+  let isDep (a : String) := depFlags.contains a || takesValue.any (a.startsWith ·)
+  -- the parts of a `-Wp,` list without the dependency flags and their values
+  let keptParts (parts : List String) : List String := Id.run do
+    let mut kept := #[]
+    let mut skip := false
+    for p in parts do
+      if skip then
+        skip := false
+      else if handedDepValueFlags.contains p then
+        skip := true
+      else if !depFlags.contains p then
+        kept := kept.push p
+    return kept.toList
+  let mut out : Array String := #[]
+  let mut i := 0
+  while h : i < args.size do
+    let a := args[i]
+    if (a == "-Xpreprocessor" || a == "-Xclang") && i + 1 < args.size then
+      let x := args[i + 1]!
+      if handedDepValueFlags.contains x then
+        i := i + (if args[i + 2]? == some a then 4 else 2)
+      else if isDep x then
+        i := i + 2
+      else
+        out := out.push a |>.push x
+        i := i + 2
+    else if takesValue.contains a then
+      i := i + 2
+    else if isDep a then
+      i := i + 1
+    else if let some rest := (a.dropPrefix? "-Wp,").map (·.copy) then
+      let kept := keptParts (rest.splitOn ",")
+      unless kept.isEmpty do out := out.push ("-Wp," ++ ",".intercalate kept)
+      i := i + 1
+    else
+      out := out.push a
+      i := i + 1
+  return out
+
 /--
 The hash of the include directories that the C compiler `cc` searches for a source of language `lang` compiled with
 `args`, outside the toolchain's directory `sysroot` (whose files the toolchain's traces hold) and the working directory
@@ -648,7 +751,11 @@ list, since no identity holds a compiler whose headers it cannot tell.
 -/
 def searchDirsHash (cc : FilePath) (lang : String) (args : Array String) (sysroot : FilePath) (timeLimited : Bool) :
     ExceptT String BaseIO Hash := do
-  let probeArgs := args ++ #["-E", "-v", "-x", lang, "-"]
+  -- Without the step's own dependency flags: with their `-MD -MF path` among them, this probe writes ITS list to
+  -- that path, over the one the real compile wrote (measured with gcc 14.2: the file then reads
+  -- `-: /usr/include/stdc-predef.h`, which is not empty, so a check that the file exists passes, and names none of
+  -- the headers). A probe must leave the step's own files alone
+  let probeArgs := withoutDepFlags args ++ #["-E", "-v", "-x", lang, "-"]
   let out ← match ← runCompiler cc probeArgs (timeLimited := timeLimited) with
     | .ok out => pure out
     | .error e => throw s!"failed to execute '{cc} {" ".intercalate probeArgs.toList}': {e}"
@@ -661,6 +768,15 @@ def searchDirsHash (cc : FilePath) (lang : String) (args : Array String) (sysroo
   return hash
 
 builtin_initialize fileMemo : IdentityMemo String ← IO.mkRef {}
+
+/--
+The hash of the bytes of the file `file`, read now: no memo of this process stands for it. The files a native step's
+own arguments name are read this way (`argInputsHash`), since they are the files whose change the step's key is there
+to see, and a build that changes one and puts it back must not be answered from a hash that was taken before.
+-/
+public def freshFileHash (file : FilePath) : ExceptT String BaseIO Hash := do
+  let real := (← (IO.FS.realPath file).toBaseIO).toOption.getD file
+  ExceptT.mk (hashExecutable real)
 
 /-- The hash of the bytes of the file `file`, read once per Lake process and real path. -/
 def fileHash (file : FilePath) : ExceptT String BaseIO Hash := do
@@ -678,8 +794,8 @@ def linkerScriptInputs (text : String) : Array FilePath := Id.run do
 
 /-- The hash of a library file `file` that a link reads: its bytes, and when it is a linker script (text, not an
 archive or an ELF object), the bytes of every absolute path it names. -/
-def linkInputHash (file : FilePath) : ExceptT String BaseIO Hash := do
-  let mut hash ← fileHash file
+def linkInputHash (file : FilePath) (fresh := false) : ExceptT String BaseIO Hash := do
+  let mut hash ← if fresh then freshFileHash file else fileHash file
   if let .ok h ← (IO.FS.Handle.mk file .read).toBaseIO then
     if let .ok head ← (h.read 4096).toBaseIO then
       if let some text := String.fromUTF8? head then
@@ -741,6 +857,302 @@ def linkInputsHash (argv : Array String) (sysroot input : FilePath) : ExceptT St
           break
     unless found do hash := hash.mix (.ofString s!"-l{l}: not found")
   return hash
+
+/--
+The endings of a source that the C compiler driver does not preprocess: assembly that is already expanded, a
+preprocessed C or C++ file, and LLVM's own files. For such a source `cc -M` writes no list and exits 0, which reads
+as "the files are unknown" and would leave every build of the step in place and out of every store. Such a source
+includes no header of its own, so its step reads no file besides it. `.S` IS preprocessed and is not here.
+-/
+def unpreprocessedExtensions : Array String :=
+  #["s", "i", "ii", "ll", "bc"]
+
+/-! ### The arguments that Lake knows
+
+Lake reads the native arguments that a package wrote by an allow-list of exact forms (`unknownNativeArg?`), and guesses
+at no other. The list holds what our own tree and Lake itself write, and nothing more. A step with an argument that is
+not on it is built in every build: it runs here, no store, no local artifact cache and no `-o` file keeps its result,
+and Lake makes no list of the files it reads (`Internal.nativeArgFiles`).
+
+A pattern would let in more than it means: many options name a file, and their spelling does not tell them apart from
+the ones that do not (`-fprofile-use=`, `-fplugin=`, `-gsplit-dwarf`, `-Wl,@file`). A spelling that names a file, or
+that hands arguments to another tool which may, is left off the list rather than read: `-include`, `-isystem`,
+`@file`, `-Wl,`, `-Xlinker`, `-o`, `-MD`, an `-L` outside the toolchain and the rest make the step always built, which
+is right whatever they mean.
+
+`tests/lake/tests/nativeArgAllow` holds both directions of this, and every option that `gcc` and `clang` list.
+-/
+
+/-- The flags that take no value and name no file, by their exact names. The build types give `-O0`, `-O3`, `-Os`, `-g`
+and `-DNDEBUG` (`BuildType.leancArgs`), an executable that loads plugins `-rdynamic`, and Lean's own `moreLeancArgs`
+the `-f` names below. -/
+public def plainArgs : Array String :=
+  #["-c", "-shared", "-rdynamic", "-pthread", "-w",
+    "-O", "-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Og", "-Ofast",
+    "-g", "-g0", "-g1", "-g2", "-g3",
+    "-fPIC", "-fpic", "-fPIE", "-fpie", "-fexceptions", "-fno-exceptions", "-fwrapv", "-fno-strict-aliasing",
+    "-fomit-frame-pointer", "-fno-omit-frame-pointer", "-fvisibility=hidden", "-fvisibility=default", "-fno-common",
+    "-fdata-sections", "-ffunction-sections", "-fstack-clash-protection", "-ffp-contract=off"]
+
+/-- The stems of the flags whose value is a number, in the same argument (`-fbracket-depth=500`). -/
+public def numberArgStems : Array String :=
+  #["-fbracket-depth="]
+
+/-- The stems of the flags whose value is a name and no path: `-fuse-ld=lld` names the flavour of the linker, which the
+driver then finds by its own rules, and the link's identity holds the program it ran (`addLinkerTrace`;
+`collect2Linkers` for gcc's). A value with a `/` is a path, which `-fuse-ld=` also takes, and no name: such an argument
+is not one of these. -/
+public def nameArgStems : Array String :=
+  #["-fuse-ld="]
+
+/-- Whether `s` is the value of a stem of `nameArgStems`: letters, digits, `.`, `-` and `_`, and no path. -/
+def isNameValue (s : String) : Bool :=
+  -- each character written out: this toolchain's `String.contains` does not take a `Char`
+  !s.isEmpty && s.all fun c => c.isAlphanum || c == '.' || c == '-' || c == '_'
+
+/-- Whether `s` is a name of the C preprocessor: a letter or `_`, then letters, digits and `_`. -/
+def isMacroName (s : String) : Bool :=
+  match s.toList with
+  | c :: cs => (c.isAlpha || c == '_') && cs.all fun c => c.isAlphanum || c == '_'
+  | [] => false
+
+/-- Whether `s` is a language standard of `-std=`: letters, digits and `+`. -/
+def isStandardName (s : String) : Bool :=
+  !s.isEmpty && s.all fun c => c.isAlphanum || c == '+'
+
+/-- Whether `s` is a warning of `-W`: a letter or digit, then letters, digits and `-_=+.`. A comma would hand arguments
+to another tool (`-Wl,`, `-Wa,`, `-Wp,`), which reads them its own way, and is no warning. -/
+def isWarningName (s : String) : Bool :=
+  match s.toList with
+  | c :: cs => c.isAlphanum && cs.all fun c =>
+    c.isAlphanum || c == '-' || c == '_' || c == '=' || c == '+' || c == '.'
+  | [] => false
+
+/--
+Whether the directory `dir` of a search flag is one Lake knows: it exists now, and it lies under one of `roots`. A
+directory that is not there yet is not known, since a target of this build may write a header or a library into it
+after the probe; nor is a value that the compiler reads otherwise than as a path: an empty one, one that begins with
+`=` (the sysroot), with `-` or with `@` (a response file).
+
+For `-I` the roots are the package's own directory and the toolchain's directory `sysroot`: the compiler reads the
+headers of a directory of the package for a source Lake reads and names them to Lake itself (`probeArgHeaders`), so
+the step keys each of them, and the toolchain's traces hold every file under `sysroot` (`-I (← getLeanIncludeDir)`,
+as an FFI object is compiled).
+
+For `-L` the root is `sysroot` alone (`-L (← getLeanLibDir)`, as an FFI library is linked). A `-L` of the package's
+own tree names the directory that another job of this build writes a library into, and which library the linker then
+takes is read by nothing Lake keys.
+-/
+def knownSearchDir (dir : FilePath) (roots : Array FilePath) : BaseIO Bool := do
+  let s := dir.toString
+  if s.isEmpty || s.startsWith "=" || s.startsWith "-" || s.startsWith "@" then return false
+  let cwd := ((← (IO.currentDir).toBaseIO).toOption).getD ""
+  let full := if dir.isAbsolute then dir else cwd / dir
+  return (← full.isDir) && (← roots.anyM (isUnder full ·))
+
+/--
+Why Lake does not know the native arguments `args` that the package in `pkgDir` wrote, if it does not. The forms it
+knows, and no other:
+
+* a flag of `plainArgs`, which names no file;
+* a stem of `numberArgStems` with a number (`-fbracket-depth=500`) or of `nameArgStems` with a name (`-fuse-ld=lld`);
+* `-D<name>[=<definition>]`, `-U<name>`, `-D <name>…`, `-U <name>`, which name a macro;
+* `-std=<name>` and `-W<warning>` with no comma;
+* `-I<dir>` and `-I <dir>`, where the directory exists now and lies in the package's own directory or under the
+  toolchain's directory `sysroot`, and `-L<dir>` and `-L <dir>`, where it exists now and lies under `sysroot`
+  (`knownSearchDir`);
+* `-l<name>` and `-l <name>`, where the name is one of `libNames`: Lake's own libraries and the libraries that this
+  workspace builds, each of which is keyed where it is built.
+
+Every other spelling, in any form, leaves the step always built: a search directory elsewhere (`-L` of the package's
+own tree, `-isystem`, `--sysroot`), a file by name (`-include`, a bare path), a response file (`@file`), a flag that
+hands arguments to another tool (`-Wl,`, `-Xlinker`, `-Wp,`), a dependency file (`-MD`, `-MF`, `-MT`), an output
+(`-o`), and a joined or `=` form of any of them.
+-/
+public def unknownNativeArg? (args : Array String) (pkgDir sysroot : FilePath) (libNames : Array String) :
+    BaseIO (Option String) := do
+  let no (arg : String) (why : String) : Option String :=
+    some s!"Lake does not know the native argument '{arg}': {why}"
+  let includeWhy :=
+    "a directory to search for headers must exist now and lie in the package's own directory or under the toolchain's"
+  let libraryWhy := "a directory to search for libraries must exist now and lie under the toolchain's directory"
+  let libWhy := "a library must be one of Lake's own or one that this workspace builds"
+  let knownDir (v : String) (lib : Bool) : BaseIO Bool :=
+    knownSearchDir (FilePath.mk v) (if lib then #[sysroot] else #[pkgDir, sysroot])
+  let mut i := 0
+  while h : i < args.size do
+    let arg := args[i]
+    -- a flag whose value is the next argument: `-I dir`, `-L dir`, `-l name`, `-D name`, `-U name`
+    if #["-I", "-L", "-l", "-D", "-U"].contains arg then
+      let some v := args[i + 1]?
+        | return no arg "it takes a value, and no argument follows it"
+      if arg == "-I" || arg == "-L" then
+        unless ← knownDir v (arg == "-L") do
+          return no s!"{arg} {v}" (if arg == "-L" then libraryWhy else includeWhy)
+      else if arg == "-l" then
+        unless libNames.contains v do
+          return no s!"{arg} {v}" libWhy
+      else
+        unless isMacroName ((v.splitOn "=").headD "") do
+          return no s!"{arg} {v}" "a macro of the preprocessor must be a name"
+      i := i + 2
+      continue
+    i := i + 1
+    if plainArgs.contains arg then continue
+    if numberArgStems.any fun stem =>
+        (arg.dropPrefix? stem).any fun n => !n.copy.isEmpty && n.copy.all Char.isDigit then
+      continue
+    if nameArgStems.any fun stem => (arg.dropPrefix? stem).any (isNameValue ·.copy) then continue
+    if let some d := (arg.dropPrefix? "-I").map (·.copy) then
+      unless ← knownDir d false do return no arg includeWhy
+      continue
+    if let some d := (arg.dropPrefix? "-L").map (·.copy) then
+      unless ← knownDir d true do return no arg libraryWhy
+      continue
+    if let some l := (arg.dropPrefix? "-l").map (·.copy) then
+      unless libNames.contains l do return no arg libWhy
+      continue
+    if let some m := (arg.dropPrefix? "-D").map (·.copy) then
+      unless isMacroName ((m.splitOn "=").headD "") do return no arg "a macro of the preprocessor must be a name"
+      continue
+    if let some m := (arg.dropPrefix? "-U").map (·.copy) then
+      unless isMacroName m do return no arg "a macro of the preprocessor must be a name"
+      continue
+    if let some s := (arg.dropPrefix? "-std=").map (·.copy) then
+      unless isStandardName s do return no arg "a language standard must be a name"
+      continue
+    if let some w := (arg.dropPrefix? "-W").map (·.copy) then
+      unless isWarningName w do return no arg "a warning must be a name, and a comma hands arguments to another tool"
+      continue
+    return no arg "it is no form of the allow-list"
+  return none
+
+/--
+The files a dependency list of a compiler's `-M` names (`make` syntax): the targets up to the first `:` are dropped,
+a line ends with `\` and a newline, and a name holds a space as `\ `, a `#` as `\#` and a `$` as `$$`.
+-/
+def parseMakeDeps (text : String) : Array FilePath := Id.run do
+  let body := match text.splitOn ":" with
+    | _ :: rest => ":".intercalate rest
+    | [] => text
+  let mut out : Array FilePath := #[]
+  let mut cur := ""
+  let mut cs := body.toList
+  while !cs.isEmpty do
+    match cs with
+    | '\\' :: '\n' :: rest => cs := rest
+    | '\\' :: c :: rest =>
+      if c == ' ' || c == '#' || c == '\\' then
+        cur := cur.push c
+      else
+        cur := cur.push '\\' |>.push c
+      cs := rest
+    | '$' :: '$' :: rest => cur := cur.push '$'; cs := rest
+    | c :: rest =>
+      if c == ' ' || c == '\t' || c == '\n' || c == '\r' then
+        unless cur.isEmpty do
+          out := out.push (FilePath.mk cur)
+        cur := ""
+      else
+        cur := cur.push c
+      cs := rest
+    | [] => cs := []
+  unless cur.isEmpty do
+    out := out.push (FilePath.mk cur)
+  return out
+
+/--
+The files that the compiler `cc` reads to compile the source `src` with `args`, as it names them itself
+(`cc <args> -v -M <src>`): the source and every header it includes, through every search directory, and every header
+those include in turn; and the compiler's search list (`-v`), which says which of them the identity of the compiler
+already holds (`searchDirsHash`, `heldDirs`). Not remembered: a build runs one probe for each source, because a
+remembered list would keep a header that a new one of the same name now shadows.
+
+An error leaves the answer empty and is the caller's to weigh: a step whose files Lake cannot tell is always built
+(`Internal.nativeArgFiles`).
+-/
+def probeRawHeaders (cc : FilePath) (args : Array String) (timeLimited : Bool) (src : FilePath) :
+    BaseIO (Except String (Array FilePath × Array FilePath)) := ExceptT.run do
+  let probeArgs := args ++ #["-v", "-M", src.toString]
+  let out ← match ← runCompiler cc probeArgs (timeLimited := timeLimited) with
+    | .ok out => pure out
+    | .error e => throw s!"failed to execute '{cc} -M': {e}"
+  if out.exitCode != 0 then
+    throw s!"'{cc} -M' exited with {out.exitCode}: {out.stderr.trimAscii}"
+  -- A list goes to Lake, or the files stay unknown. A compiler that writes nothing would otherwise read as "the source
+  -- includes no header", which is the answer of a step that reads a header and of a step that reads none alike
+  if out.stdout.trimAscii.isEmpty || !out.stdout.any (· == ':') then
+    throw s!"'{cc} -M' wrote no list of files to read"
+  let files := (parseMakeDeps out.stdout).filter fun p => p.toString != "-" && !p.toString.isEmpty
+  return (files, parseSearchDirs out.stderr)
+
+/--
+The assembler directive by which the text of `file` names a file of its own, if it holds one: `.include`, which the
+assembler reads as a source, and `.incbin`, whose bytes it puts into the object. The compiler's list of the files a
+step reads (`cc -M`) names neither, since both are the assembler's and not the preprocessor's: an assembler source
+holds them, and so can a C source, in the text of an `__asm__` of its own. A word that an identifier continues
+(`.included`) is no directive. `.error` where the file cannot be read as text, which is no answer either way.
+-/
+def assemblerFileWord? (file : FilePath) : BaseIO (Except String (Option String)) := do
+  match ← (IO.FS.readFile file).toBaseIO with
+  | .error e => return .error s!"{file} cannot be read as text: {e}"
+  | .ok text =>
+    for word in #[".include", ".incbin"] do
+      for part in (text.splitOn word).drop 1 do
+        if (part.takeWhile fun c => c.isAlphanum || c == '_').copy.isEmpty then
+          return .ok (some word)
+    return .ok none
+
+/--
+The headers that a compile of the source `src` reads besides the ones already keyed: what the compiler names for it,
+less what the identity of the compiler already holds. The headers of the toolchain are in `addCcTrace`, and every
+search directory outside the toolchain and outside the working directory is held by its path and all its files
+(`searchDirsHash`, `heldDirs`). What remains is every header the source includes, **wherever it lies**: beside the
+source, in a directory of an `-I`, in a package elsewhere on the disk, behind a symbolic link out of the tree.
+
+`src` is a source that the project owns and Lake reads (`buildO`, `Internal.buildLeanO`); a C file that Lean wrote is
+asked about by no probe (`Internal.nativeArgFiles`).
+
+The source and every file of the answer are read for an assembler directive that names a file of their own
+(`assemblerFileWord?`), which no compiler names: such a step is unknown, as is one whose source cannot be read.
+
+An empty answer means the compile reads no file besides those, which is the ordinary case and keeps the step's key
+and its place in every store as they were.
+-/
+public def probeArgHeaders (cc : FilePath) (args : Array String) (timeLimited : Bool) (src : FilePath)
+    (sysroot : FilePath := "") : BaseIO (Except String (Array FilePath)) := do
+  -- A source that names a file with `.include` or `.incbin` leaves the step unknown: it is built here and kept out of
+  -- every store, and its object follows that file, which no key of this step holds
+  match ← assemblerFileWord? src with
+  | .error e => return .error e
+  | .ok (some word) =>
+    return .error s!"{src} names a file of its own with `{word}`, which the compiler does not list"
+  | .ok none => pure ()
+  -- An assembly or an already preprocessed source reads no header of its own, and the compiler writes no list for
+  -- it (`unpreprocessedExtensions`)
+  if unpreprocessedExtensions.contains (src.extension.getD "") then
+    return .ok #[]
+  -- A file is left out only where something else already holds it: under the toolchain, or under a search directory
+  -- whose files the compiler's identity hashed, with the bytes it hashed (`dirTreeHolds`). A header that a job of this
+  -- build wrote into such a directory after that hash is held by nothing, so it stays in the list and the step keys it
+  -- itself. The question is never where the file lies: a header beside a source in a package elsewhere on the disk, or
+  -- behind a symbolic link out of the tree, belongs to no search directory and is this step's own.
+  let (ofSrc, dirs) ← match ← probeRawHeaders cc args timeLimited src with
+    | .ok r => pure r
+    | .error e => return .error e
+  let held ← heldDirs dirs sysroot
+  let answer ← ofSrc.filterM fun f => do
+    if ← isUnder f sysroot then return false
+    return !(← held.anyM fun dir => return (← isUnder f dir) && (← dirTreeHolds dir f))
+  -- A header can hold an `__asm__` with the same directives as a source, and the compiler names no file of one
+  for f in answer do
+    match ← assemblerFileWord? f with
+    | .error _ => pure ()
+    | .ok (some word) =>
+      return .error s!"{f}, which this step reads, names a file of its own with `{word}`, which the compiler does \
+        not list"
+    | .ok none => pure ()
+  return .ok answer
 
 /--
 The plugins that a command `argv` of a driver's `-###` output loads: the files that `-plugin` (the
@@ -956,8 +1368,12 @@ def withoutMacroArgs (args : Array String) : Array String := Id.run do
 def computeMacrosHash
   (cc : FilePath) (lang : String) (args : Array String) (timeLimited : Bool)
 : ExceptT String BaseIO Hash := do
+  -- Without the step's own dependency flags (`withoutDepFlags`): this probe preprocesses, so with `-MD -MF path`
+  -- among the arguments it writes ITS list of files to that path, over the one the real compile wrote; and where the
+  -- path's directory is not there yet, the compiler stops with `opening dependency file ...: No such file or
+  -- directory` and the step fails, which is what a project that asks for its own dependency file met.
   -- `-` reads the (empty) standard input of `IO.Process.output`
-  let out ← captureCompiler cc (args ++ #["-dM", "-E", "-x", lang, "-"]) timeLimited
+  let out ← captureCompiler cc (withoutDepFlags args ++ #["-dM", "-E", "-x", lang, "-"]) timeLimited
   let lines := out.crlfToLf.split '\n' |>.filter (!·.isEmpty) |>.toStringArray
   return .ofString ("\n".intercalate (lines.qsort (· < ·)).toList)
 
@@ -1136,7 +1552,9 @@ public def leanCodeInC? (c : CSource) (sysroot : FilePath) : BaseIO (Task (Optio
     let bin ← (computeBinFileHash c.src).toBaseIO
     unless #[text, bin].any (·.toOption.any (c.held.contains ·)) do
       return some s!"the trace of its object does not hold the bytes of {c.src}"
-    let out ← match ← runCompiler c.cc (c.args ++ #["-v", "-M", "-MT", "o", c.src.toString]) with
+    -- Without the step's own dependency flags: with their `-MF`, this probe's own list goes to THEIR file and its
+    -- standard output is empty, so the answer read below is not there at all (measured with gcc 14.2)
+    let out ← match ← runCompiler c.cc (withoutDepFlags c.args ++ #["-v", "-M", "-MT", "o", c.src.toString]) with
       | .ok out => pure out
       | .error e => throw s!"failed to execute '{c.cc}': {e}"
     unless out.exitCode == 0 do throw s!"'{c.cc}' does not say which files {c.src} includes"

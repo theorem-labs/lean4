@@ -1,0 +1,32 @@
+import Lake
+open Lake DSL System
+
+package userDepFile
+
+/--
+A C object whose step asks for a dependency file of its own, as a project that drives its own dependencies does.
+
+Lake's identity probes run the compiler with the STEP'S OWN arguments. With `-MD -MF` among them, a probe writes
+ITS list to the path the step named, over the one the real compile wrote, and the step's file then names the probe's
+input and none of the step's headers.
+-/
+@[default_target]
+target probe.o pkg : FilePath := do
+  let srcJob ← inputTextFile <| pkg.dir / "native" / "probe.c"
+  let cc := (← IO.getEnv "LEAN_CC").getD "cc"
+  let mine := (pkg.buildDir / "c" / "user.d").toString
+  buildO (pkg.buildDir / "c" / "probe.o") srcJob #[]
+    #["-O2", "-fPIC", "-I", (pkg.dir / "native" / "inc").toString, "-MD", "-MF", mine] cc
+
+/--
+The same step with the one-word spelling, which hands the dependency flags to the preprocessor
+(`-Wp,-MD,<path>`). A probe must drop them there as well (`Lake.withoutDepFlags`) and leave the file the compile
+wrote. The spelling is on no list of Lake's, so this step is built in every build; what the probe does to its file
+is the same.
+-/
+target wp.o pkg : FilePath := do
+  let srcJob ← inputTextFile <| pkg.dir / "native" / "probe.c"
+  let cc := (← IO.getEnv "LEAN_CC").getD "cc"
+  let mine := (pkg.buildDir / "c" / "wp.d").toString
+  buildO (pkg.buildDir / "c" / "wp.o") srcJob #[]
+    #["-O2", "-fPIC", "-I", (pkg.dir / "native" / "inc").toString, "-Wp,-MD," ++ mine] cc

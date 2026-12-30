@@ -109,6 +109,212 @@ public def Internal.nativeReuse (tools : Array FilePath) : JobM Bool := do
 : JobM PUnit := addTrace <| pureTrace a caption
 
 /--
+**For internal use only.**
+The names of the libraries that a `-l` of a package may name and Lake keys itself: Lake's own `Lake` and `LeanExport`
+in the installation, whose traces hold them, and the native library of every Lean library of the workspace `ws`
+(`LeanLib.libName`), which is keyed where it is built.
+-/
+public def Internal.nativeLibNames (ws : Workspace) : Array String :=
+  ws.packages.foldl (init := #["Lake", "LeanExport"]) fun names pkg => names ++ pkg.leanLibs.map (·.libName)
+
+/--
+**For internal use only.**
+`written` without the runs of arguments that the INSTALLATION wrote, which the allow-list does not judge: the
+compiler's `lean.ccFlags` and the linker's `lean.ccLinkSharedFlags` and `lean.ccLinkStaticFlags`. A package hands
+those to Lake itself where it links an FFI library (`getLeanLinkSharedFlags` into `buildSharedLib`, as the `ffi`
+example does), and they hold spellings that no package may write of its own (`-Wl,--as-needed`, `-lLake_shared`,
+`-lgmp`): the files they name are under the toolchain, whose traces hold them, which is why `-I` and `-L` of the
+toolchain are on the list at all.
+
+Each array is taken out where it stands whole and in order, so that a flag and its value go together; an argument of
+the same text that a package wrote on its own (`-lgmp` by itself) stands outside such a run and is judged.
+
+A run that stands directly after a flag of the list that takes the NEXT argument as its value (`-D -U -I -L -l`) is
+left where it is, so that taking it out cannot join the arguments on either side of it into a form the list knows:
+`#["-D"] ++ run ++ #["foo"]` must not read as `-D foo`, since the real command has `-D` take the run's first flag
+and `foo` arrive as a file of its own. Left in, the run makes the step unknown, which is what such a shape is.
+-/
+public def Internal.withoutInstallArgs (written : Array String) (lean : LeanInstall) : Array String := Id.run do
+  let takesNext := #["-D", "-U", "-I", "-L", "-l"]
+  let mut out := written
+  for run in #[lean.ccFlags, lean.ccLinkSharedFlags, lean.ccLinkStaticFlags] do
+    if run.isEmpty then continue
+    let mut kept : Array String := #[]
+    let mut i := 0
+    while i < out.size do
+      let afterSplitFlag := match kept.back? with
+        | some prev => takesNext.contains prev
+        | none => false
+      if i + run.size ≤ out.size && out.extract i (i + run.size) == run && !afterSplitFlag then
+        i := i + run.size
+      else
+        kept := kept.push out[i]!
+        i := i + 1
+    out := kept
+  return out
+
+/--
+**For internal use only.**
+The files that a native step reads and no other trace of the step holds: the compiler's and the linker's identity
+hold what they read outside the toolchain and outside the working directory alone.
+
+First, `written` (the arguments that the current package wrote, of which `args` is the whole command) must be all of
+the allow-list's forms (`Lake.unknownNativeArg?`). Else the step is always built: no rule of Lake reads an argument
+that the list does not know. The arguments of Lake and of the toolchain (`-I` of the installation's headers, `-L` of
+its libraries, `lean.ccFlags`, `lean.ccLinkSharedFlags`, `lean.ccLinkStaticFlags`) are fixed by the installation,
+whose traces hold their files, and are not judged, also where a package hands them in itself
+(`Internal.withoutInstallArgs`).
+
+For a compile whose source the project owns (`src?`, given by `buildO` and by the public `buildLeanO`), the compiler
+itself says which headers it reads (`Lake.probeArgHeaders`), wherever they lie and whatever brought them in, and a
+header that another header includes in turn is there too.
+
+Every other step reads no file besides the ones keyed elsewhere, and the answer is empty: a link of arguments that the
+list knows names no file of its own (a `-L` is a directory of the toolchain, whose traces hold its files, and a `-l`
+is Lake's own library or one this workspace builds, which is keyed where it is built), and a C file that Lean wrote
+includes the toolchain's headers alone, which the compiler's identity holds.
+
+An error — an argument that the list does not know, a compiler that cannot answer, a source that cannot be read, a
+header that is not there yet — gives `.error`: the step's files are unknown, so it is always built, keeps no result of
+a store or of the local artifact cache and goes to no worker (`Internal.nativeReuseWith`).
+-/
+public def Internal.nativeArgFiles
+  (args : Array String) (cc? : Option (FilePath × String) := none) (link := false)
+  (known : Array FilePath := #[]) (src? : Option FilePath := none) (written : Array String := args)
+: JobM (Except String (Array FilePath)) := do
+  let ws ← getWorkspace
+  let pkgDir := ((← getCurrPackage?).getD ws.root).dir
+  let lean ← getLeanInstall
+  let sysrootPath := lean.sysroot
+  let own := Internal.withoutInstallArgs written lean
+  if let some why ← unknownNativeArg? own pkgDir sysrootPath (Internal.nativeLibNames ws) then
+    return .error why
+  -- a link, and a compile of a C file that Lean wrote, read no file that another trace does not hold
+  if link then return .ok #[]
+  let some src := src? | return .ok #[]
+  let some (cc, _) := cc? | return .ok #[]
+  let real (p : FilePath) : BaseIO String := do
+    match ← (IO.FS.realPath p).toBaseIO with
+    | .ok r => return r.toString
+    | .error _ => return p.toString
+  -- A file of the Lean toolchain is in the identity of the compiler (`addCcTrace`) and in the trace of the toolchain
+  -- itself, so it is no file of this step's own
+  let sysroot ← real sysrootPath
+  -- the step's own source is keyed as its input (`Internal.addInputKeys`), and is none of these
+  let knownReal ← known.mapM fun p => real p
+  match ← probeArgHeaders cc args (timeLimited := true) (src := src) (sysroot := sysroot) with
+  | .error e => return .error e
+  | .ok files =>
+    -- a name the compiler gives that is no file yet (a header a target of this workspace still has to write) leaves
+    -- the step's inputs unknown: it is not "nothing named"
+    let missing ← files.filterM fun p => return !(← p.pathExists)
+    unless missing.isEmpty do
+      return .error s!"'{cc} -M' names {missing.size} file(s) that are not there yet, the first '{missing[0]!}'"
+    return .ok (← files.filterM fun p => do
+      let r ← real p
+      return !knownReal.contains r && !(r == sysroot || r.startsWith (sysroot ++ "/")))
+
+/--
+**For internal use only.**
+Mixes the content of the files a native step's own arguments read (`Internal.nativeArgFiles`) into the current job's
+trace: each by its path and its bytes, read now and not from a memo of this process. Arguments that read no file mix
+nothing, so a package without them keeps the key it had. In `--old` mode a trace is compared by time, so the trace
+carries the newest time of those files as well.
+
+Where the files are UNKNOWN (`.error`: an argument the list does not know, a compiler that cannot answer, a header
+that is not there yet), the step is always built and reaches no store in that build
+(`Internal.nativeReuseWith`, `Internal.nativeShared`) — but its trace stays on disk. So the key of such a build is
+given a mark of its own: else a later build of the same argument text whose files ARE known (an `-I` directory that
+has since been made, a `-l` of a library this workspace has since gained) would find the key of a build that read
+nothing, replay its result and put it into the local artifact cache and the `-o` list that `lake cache put` sends.
+-/
+public def Internal.addArgInputsTrace (files : Except String (Array FilePath)) : JobM (Array (FilePath × Hash)) := do
+  let .ok files := files
+    | addTrace (.ofHash (Hash.ofString "argInputs: unknown") "argInputs: unknown")
+      return #[]
+  if files.isEmpty then
+    return #[]
+  let mut hash := Hash.nil
+  let mut mtime : MTime := 0
+  let mut keyed : Array (FilePath × Hash) := #[]
+  for p in files.qsort (fun a b => a.toString < b.toString) do
+    let content ← match ← (freshFileHash p).run with
+      | .ok h => pure h
+      | .error e => pure (Hash.ofString s!"{p}: unreadable: {e}")
+    hash := Hash.mix (Hash.mix hash (Hash.ofString p.toString)) content
+    mtime := max mtime ((← getMTime p |>.toBaseIO).toOption.getD 0)
+    keyed := keyed.push (p, content)
+  addTrace {hash, mtime, caption := s!"argInputs: {files.size} file(s)"}
+  -- the bytes that went into the key, so that the step can hold its own work to them (`Internal.withStableArgInputs`)
+  return keyed
+
+/--
+**For internal use only.**
+Runs `act` and reads the files of `keyed` before and after it, against the bytes that went into the key
+(`Internal.addArgInputsTrace`), as `Internal.withStableLinkInputs` does for a step's own inputs.
+
+Reading before against after is not enough: between the probe that keyed a file and the start of the step lie the
+lock wait, the claim wait and the step's extra traces, and a file that changed in that time would read the same
+before the step and after it. The result would then hold bytes that the key does not name, and an undo of the change
+would leave that result in place under a key that matches again.
+-/
+public def Internal.withStableArgInputs {α : Type}
+  (keyed : Array (FilePath × Hash)) (what : String) (act : JobM α)
+: JobM α := do
+  if keyed.isEmpty then
+    return ← act
+  let check (where? : String) : JobM PUnit :=
+    keyed.forM fun (p, h) => do
+      match ← (freshFileHash p).run with
+        | .ok h' =>
+          unless h == h' do
+            error s!"{p} changed {where?} the {what} that reads it: its bytes are not the ones this step's key \
+              names, so the result would hold neither content. Build again."
+        | .error e => error s!"{what}: {p}: {where?}: {e}"
+  check "before"
+  let r ← act
+  check "during"
+  return r
+
+/--
+**For internal use only.**
+Whether a native step may use what other builds left: a shared store, and the build service. Not when its own
+arguments read a file, and not when Lake cannot tell which files those are. A request carries the step's own inputs —
+a module's C file, a link's objects — and no file that its arguments read; no key of a store holds such a file either,
+so an entry another build left under the same key can be the result of another file's content.
+
+The step's own trace holds the files (`Internal.addArgInputsTrace`), so its local build and its local replay stay as
+they are.
+-/
+public def Internal.nativeShared (files : Except String (Array FilePath)) : JobM Bool := do
+  match files with
+  | .error e =>
+    logVerbose s!"built here, and left out of every store: Lake cannot tell which files this step's arguments \
+      read: {e}"
+    return false
+  | .ok files =>
+    if files.isEmpty then
+      return true
+    logVerbose s!"built here, and left out of every store: this step's arguments read {files.size} file(s) that no \
+      store's key and no request holds, the first of them '{files[0]!}'"
+    return false
+
+/--
+**For internal use only.**
+Whether a native step may keep what a build of its own left: `Internal.nativeReuse` of its tools, and a list of the
+files it reads that Lake could tell. Where the list is unknown, the step's trace holds no file of it, so the trace
+matches whatever those files now hold and the old result would be kept here as well — the error would shut the
+stores and leave this machine answering from a key that is missing the file that changed.
+-/
+public def Internal.nativeReuseWith (tools : Array FilePath) (files : Except String (Array FilePath)) : JobM Bool := do
+  unless ← Internal.nativeReuse tools do
+    return false
+  if let .error e := files then
+    logVerbose s!"built here, and kept from nothing: Lake cannot tell which files this step reads: {e}"
+    return false
+  return true
+
+/--
 What makes a trace count as committed (PC14 r10; `traceCommitted`): the build that wrote it and the segment it wrote it
 in, which counts once that build's commit record covers the segment; or a restore of a Lake cache or remote cache
 mapping found by input hash, or of an archive one names, which counts at once: only a committed build publishes them.
@@ -2451,8 +2657,17 @@ platform-independent caches.
 If `remoteRead := false`, the shared remote cache is not read (see `getArtifacts?`).
 
 With `reuse := false` (a native step that a script outside the toolchain's native-tool bundle runs,
-`Internal.nativeReuse`), the artifact is always built: no saved trace replays it, no cache entry
-restores it, and its build writes no cache entry and no `-o` mapping.
+`Internal.nativeReuse`, or whose files Lake cannot tell, `Internal.nativeReuseWith`), the artifact is always built: no
+saved trace replays it, no cache entry restores it, and its build writes no cache entry and no `-o` mapping. Such a
+build also leaves a mark beside the file (`<file>.unkeyed`), and the next build in which the same step CAN be reused
+takes the file, its trace and its `.hash` away before it decides anything: else that build would keep a result that
+was made when nothing keyed it — by key, where the key's own mark would stop it
+(`Internal.addArgInputsTrace`), and by modification time under `--old`, where no key is compared at all.
+
+With `shared := false` (a native step whose arguments read a file that no store's key holds, `Internal.nativeShared`),
+the artifact is of this machine: its own saved trace replays it, or it is built. No store, no local artifact cache entry
+and no `-o` mapping is read or written for it: the local cache is filled by every workspace that uses it and by
+`lake cache get`, and an `-o` mapping is what `lake cache put` uploads, so each is a store in this sense.
 
 Outside service mode (`LAKE_REMOTE_EXEC` unset), a saved trace or a cache entry that carries a service record is an
 output of service mode, which this route never takes: such a trace counts as missing, and after such an entry only the
@@ -2467,9 +2682,14 @@ fetch): a package's own `build` that reads another job's output gets it in `prep
 public def buildArtifactUnlessUpToDate
   (file : FilePath) (build : JobM PUnit)
   (text := false) (ext := "art") (restore := false) (exe := false)
-  (platformIndependent := false) (remoteRead := true) (reuse := true)
+  (platformIndependent := false) (remoteRead := true) (reuse := true) (shared := true)
   (prepare : JobM PUnit := pure ())
 : JobM Artifact := do
+  -- `shared := false`: this result is of this machine. It is neither taken from a store that another build filled nor
+  -- put into one, the local artifact cache included, no `-o` mapping names it, and no request of it goes to the build
+  -- service; its own trace still replays it here. A native step whose arguments name a file is such a step, since no
+  -- key of a store and no action of a request holds that file.
+  let remoteRead := remoteRead && shared
   -- Whether this call completes a build action (not a job it continues)
   let builtHere ← trackBuilds
   let depTrace ← getTrace
@@ -2477,8 +2697,32 @@ public def buildArtifactUnlessUpToDate
   let buildLocked : JobM Artifact := do
     prepare
     Internal.withOutputLock file traceFile (doBuild depTrace traceFile)
+  -- A result that an earlier build made while this step could NOT be keyed (`reuse := false`: the tool it runs or
+  -- the files its arguments read were unknown then) is no result of a build in which it can: the mark beside the
+  -- file says so. The file goes with its trace and its `.hash`, so that nothing of that build is taken by key or, in
+  -- `--old`, by modification time, and this build makes the step's first result that a store may hold.
+  --
+  -- A run that may build nothing (`--no-build`, which `lake setup-file` and `lake shake` take) writes nothing here
+  -- either: it goes to the build, which says that the step is out of date and stops (`Internal.buildActionK`), and
+  -- the file, its trace and the mark stay as they are for the build that follows.
+  let unkeyedFile := FilePath.mk <| file.toString ++ ".unkeyed"
+  if ← unkeyedFile.pathExists then
+    if ← getNoBuild then
+      let art ← buildLocked
+      setTrace art.trace
+      return ← Internal.withTraceMTime art traceFile
+    Internal.withOutputLock file traceFile do
+      removeFileIfExists file
+      removeFileIfExists traceFile
+      clearFileHash file
+      removeFileIfExists unkeyedFile
   unless reuse do
-    let art ← buildLocked
+    prepare
+    let art ← Internal.withOutputLock file traceFile do
+      let art ← doBuild depTrace traceFile
+      -- this build may not be reused, and the mark says so for every build after it, whatever it compares
+      IO.FS.writeFile unkeyedFile ""
+      pure art
     setTrace art.trace
     return ← Internal.withTraceMTime art traceFile
   let plainRoute := (← getLakeEnv).remoteExec?.isNone
@@ -2496,6 +2740,12 @@ public def buildArtifactUnlessUpToDate
             discard <| savedTrace.replayCachedIfUpToDate depTrace.hash
             return art
       buildLocked
+    setTrace art.trace
+    return ← Internal.withTraceMTime art traceFile
+  unless shared do
+    let art ← match ← replayArtifact? savedTrace file depTrace ext text with
+      | some art => pure art
+      | none => buildLocked
     setTrace art.trace
     return ← Internal.withTraceMTime art traceFile
   if let some pkg ← getCurrPackage? then
@@ -2570,7 +2820,7 @@ public def buildArtifactUnlessUpToDate
             -- restores the outputs through the trace without queueing them, so they stay queued once.
             -- A queue line or a mapping would name an artifact that the cache does not hold.
             -- A keep is a module's (`Lake.Usage.decide`), and this file is none
-            unless art.cacheSkipped do
+            unless art.cacheSkipped || !shared do
               if (← builtHere) then
                 queueCompiledOutputs claim? pkg inputHash (← currentRemoteCacheTarget) none
                   (toJson art.descr) log (usageKeep? := none)
@@ -2810,9 +3060,23 @@ public def replayServiceArtifact
     unless current.hasInputHash inputHash && current.artifactDescr?.any (·.hash == descr.hash) do return none
     let some art ← recacheArtifact? (some target) file descr.hash ext (exe := exe) (useLocalFile := true) (pin := .link)
       | return none
-    unless art.cacheSkipped do
+    let cache ← getLakeCache
+    -- A publication makes the build check the toolchain and write a commit record at its end, so none is queued that
+    -- would leave the mapping as it is: a replay that finds its own outputs there has nothing to publish. The write
+    -- replaces the mapping, so what it would add must be there already: the record, without which a restore in
+    -- service mode takes no mapping (`restoreServiceArtifact?`), and the keep, without which the outputs read as a
+    -- compile's once the cutoff is off (`Cache.writeOutputs`)
+    let kept? ←
+      try cache.readOutputs? pkg.cacheScope inputHash catch e => do
+        -- A mapping that cannot be read is no mapping, as it was to `Cache.hasOutputs` before this guard
+        dropLogFrom e
+        pure none
+    let keptAll := kept?.any fun out =>
+      out.data == toJson art.descr && (record?.isNone || out.remote?.isSome)
+        && (savedTrace.usageKeep?.isNone || out.usageKeep?.isSome)
+    unless art.cacheSkipped || keptAll do
       publishAfterAdmission s!"the cache mapping of {inputHash}" <|
-        (← getLakeCache).writeOutputs pkg.cacheScope inputHash art.descr (log := savedTrace.log) (remote? := record?)
+        cache.writeOutputs pkg.cacheScope inputHash art.descr (log := savedTrace.log) (remote? := record?)
           (usageKeep? := savedTrace.usageKeep?)
     return some (art, record?)
 
@@ -3066,35 +3330,24 @@ which will be computed in the resulting `Job` before building.
     addCcEnvTrace
     let tools ← addCcTrace compiler args (ccLanguage compiler srcFile) sysroot
     addTrace (← extraDepTrace)
+    -- After `extraDepTrace`, which is where a lakefile waits for whatever writes this step's headers: the compiler
+    -- is asked once those are there, so a header the build itself makes is named and keyed with its own bytes.
+    --
+    -- The project owns this source, so the compiler reads IT for the list: a header the source includes itself is
+    -- named by no argument, and the step is keyed by it all the same. The source's own bytes are keyed below
+    -- (`Internal.addInputKeys`), so they are `known` here and counted once
+    let argFiles ← Internal.nativeArgFiles args (cc? := some (compiler, ccLanguage compiler srcFile))
+      (known := #[srcFile]) (src? := some srcFile)
+    let argKeys ← Internal.addArgInputsTrace argFiles
     let keys ← Internal.addInputKeys #[srcFile]
-    let art ← buildArtifactUnlessUpToDate oFile (ext := "o") (reuse := ← Internal.nativeReuse tools) do
+    let art ← buildArtifactUnlessUpToDate oFile (ext := "o") (reuse := ← Internal.nativeReuseWith tools argFiles)
+        (shared := ← Internal.nativeShared argFiles) do
       -- The compiler reads the source by its path: it must hold the bytes that the key names, and not change during
       -- the compile (`Internal.withStableLinkInputs`); else it compiles again, or fails and says so
-      Internal.withStableLinkInputs #[srcFile] keys (what := "compile") (compileO oFile srcFile args compiler)
+      Internal.withStableArgInputs argKeys "compile" <|
+        Internal.withStableLinkInputs #[srcFile] keys (what := "compile") (compileO oFile srcFile args compiler)
     noteNative art #[srcFile] args (some {cc := compiler, args, src := srcFile, held})
     return art.path
-
-/--
-**For internal use only.**
-Mixes the trace of an object file that `Internal.buildLeanO` builds into the current job's trace, but for the
-identity of the C compiler (`addCcTrace`), which `Internal.buildLeanO` adds last.
--/
-public def Internal.addLeanOTrace
-  (weakArgs traceArgs : Array String) (leanIncludeDir? : Option (FilePath × BuildTrace))
-: JobM PUnit := do
-  addLeanTrace
-  addNativeCompileTrace
-  if let some (_, trace) := leanIncludeDir? then
-    -- Lean-produced C files contain `#include <lean/lean.h>`: the toolchain's headers are in the native compile trace,
-    -- but not an override's.
-    addTrace trace
-  addPureTrace traceArgs "traceArgs"
-  addPureTrace weakArgs "weakArgs"
-  addCcEnvTrace
-  addPlatformTrace -- object files are platform-dependent artifacts
-  let lean ← getLeanInstall
-  -- With the toolchain's own compiler, the flags name the Lean installation's directory
-  addPureTrace (lean.ccFlags.map (·.replace lean.sysroot.toString "<sysroot>")) "ccFlags"
 
 /--
 **For internal use only.**
@@ -3106,6 +3359,44 @@ public def Internal.leanOArgs
 : Array String :=
   let includeDir := leanIncludeDir?.elim lean.includeDir (·.1)
   #["-I", includeDir.toString] ++ lean.ccFlags ++ weakArgs ++ traceArgs
+
+/--
+**For internal use only.**
+Mixes the trace of an object file that `Internal.buildLeanO` builds into the current job's trace, but for the
+identity of the C compiler (`addCcTrace`), which `Internal.buildLeanO` adds last.
+
+`src?` is the step's own source where the PROJECT wrote it, and nothing where Lean did. The public `buildLeanO`
+compiles a package's own C file with the toolchain's compiler, so it gives the source and its headers are keyed; a
+module's compile of a C file that Lean wrote gives none, since such a file includes the toolchain's headers alone.
+-/
+public def Internal.addLeanOTrace
+  (weakArgs traceArgs : Array String) (leanIncludeDir? : Option (FilePath × BuildTrace))
+  (src? : Option FilePath := none)
+: JobM (Except String (Array FilePath) × Array (FilePath × Hash)) := do
+  addLeanTrace
+  addNativeCompileTrace
+  if let some (_, trace) := leanIncludeDir? then
+    -- Lean-produced C files contain `#include <lean/lean.h>`: the toolchain's headers are in the native compile trace,
+    -- but not an override's.
+    addTrace trace
+  addPureTrace traceArgs "traceArgs"
+  let leanForArgs ← getLeanInstall
+  let argFiles ← Internal.nativeArgFiles
+    (Internal.leanOArgs leanForArgs weakArgs traceArgs leanIncludeDir?)
+    (cc? := some (leanForArgs.cc, "c")) (known := src?.toArray) (src? := src?)
+    -- what the PACKAGE wrote, which the allow-list judges: `leanOArgs` adds the installation's include directory and
+    -- `lean.ccFlags`, whose files the toolchain's own traces hold
+    (written := weakArgs ++ traceArgs)
+  let argKeys ← Internal.addArgInputsTrace argFiles
+  addPureTrace weakArgs "weakArgs"
+  addCcEnvTrace
+  addPlatformTrace -- object files are platform-dependent artifacts
+  let lean ← getLeanInstall
+  -- With the toolchain's own compiler, the flags name the Lean installation's directory
+  addPureTrace (lean.ccFlags.map (·.replace lean.sysroot.toString "<sysroot>")) "ccFlags"
+  -- the caller decides by these files whether the result may come from, or go to, a store, and holds its own work
+  -- to the bytes that went into the key (`Internal.withStableArgInputs`)
+  return (argFiles, argKeys)
 
 /--
 **For internal use only.**
@@ -3161,6 +3452,43 @@ public def Internal.compileLeanO
 
 /--
 **For internal use only.**
+The compile of `Internal.buildLeanO`, of a source file that is already there and with the files that its arguments
+read already found (`Internal.addLeanOTrace`). A compile that reads such a file is of this machine: it is built here
+and no store keeps it (`Internal.nativeShared`).
+-/
+public def Internal.buildLeanOHere
+  (oFile : FilePath) (srcFile : FilePath) (argFiles : Except String (Array FilePath))
+  (argKeys : Array (FilePath × Hash))
+  (weakArgs traceArgs : Array String := #[])
+  (leanIncludeDir? : Option (FilePath × BuildTrace) := none)
+  (src? : Option (FilePath × JobM Hash) := none) (srcExt := "c")
+  (fetchSource : JobM Unit := pure ())
+: JobM FilePath := do
+  let lean ← getLeanInstall
+  let args := Internal.leanOArgs lean weakArgs traceArgs leanIncludeDir?
+  let tools ← addCcTrace lean.cc args (ccLanguage lean.cc srcFile) lean.sysroot
+  -- A module's source has its hash from `src?`, and can be held by the build service still; another is checked by its
+  -- path, as `buildO` checks it
+  let keys ← if src?.isSome then pure #[] else Internal.addInputKeys #[srcFile]
+  let srcHash ← IO.mkRef (none : Option Hash)
+  let prepare : JobM PUnit := do
+    fetchSource
+    if let some (_, getHash) := src? then
+      srcHash.set (some (← getHash))
+  let art ← buildArtifactUnlessUpToDate oFile (ext := "o") (reuse := ← Internal.nativeReuseWith tools argFiles)
+      (prepare := prepare) (shared := ← Internal.nativeShared argFiles) do
+    Internal.withStableArgInputs argKeys "compile" do
+      let src? ← src?.mapM fun (name, _) => do
+        let some hash ← srcHash.get
+          | error s!"{oFile}: the hash of its source was not taken before its compile"
+        return (name, hash)
+      let compile := Internal.compileLeanO oFile srcFile args src? srcExt
+      if src?.isSome then compile else Internal.withStableLinkInputs #[srcFile] keys (what := "compile") compile
+  noteNative art #[srcFile] (weakArgs ++ traceArgs)
+  return art.path
+
+/--
+**For internal use only.**
 Build an object file from a source fie job (i.e, a `lean -c` output)
 using the Lean toolchain's C compiler.
 
@@ -3180,39 +3508,30 @@ public def Internal.buildLeanO
   (leanIncludeDir? : Option (FilePath × BuildTrace) := none)
   (src? : Option (FilePath × JobM Hash) := none) (srcExt := "c")
   (fetchSource : JobM Unit := pure ())
+  (probeSrc := false)
 : SpawnM (Job FilePath) := do
   let lean ← getLeanInstall
   let args := Internal.leanOArgs lean weakArgs traceArgs leanIncludeDir?
   (← withCcIdentity lean.cc args lean.sysroot srcJob).mapM fun srcFile => do
-    Internal.addLeanOTrace weakArgs traceArgs leanIncludeDir?
-    let tools ← addCcTrace lean.cc args (ccLanguage lean.cc srcFile) lean.sysroot
-    -- A module's source has its hash from `src?`, and can be held by the build service still; another is checked by its
-    -- path, as `buildO` checks it
-    let keys ← if src?.isSome then pure #[] else Internal.addInputKeys #[srcFile]
-    let srcHash ← IO.mkRef (none : Option Hash)
-    let prepare : JobM PUnit := do
+    -- `probeSrc` where a package's own C file is compiled with the toolchain's compiler: the compiler reads that
+    -- source for the headers it includes. A module's C file, which Lean wrote, includes the toolchain's headers
+    -- alone and is read by nothing here
+    let (argFiles, argKeys) ← Internal.addLeanOTrace weakArgs traceArgs leanIncludeDir?
+      (src? := if probeSrc then some srcFile else none)
+    Internal.buildLeanOHere oFile srcFile argFiles argKeys weakArgs traceArgs leanIncludeDir? src? srcExt
       fetchSource
-      if let some (_, getHash) := src? then
-        srcHash.set (some (← getHash))
-    let art ← buildArtifactUnlessUpToDate oFile (ext := "o") (reuse := ← Internal.nativeReuse tools)
-        (prepare := prepare) do
-      let src? ← src?.mapM fun (name, _) => do
-        let some hash ← srcHash.get
-          | error s!"{oFile}: the hash of its source was not taken before its compile"
-        return (name, hash)
-      let compile := Internal.compileLeanO oFile srcFile args src? srcExt
-      if src?.isSome then compile else Internal.withStableLinkInputs #[srcFile] keys (what := "compile") compile
-    noteNative art #[srcFile] (weakArgs ++ traceArgs)
-    return art.path
 
 /--
 Build an object file from a source fie job (i.e, a `lean -c` output)
 using the Lean toolchain's C compiler.
+
+A package's own C file comes this way too (`tests/lake/tests/nativeShared/dep/lakefile.lean`), so the compiler reads
+the source for the headers it includes, and a change of one of them builds the object again.
 -/
 @[inline] public def buildLeanO
   (oFile : FilePath) (srcJob : Job FilePath)
   (weakArgs traceArgs : Array String := #[])
-: SpawnM (Job FilePath) := Internal.buildLeanO oFile srcJob weakArgs traceArgs
+: SpawnM (Job FilePath) := Internal.buildLeanO oFile srcJob weakArgs traceArgs (probeSrc := true)
 
 /-- Build a static library from object file jobs using the Lean toolchain's `ar`. The trace holds the toolchain's
 native files (`addNativeCompileTrace`), its bundled archiver among them, and the bytes of the archiver that runs
@@ -3338,9 +3657,17 @@ public def buildSharedLibSync
   -- Lean plugins are required to have a specific name
   -- and thus need to restored from the cache with that name
   let (inputs, keys) ← Internal.linkInputs linkObjs linkLibs linkDeps
+  -- the files this link reads of its own arguments are keyed here, in the function that runs the link, so that every
+  -- caller of it keys them, this module's `buildSharedLib` and a package's own target alike
+  -- the file this link WRITES is no input of it: a package that names its own build directory with `-L` and its own
+  -- library with `-l` would otherwise find the output of this very link and key the bytes of the build before it
+  -- (`ExternLib.lean`, where that shape is reachable through `moreLinkArgs`)
+  let argFiles ← Internal.nativeArgFiles linkArgs (link := true) (known := inputs.push libFile) (written := args)
+  let argKeys ← Internal.addArgInputsTrace argFiles
   let art ← buildArtifactUnlessUpToDate libFile (ext := sharedLibExt) (restore := true)
-      (reuse := ← Internal.nativeReuse tools) do
-    Internal.withStableLinkInputs inputs keys (compileSharedLib libFile linkArgs linker macosxDeploymentTarget?)
+      (reuse := ← Internal.nativeReuseWith tools argFiles) (shared := ← Internal.nativeShared argFiles) do
+    Internal.withStableArgInputs argKeys "link" <|
+      Internal.withStableLinkInputs inputs keys (compileSharedLib libFile linkArgs linker macosxDeploymentTarget?)
   noteNative art linkObjs args
   return {name := libName, path := art.path, deps := linkLibs, plugin}
 
@@ -3452,10 +3779,14 @@ public def buildLeanSharedLibSync
   -- Lean plugins are required to have a specific name
   -- and thus need to restored from the cache with that name
   let (inputs, keys) ← Internal.linkInputs linkObjs linkLibs linkDeps
+  let argFiles ← Internal.nativeArgFiles args (link := true) (known := inputs.push libFile)
+  let argKeys ← Internal.addArgInputsTrace argFiles
   let art ← buildArtifactUnlessUpToDate libFile (ext := sharedLibExt) (restore := true)
-      (reuse := ← Internal.nativeReuse tools) (prepare := prepare) do
-    Internal.withStableLinkInputs inputs keys <|
-      Internal.linkLeanSharedLib libFile linkObjs linkLibs args linkDeps macosxDeploymentTarget?
+      (reuse := ← Internal.nativeReuseWith tools argFiles) (prepare := prepare)
+      (shared := ← Internal.nativeShared argFiles) do
+    Internal.withStableArgInputs argKeys "link" <|
+      Internal.withStableLinkInputs inputs keys <|
+        Internal.linkLeanSharedLib libFile linkObjs linkLibs args linkDeps macosxDeploymentTarget?
   noteNative art linkObjs args
   return {name := libName, path := art.path, deps := linkLibs, plugin}
 
@@ -3519,9 +3850,15 @@ public def buildLeanExeSync
   if let some ver := macosxDeploymentTarget? then
     addPureTrace ver "MACOSX_DEPLOYMENT_TARGET"
   let (inputs, keys) ← Internal.linkInputs linkObjs linkLibs (linkDeps := true)
+  -- what the PACKAGE wrote: `mkLeanLinkArgs` adds this link's own objects and libraries, the installation's library
+  -- directory and `lean.ccLinkFlags`, which the toolchain's traces and this step's inputs hold
+  let argFiles ← Internal.nativeArgFiles linkArgs (link := true) (known := inputs.push exeFile) (written := args)
+  let argKeys ← Internal.addArgInputsTrace argFiles
   let art ← buildArtifactUnlessUpToDate exeFile (ext := FilePath.exeExtension) (exe := true) (restore := true)
-      (reuse := ← Internal.nativeReuse tools) (prepare := prepare) do
-    Internal.withStableLinkInputs inputs keys (compileExe exeFile linkArgs (← getLeanCc) macosxDeploymentTarget?)
+      (reuse := ← Internal.nativeReuseWith tools argFiles) (prepare := prepare)
+      (shared := ← Internal.nativeShared argFiles) do
+    Internal.withStableArgInputs argKeys "link" <|
+      Internal.withStableLinkInputs inputs keys (compileExe exeFile linkArgs (← getLeanCc) macosxDeploymentTarget?)
   return art.path
 
 /--
