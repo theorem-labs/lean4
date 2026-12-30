@@ -9,6 +9,15 @@ source ../remoteExec/lazy.sh
 # download is a `remotetool` process of its own, which sleeps FAKE_MATERIALIZE_MS after it logs its start (`t`): a job
 # starts its next download only after that sleep, so the most starts within any one sleep's length is a lower bound of
 # the jobs that fetch at once, and at most their number. With one module at a time, as the merge fetched them, it is 1.
+#
+# The fetching jobs are tasks of Lean's thread pool (`Job.async`), which has `lean_threads` threads: with fewer than 16
+# no 16 fetches start at once (GitHub's 4-CPU runners saw 4). Until the fetches run on threads of their own, the check
+# needs 16 threads, and a machine with fewer skips it.
+threads=$(lean_threads)
+if [ "$threads" -lt 16 ]; then
+  echo "SKIPPED: 16 fetches at once need 16 threads in Lean's pool; here $threads (LEAN_NUM_THREADS, or the processors)"
+  exit 77
+fi
 
 export LAKE_REMOTE_EXEC_LAZY=1 LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
 leaves=20

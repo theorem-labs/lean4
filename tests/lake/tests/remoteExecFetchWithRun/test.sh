@@ -307,9 +307,13 @@ PY
 }
 row same-action same_action_row
 
-# The bytes that wait in the session's directory, by the number of requests in flight
+# The bytes that wait in the session's directory, by the number of requests in flight. Lake's requests are tasks of
+# Lean's thread pool (`lean_threads`), so 8 in flight need 8 threads: with 4 (GitHub's 4-CPU runners) at most 4 were out
+# at once, and the comparison of the two samples below (`one <= many`) went by chance. Until the requests run on threads
+# of their own, a machine with fewer than 8 skips that comparison; the row's other checks run on every machine.
 peak_row() {
-  local requests peak
+  local requests peak threads
+  threads=$(lean_threads)
   for requests in 1 8; do
     copy_tree fan "peak-$requests"
     export LAKE_CACHE_DIR="$W/peak-$requests-cache"
@@ -327,13 +331,17 @@ peak_row() {
   # Nothing of the session is left; with one request in flight at most a few modules' files wait at once, however
   # many modules the build has, and no more than with eight
   test_cmd_eq '0 0' fwr dirs "$W/tmp"
-  test_cmd "$PYTHON" - "$W/peak-1.txt" "$W/peak-8.txt" "$W/peak-1.requests" "$((fan_n + 2))" <<'PY'
+  test_cmd "$PYTHON" - "$W/peak-1.txt" "$W/peak-8.txt" "$W/peak-1.requests" "$((fan_n + 2))" "$threads" <<'PY'
 import json, sys
 one, many = (int(open(p).read().split()[1]) for p in sys.argv[1:3])
 per = max(len(r["files"]) for r in map(json.loads, open(sys.argv[3])) if r.get("answer") == "with-run" and "files" in r)
-modules = int(sys.argv[4])
+modules, threads = int(sys.argv[4]), int(sys.argv[5])
 print(f"files at once: {one} with one request, {many} with eight; {per} files a module, {modules} modules")
-sys.exit(0 if 0 < one <= 4 * per and one <= many and per * modules > 4 * per else 1)
+compared = threads >= 8
+if not compared:
+    print(f"SKIPPED: peak: one request against eight needs 8 threads in Lean's pool; here {threads} (LEAN_NUM_THREADS, "
+          "or the processors)")
+sys.exit(0 if 0 < one <= 4 * per and (one <= many or not compared) and per * modules > 4 * per else 1)
 PY
 }
 row peak peak_row

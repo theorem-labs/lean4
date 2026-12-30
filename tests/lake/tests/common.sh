@@ -727,6 +727,14 @@ glob_exists() {
   return 1
 }
 
+# lean_threads: how many threads Lean's task pool has, and so how many tasks of one Lake run at once. As
+# `get_lean_num_threads` (src/runtime/object.cpp): when LEAN_NUM_THREADS is set, its number as C's `atoi` reads it (0, no
+# pool, when it does not start with digits); else the processors online
+lean_threads() {
+  if [ -z "${LEAN_NUM_THREADS+set}" ]; then getconf _NPROCESSORS_ONLN; return; fi
+  if [[ $LEAN_NUM_THREADS =~ ^[[:space:]]*\+?([0-9]+) ]]; then echo "$((10#${BASH_REMATCH[1]}))"; else echo 0; fi
+}
+
 lake_test_native_env() {
   # without the pinned fixture the suite is skipped (exit 77, ctest's SKIP_RETURN_CODE in tests/CMakeLists.txt)
   local v
