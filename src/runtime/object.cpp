@@ -1030,6 +1030,12 @@ class task_manager {
 
                 lean_task_object * t = dequeue();
                 m_idle_std_workers--;
+                // `IO.getNumHeartbeats` reads this thread's allocation count (`lean_g_tls.heartbeat`), which
+                // `reset_heartbeat` in `run_task` does not reset: a task starts it at zero, so that it does not
+                // count what this worker ran before. Not in `run_task`, which also runs a `LEAN_SYNC_PRIO` task on
+                // the thread that enqueues it, whose count that task goes on with. A dedicated worker's thread is
+                // new, so its count starts at zero.
+                set_heartbeats(0);
                 run_task(lock, t);
                 m_idle_std_workers++;
                 m_finished_tasks++;
