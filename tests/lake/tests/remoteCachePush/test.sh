@@ -665,8 +665,7 @@ EOF
   match_text 'Lake stopped it' push.out
   test_cmd_eq 0 queued
   test_cmd push_check status "$PUSH_STATUS" $PUSH_COMPILES 0 0 0
-  # Only this push's uploads: the server logs an upload of `case_push_stall` when it answers it,
-  # 15 minutes after it was sent, which can fall in this push
+  # Only this push's uploads
   grep '^PUT /bearer/' "$SERVER_LOG" > "$WORK_DIR/hang-puts.log" || true
   test_exp -s "$WORK_DIR/hang-puts.log"
   test_cmd_eq 0 push_check duplicates "$WORK_DIR/hang-puts.log"

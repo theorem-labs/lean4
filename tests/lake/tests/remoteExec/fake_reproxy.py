@@ -229,6 +229,24 @@ def unauthenticated(tools, path, target):
     return "the token expired"
 
 
+def end_or_stop(pid, signum):
+    """Sends SIGKILL or SIGSTOP to the proxy `pid` and returns when none of its threads can run any more. `kill` returns
+    before that, and the proxy could still answer the call that is to lose it."""
+    os.kill(pid, signum)
+    limit = time.monotonic() + 30
+    while True:
+        states = set()
+        for stat in Path(f"/proc/{pid}/task").glob("*/stat"):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                states.add(stat.read_text().rpartition(")")[2].split()[0])
+        if states <= {"Z", "X"} if signum == signal.SIGKILL else states == {"T"}:
+            return
+        if time.monotonic() > limit:
+            # Not an `OSError`, which `call` takes for a lost proxy
+            raise RuntimeError(f"the proxy {pid} still runs 30 s after signal {signum}: {sorted(states)}")
+        time.sleep(0.005)
+
+
 def call(tools, flags, run):
     """`rewrapper`'s call: `run()` does the action, and its answer counts only if the proxy is there until its end."""
     path = socket_path(flags)
@@ -277,11 +295,11 @@ def call(tools, flags, run):
         if flags["command_id"] == os.environ.get("FAKE_PROXY_DIE_ON"):
             with contextlib.suppress(FileExistsError):
                 (tools / "died").touch(exist_ok=False)
-                os.kill(int(Path(f"{path}.pid").read_text()), signal.SIGKILL)
+                end_or_stop(int(Path(f"{path}.pid").read_text()), signal.SIGKILL)
         if flags["command_id"] == os.environ.get("FAKE_PROXY_STOP_ON"):
             with contextlib.suppress(FileExistsError):
                 (tools / "stopped").touch(exist_ok=False)
-                os.kill(int(Path(f"{path}.pid").read_text()), signal.SIGSTOP)
+                end_or_stop(int(Path(f"{path}.pid").read_text()), signal.SIGSTOP)
         # `rewrapper` writes the action's log from the proxy's answer, so there is none before it
         log = Path(flags["action_log"])
         text = log.read_text() if log.exists() else None

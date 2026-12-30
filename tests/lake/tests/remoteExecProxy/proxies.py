@@ -3,6 +3,7 @@
 
 """The proxies that the stand-in started (`../remoteExec/fake_reproxy.py`), from its log and from their directories."""
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -96,8 +97,10 @@ def names(log, base, *wanted):
 def end(base):
     for directory in directories(base):
         if process := alive(directory):
-            os.kill(process, signal.SIGTERM)
-            os.kill(process, signal.SIGCONT)  # a stopped one ends only then
+            # A proxy can be gone before the second signal. A stopped one ends only with it
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(process, signal.SIGTERM)
+                os.kill(process, signal.SIGCONT)
 
 
 def roots(*logs):

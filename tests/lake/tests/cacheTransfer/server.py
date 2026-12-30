@@ -31,8 +31,8 @@ a test picks one by pointing an endpoint at it (e.g. `.../corrupt/a0`):
   oversize  mappings are normal; an artifact advertises 537138977 bytes and no body
   denyart   403 for a `GET` of an object in an `a/` directory (an artifact of the
             shared remote cache), and otherwise as `ok`
-  stallput  as `ok`, but each `PUT` reads its body and then sends no answer for
-            15 minutes
+  stallput  as `ok`, but each `PUT` is read and never answered (as `silent`,
+            for 15 minutes)
   slowobj   as `ok`, but each `PUT` of an object outside a `claim` directory
             (an artifact or a mapping, not a claim of the shared remote cache)
             is answered after 4 seconds
@@ -585,7 +585,9 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect(parts)
         elif mode == Mode.RESET:
             self.reset()
-        elif mode == Mode.SILENT:
+        elif mode in (Mode.SILENT, Mode.STALL_PUT):
+            # Logged and dropped here: an upload that is stored and logged once its client is long
+            # gone falls into the log of a later case
             self.silent()
         elif mode == Mode.DENY:
             self.deny()
@@ -627,8 +629,6 @@ class Handler(BaseHTTPRequestHandler):
         else:
             if mode == Mode.SLOW_PUT:
                 time.sleep(2)
-            elif mode == Mode.STALL_PUT:
-                time.sleep(900)
             # A claim is `<endpoint>/claim/...`; any `claim` deeper in the path is a package
             elif (
                 mode in (Mode.SLOW_OBJ, Mode.RESET_CLAIM_SLOW_OBJ)

@@ -89,6 +89,8 @@ row() {
   # A background subshell keeps `set -e`, which a subshell tested by `||` loses
   (
     P=$(mktemp -d /tmp/lake-re-row.XXXXXXXX)
+    # `/tmp` can hand its group to new directories, and `private-place` compares a whole mode
+    chmod g-s "$P"
     export LAKE_REMOTE_EXEC_PROXY_DIR="$P"
     trap 'proxies end "$P"; rm -rf "$P"' EXIT
     "${@:2}"
@@ -486,21 +488,23 @@ setgid_named() {
 
 # `id` names a user whose place in `/tmp` this one cannot have, so that no default place counts
 own_proxy() {
+  # A user number that no other run of this suite on the machine has: the directory is in `/tmp`
+  local user=$((900000000 + BASHPID))
   mkdir "$P/bin"
-  printf '#!/bin/sh\necho 987654321\n' > "$P/bin/id"
+  printf '#!/bin/sh\necho %s\n' "$user" > "$P/bin/id"
   chmod +x "$P/bin/id"
   build own own FAKE_PROXY_DIR_DEFAULT=1 LAKE_REMOTE_EXEC_PROXY_DIR= XDG_RUNTIME_DIR= PATH="$P/bin:$PATH"
-  match_text 'starts its own: /tmp/lake-re-987654321 is a directory of user' "$W/own.out"
+  match_text "starts its own: /tmp/lake-re-$user is a directory of user" "$W/own.out"
   test_cmd_eq 'start gone' proxies own_gone "$STARTS"
   status_is 0 lake_test own-test own FAKE_PROXY_DIR_DEFAULT=1 LAKE_REMOTE_EXEC_PROXY_DIR= XDG_RUNTIME_DIR= \
     PATH="$P/bin:$PATH"
   test_cmd_eq T.A run_targets own-test
-  match_text 'starts its own: /tmp/lake-re-987654321 is a directory of user' "$W/own-test.out"
+  match_text "starts its own: /tmp/lake-re-$user is a directory of user" "$W/own-test.out"
   # `lake build` starts the proxy before the first job
   status_is 0 lake_test own-quiet own OPTIONS=-q COMMAND='build T.A' FAKE_PROXY_DIR_DEFAULT=1 \
     LAKE_REMOTE_EXEC_PROXY_DIR= XDG_RUNTIME_DIR= PATH="$P/bin:$PATH"
   no_match_text 'starts its own' "$W/own-quiet.out"
-  rmdir /tmp/lake-re-987654321
+  rmdir "/tmp/lake-re-$user"
   test_cmd_eq 'start gone' proxies own_gone "$STARTS"
 }
 
