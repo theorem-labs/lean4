@@ -35,9 +35,15 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #     code 3 (a build is needed), also with a writable artifact cache (`shared`), where jobs that no monitor reports
 #     fetch.
 #   no-build-lost-lint: the same with `lake lint --builtin-only --no-build`, which fetches the files that it imports.
-#   rc-READER: LAKE_REMOTE_CACHE set, the shared cache holding T's entries, READER in a fresh tree with no outputs:
-#     no `local` line with either setting. These rows need the shared-cache restore's fixtures
-#     (`../remoteExec/restore.sh`) and run only where they exist.
+#   rc-READER: LAKE_REMOTE_CACHE set, the shared cache holding T's entries, READER in a fresh tree with no traces: no
+#     `local` line with either setting. For `pack` and `upload`, a user's steps: `lake build T.C` in the tree first,
+#     then READER, which with either setting exits 0, asks nothing of the shared cache, and writes an archive that holds
+#     the tree's T.A `.olean` byte for byte; `upload` gives that archive to the `gh` stub. daily-pack asserts neither
+#     the exit code nor the archive.
+#   rc-pack-incomplete: `lake pack` in the same fresh tree with one file in its build directory, T.A's `.olean` from
+#     the tree that pushed, and no build: with either setting, it exits 1 and names T.A's missing `.ilean`, since the
+#     archive would lack it. The rc rows need the shared-cache restore's fixtures (`../remoteExec/restore.sh`) and run
+#     only where they exist.
 # The fixture's files are not `module` files, so `lake shake --force` exits 1 with the setting off too.
 export LAKE_REMOTE_EXEC_LAZY=1
 
@@ -252,8 +258,10 @@ outage_row() {
   reader_message "$on-read" "$W/$on" - -
 }
 
-# rc_one LAZY READER: READER in a fresh tree with LAKE_REMOTE_CACHE set; lists every file it writes in the tree and the
-# Lake cache, the shared-cache requests it makes, its requests and log lines
+# rc_one LAZY ROW: ROW's reader (`env`, `pack`, `upload` or `shake`; `pack` for `pack-incomplete`) in a fresh tree with
+# LAKE_REMOTE_CACHE set; lists every file it writes in the tree and the Lake cache, the shared-cache requests it makes,
+# its requests and log lines. For `pack` and `upload`, `lake build T.C` in the tree comes first; for `pack-incomplete`,
+# the tree's build directory holds the file $RC_LONE alone.
 rc_one() (
   local lazy=$1 rd=$2 name tree status=0 n0
   name=rc-$2-l$1
@@ -261,9 +269,13 @@ rc_one() (
   export LAKE_REMOTE_EXEC_LAZY=$lazy FAKE_CAS="$W/$name-cas" LAKE_CACHE_DIR="$W/$name-cache"
   make_chain "$tree"
   mkdir -p "$LAKE_CACHE_DIR"
+  case $rd in
+    pack | upload) remote_build "$name-build" "$tree" T.C ;;
+    pack-incomplete) mkdir -p "$tree/$OUT" && cp "$RC_LONE" "$tree/$OUT/A.olean" ;;
+  esac
   n0=$(wc -l < "$SERVER_LOG")
   (cd "$tree" && find . "$LAKE_CACHE_DIR" -type f | sort) > "$W/$name.files-before"
-  LAKE_REMOTE_CACHE=ok reader "$name-read" "$tree" "$rd" || status=$?
+  LAKE_REMOTE_CACHE=ok reader "$name-read" "$tree" "${rd%-incomplete}" || status=$?
   (cd "$tree" && find . "$LAKE_CACHE_DIR" -type f | sort) > "$W/$name.files-after"
   echo "$status" > "$W/$name-read.status"
   comm -13 "$W/$name.files-before" "$W/$name.files-after" | sed "s|$LAKE_CACHE_DIR|<cache>|" > "$W/$name.written"
@@ -273,6 +285,30 @@ rc_one() (
   echo "INFO: $name: files written ($(wc -l < "$W/$name.written")): $(tr '\n' ' ' < "$W/$name.written")"
   echo "INFO: $name: log results: $(grep -oE '"target": *"[^"]*"|"result": *"[^"]*"' "$W/$name-read.jsonl" 2> /dev/null | tr '\n' ' ')"
 )
+
+# rc_archived NAME: reader NAME (`pack` or `upload`) exited 0, made no shared-cache request, and wrote one archive that
+# holds the tree's T.A `.olean` as `lib/lean/T/A.olean`, byte for byte; for `upload`, the `gh` stub was given that
+# archive
+rc_archived() {
+  local name=$1 archive
+  test_exp "$(cat "$W/$name-read.status")" = 0
+  test_exp ! -s "$W/$name.reads"
+  archive=$(find "$W/$name/.lake" -maxdepth 1 -name '*.tar.gz')
+  test_exp -f "$archive"
+  test_exp -s "$W/$name/$OUT/A.olean"
+  tar -xzOf "$archive" ./lib/lean/T/A.olean | test_cmd cmp - "$W/$name/$OUT/A.olean"
+  case $name in
+    rc-upload-*) test_cmd grep -F -- "gh release upload test-tag $archive --clobber" "$W/gh.log" ;;
+  esac
+}
+
+# rc_refused NAME: reader NAME, `lake pack` in a tree whose build directory holds T.A's `.olean` alone, exited 1, named
+# T.A's missing `.ilean` and made no shared-cache request
+rc_refused() {
+  test_exp "$(cat "$W/$1-read.status")" = 1
+  test_exp ! -s "$W/$1.reads"
+  test_cmd grep -F -- ".lake/build/lib/lean/T/A.ilean: missing" "$W/$1-read.stdout" "$W/$1-read.stderr"
+}
 
 rc_row() {
   local rd=$1 lazy
@@ -289,6 +325,16 @@ rc_row() {
     reader_checks "rc-$rd-l$lazy-read"
     no_match_pat '"result": *"local"' "$W/rc-$rd-l$lazy-read.jsonl" 2> /dev/null || test_exp ! -e "$W/rc-$rd-l$lazy-read.jsonl"
   done
+  case $rd in
+    pack | upload)
+      rc_archived "rc-$rd-l0"
+      rc_archived "rc-$rd-l1"
+      ;;
+    pack-incomplete)
+      rc_refused "rc-$rd-l0"
+      rc_refused "rc-$rd-l1"
+      ;;
+  esac
 }
 
 # store_state: the files of the usage store, each with its size, time and inode
@@ -376,7 +422,7 @@ done
 row outage-local-pack-compiles-nothing outage_row pack
 # Last: the shared cache's mock servers (../remoteCache/lib.sh) and a git repository in $W, which no row above may see.
 want() { [[ $1 =~ ${TEST_ROWS:-.} ]]; }
-if want rc-env || want rc-pack || want rc-upload || want rc-shake; then
+if want rc-env || want rc-pack || want rc-upload || want rc-shake || want rc-pack-incomplete; then
   if [ ! -f ../remoteExec/restore.sh ]; then
     echo 'rc rows not run: this tree has no shared-cache restore fixtures (../remoteExec/restore.sh)'
   elif ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2> /dev/null; then
@@ -389,7 +435,11 @@ if want rc-env || want rc-pack || want rc-upload || want rc-shake; then
     export LAKE_USAGE_KEEP=off
     new_chain rc-push
     push_build rc-push "$W/rc-push" T.C
-    for rd in env pack upload shake; do
+    # The file that rc-pack-incomplete's build directory holds alone
+    RC_LONE=$W/rc-lone-A.olean
+    cp -L "$W/rc-push/$OUT/A.olean" "$RC_LONE"
+    test_exp -s "$RC_LONE"
+    for rd in env pack upload shake pack-incomplete; do
       row "rc-$rd" rc_row "$rd"
     done
   fi
