@@ -325,7 +325,12 @@ jobs:
                 "name": "Linux release",
                 // The self-hosted runner carries a different toolset than the hosted ones, so what
                 // we ship is built on a hosted runner even when it is free.
-                "os": large ? (stamped ? "nscloud-ubuntu-24.04-amd64-8x16" : chonk) : "ubuntu-latest",
+                // In theorem-labs/lean4's tag build, the hosted 16-CPU runner of the fsanitize job below (Ubuntu 24.04).
+                // On the 4-CPU `ubuntu-latest` (Ubuntu 26.04) the job reached its test step after 1 h 28 min, and GitHub's
+                // 6 h job limit stopped it 4 h 33 min later, after 422 of 5,029 results (run 52589541712). There
+                // remoteExecLazyReaderMatrix s4, s7, s10, s12 and s14 ran past ctest's 1,500 s; each slice runs one job
+                // on fewer than 28 CPUs (its harness.sh), so a larger runner does not shorten a slice.
+                "os": large ? (stamped ? "nscloud-ubuntu-24.04-amd64-8x16" : chonk) : (forkTag && theoremLabs ? "ubuntu-24.04-16core" : "ubuntu-latest"),
                 "release": stamped,
                 // Unstamped builds are published too (`pr-release.yml`, `grove.yml`), so always pack
                 // and upload the artifact.
@@ -470,7 +475,12 @@ jobs:
               },
               {
                 "name": "Linux aarch64",
-                "os": "ubuntu-24.04-arm",
+                // In theorem-labs/lean4's tag build, `ubuntu-24.04-arm-8core`, the organization's hosted 8-CPU arm
+                // runner in its runner group `proofs`, as `ubuntu-24.04-16core` above. On the 4-CPU `ubuntu-24.04-arm`
+                // the job reached its test step after 1 h 18 min, and GitHub's 6 h job limit stopped it 4 h 42 min
+                // later, after 3,761 of 5,029 results (run 52589541712). There usageFaults/keys ran past ctest's
+                // 1,500 s.
+                "os": forkTag && theoremLabs ? "ubuntu-24.04-arm-8core" : "ubuntu-24.04-arm",
                 "CMAKE_OPTIONS": "-DLEAN_INSTALL_SUFFIX=-linux_aarch64",
                 "release": true,
                 "enabled": level >= 2,
