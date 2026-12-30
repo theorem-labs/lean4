@@ -366,22 +366,32 @@ jobs:
           # githash of that Lean (`lean --githash`), as it does outside CI. Under an override that names another Lean,
           # Lake's remote cache scope is that Lean's, and Lake queues, claims and reads nothing remote there.
           unset LEAN_GITHASH
-          # One reading of the disk the tests write to per 100 test results: a run that fills it shows when it filled
+          # One reading of the disk the tests write to per 100 test results and per 5 GiB more used, with the largest
+          # folders that the tests write to, and one at the end: a run that fills the disk shows when, and with what. A
+          # reading that fails or takes over 5 minutes prints less and fails nothing
           set -o pipefail
           progress="$RUNNER_TEMP/ctest-progress.log"
           : > "$progress"
+          reading() {
+            echo "disk $1: $(df -P . | awk 'NR == 2 {print int($3 / 1024) " MiB used, " int($4 / 1024) " MiB free on " $6}')" || :
+            echo "  largest: $(timeout 300 du -xsm tests/lake/tests/*/ tests/*/ build/*/ /tmp/* "$RUNNER_TEMP" "$HOME/.cache" \
+              2> /dev/null | sort -rn | head -n 10 | awk '{printf "%s%s MiB %s", (NR > 1 ? ", " : ""), $1, $2}')" || :
+          }
           (
-            next=100
+            set +x
+            next=100 seen=0
             while sleep 15; do
               ended=$(grep -cE ' Test +#[0-9]+: ' "$progress" || :)
-              if [ "$ended" -ge "$next" ]; then
-                echo "disk after $ended test results: $(df -P . | awk 'NR == 2 {print int($3 / 1024) " MiB used, " int($4 / 1024) " MiB free on " $6}')"
-                next=$(( (ended / 100 + 1) * 100 ))
+              used=$(df -Pm . | awk 'NR == 2 {print $3}') || used=0
+              if [ "$ended" -ge "$next" ] || [ "${used:-0}" -ge $((seen + 5120)) ]; then
+                reading "after $ended test results"
+                seen=${used:-0}
+                if [ "$ended" -ge "$next" ]; then next=$(( (ended / 100 + 1) * 100 )); fi
               fi
             done
           ) &
           watch=$!
-          trap 'kill "$watch" 2> /dev/null || :' EXIT
+          trap 'kill "$watch" 2> /dev/null || :; reading "at the end of the tests"' EXIT
           time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC --output-junit test-results.xml ${{ matrix.CTEST_OPTIONS }} 2>&1 | tee "$progress"
         if: matrix.test
       # restore write access before any later step (stage 2, benchmarks, `update-stage0`) runs
