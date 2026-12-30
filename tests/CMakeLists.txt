@@ -347,6 +347,11 @@ foreach(T ${LEANLAKETESTS})
     if(T_PATH MATCHES "^tests/lake/tests/remoteCacheClaim/")
       set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
     endif()
+    # A matrix slice takes 1070-1180 s beside the others on 32 CPUs and 740-1380 s on a 4-CPU runner, and
+    # usageFaults/keys 1020 s on 32 CPUs; beside other tests on a loaded machine, ctest's default 1500 s cuts them off.
+    if(T_PATH MATCHES "^tests/lake/tests/(remoteExecLazyReaderMatrix/s[0-9]+|usageFaults/keys)/")
+      set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
+    endif()
     # Three tests make and remove a probe file in the shared toolchain's `bin/`: remoteExecToolchainReads, and the
     # usageFaults slices that run the cases `rk_appears` and `rk_archive` (usageFaults/cases.sh; slices 5 and 7 of 8 by
     # their place in `all_cases`). sharedToolchainStamps fails when any file there comes or goes while it runs, so it takes

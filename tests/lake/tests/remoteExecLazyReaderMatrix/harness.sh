@@ -199,7 +199,8 @@ source ./lib.sh
 # slice; each slice prints how many of all the cells, groups and weighed seconds it takes, and its `CELL` lines. ctest
 # runs as many tests at once as the runner has CPUs (`-j$NPROC`), so the slices can run together: each takes the
 # cgroup's CPUs divided by SLICES (at least one) at once, and there are enough slices that each slice's estimated time
-# on CI's runner of 4 CPUs stays under 650 s, well under ctest's default timeout of 1500 s.
+# on CI's runner of 4 CPUs stays under 650 s. They took 740-1380 s on a 4-CPU arm runner and ran past 1500 s on a 4-CPU
+# x86 one, beside other tests, so ctest gives each slice 7200 s (tests/CMakeLists.txt).
 #
 # MATRIX_CELLS: a regular expression of the cell ids to run (default: all), within the slice; a slice with no cell that
 # it selects runs nothing and passes. MATRIX_JOBS: cells at once (default: the CPUs of the cgroup divided by SLICES, at
