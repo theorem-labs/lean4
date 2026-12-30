@@ -1,3 +1,8 @@
 .lake
 lake-manifest.json
 *.hash
+# A trace and a lock file are build state of the machine that wrote them. A trace counts only where a commit record of
+# its build is found (in a `.lake/builds` or a Lake cache), which a commit does not hold: a consumer would build `b`
+# again, rewrite the committed trace, and git would refuse the checkout of v2
+*.trace
+*.lock
