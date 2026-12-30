@@ -6051,7 +6051,9 @@ materialized output (`served`) is here and holds the bytes the service's digest 
 the service did not certify. The entry runs behind the job (`Module.writeEntryBehind`), with the key record, the question
 trace and the times as bytes read here, and the output parts that are here; it checks the bytes of each file it saves
 against the service's digest, so the files are hashed there and only where an entry can be written: a compile that
-records no questions (`ModulePreSetup.recordsQuestions`) hashes none. Used by the module's own service compile
+records no questions (`ModulePreSetup.recordsQuestions`) hashes none. A build that keeps no module (`LAKE_USAGE_KEEP=off`)
+writes no entry here: it would not use the entry itself, and the entry's self-check asks for the records of all modules
+that the module imports, however indirectly. Used by the module's own service compile
 (`Module.buildRemote`) and by its promotion (`Module.promoteUnder`), whose outputs replace the module's.
 -/
 def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
@@ -6068,6 +6070,8 @@ def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
   else if contribSha?.isNone || !(← mod.qkeysFile.pathExists) then
     if presetup.recordsQuestions || contribSha?.isNone then
       logVerbose s!"{mod.name}: no store entry: the service returned no key record or contribution record"
+  else if (← getLakeEnv).usageKeepOff then
+    pure ()
   else if let some (_, spec) := entry? then
     -- Taken here, under the caller's hold of the module's publication lock: the key record, which is removed below, the
     -- question trace and the times, as bytes, and the output parts that are here. Each file the service returned must

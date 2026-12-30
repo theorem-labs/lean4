@@ -1056,10 +1056,12 @@ whose Lake build trace is up to date makes no decision and writes no line. A kee
 trace is written, and a keep whose line cannot be appended compiles instead (`store-unreadable`): a keep that no file
 names could never be audited. A file that cannot be opened keeps no module.
 
-With `LAKE_USAGE_KEEP=off`, `lake build` keeps no module: a decision that would give `keep` gives `compile` instead, with
-the rule `keep-off` (`Module.usageDecision`, so `lake explain` says the same). Every other verdict is unchanged, a module
-whose Lake build trace is up to date is replayed as always, and no store's `ctl/cutoff` is touched: each compile records
-its entry as always, and the next build without the variable keeps again. Lake stops on any other value but an empty one.
+With `LAKE_USAGE_KEEP=off`, `lake build` keeps no module: a decision that would give `keep` gives `compile` instead,
+with the rule `keep-off` (`Module.usageDecision`, so `lake explain` says the same). Every other verdict is unchanged, a
+module whose Lake build trace is up to date is replayed as always, and no store's `ctl/cutoff` is touched: a local
+compile records its entry as always, and a result of the build service gets none (`Module.noteServiceRecords`). The next
+build without the variable keeps again, where the store has an entry that holds. Lake stops on any other value but an
+empty one.
 Releases up to r25 read `LAKE_USAGE_CUTOFF` instead. This Lake does not; when that variable is set and `LAKE_USAGE_KEEP`
 is not, it prints one warning that names `LAKE_USAGE_KEEP`.
 
