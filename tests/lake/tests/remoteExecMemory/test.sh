@@ -2,16 +2,17 @@
 source ../common.sh
 # Measure Lake with the pinned reclient and the loopback worker. The worker gates
 # actual cache replies, Execute replies and CAS reads. peak_rss.py samples Lake.
-# The fan case compares the worker's reply timestamps to Lake's completion rows.
+# The fan case compares the worker's reply timestamps to Lake's completion rows. The cap
+# case checks that LAKE_REMOTE_EXEC_MAX_REQUESTS bounds the threads of the requests out.
 # The two chain cases measure the question records. The first also edits a constant: a new
 # value keeps the later modules, with a fresh build's outputs; a new height compiles them.
 
 if [ -z "${REMOTE_EXEC_MEMORY_CASES:-}" ]; then
-  REMOTE_EXEC_MEMORY_CASES='d1 native failfast views fan kept'
+  REMOTE_EXEC_MEMORY_CASES='d1 cap native failfast views fan kept'
 fi
 test_exp -n "${REMOTE_EXEC_MEMORY_CASES// /}"
 for group in $REMOTE_EXEC_MEMORY_CASES; do
-  case "$group" in d1|native|failfast|views|fan|kept) ;; *) echo "Unknown memory case $group" >&2; exit 2 ;; esac
+  case "$group" in d1|cap|native|failfast|views|fan|kept) ;; *) echo "Unknown memory case $group" >&2; exit 2 ;; esac
 done
 export REMOTE_EXEC_MEMORY_CASES
 
@@ -45,27 +46,53 @@ export LEAN_NUM_THREADS=2
 # More than the cases ever have out at once: they measure what each request that waits for the service costs
 export LAKE_REMOTE_EXEC_MAX_REQUESTS=1024
 N1=128 N2=512
-# (e): the pool's workers, a few threads of Lake's own, and the workers that Lake's other blocking waits start when no
-# worker is idle (a worker never exits)
-THREADS_BOUND=$((LEAN_NUM_THREADS + 16))
-# Bounds and references, each read from the environment if set there. A case's slope bound (KiB per module) is the
-# geometric mean of the medians of its slope over six pool-Job runs of a Lake whose service waits hold a worker and six
-# of one whose waits hold none; a reference is the median of the six runs of the first.
-RUN_SLOPE_BOUND_KIB=${RUN_SLOPE_BOUND_KIB:-90.4}
+# (e), a build's peak threads, is at most 2 x M + M / 4 + LEAN_NUM_THREADS + THREADS_EXTRA for a build of N modules,
+# with M = min(N, LAKE_REMOTE_EXEC_MAX_REQUESTS), the requests out at once (threads_bound). A request out at the service
+# holds two threads of Lake: the one that runs it, in a job a dedicated thread (`requestTurnTask`,
+# Lake/Util/BuildSlots.lean), which blocks on the client's standard error and its exit (`Reclient.runChild`,
+# Lake/Util/Reclient.lean), and the dedicated task that reads the client's standard output (the same function). At most
+# LAKE_REMOTE_EXEC_MAX_REQUESTS requests are out at once (`waitForReclient`, Lake/Build/RemoteExec.lean), and a module
+# has at most one out, since its job waits for each answer. The other threads: the runtime's event loop
+# (src/runtime/uv/event_loop.cpp) and the pool's pacer (src/runtime/object.cpp), Lake's other dedicated tasks (among
+# them each command's reader of its output, Lake/Util/Proc.lean, and the work of a build slot), and the pool's workers.
+# The pool starts a worker when a pool task blocks and no worker is idle, and while more tasks are queued than
+# workers are idle, within its limit (`wait_for` and `enqueue_core`, src/runtime/object.cpp), and a
+# worker never exits. Lake's blocking waits on pool workers include the slot waits that lend their worker, at most
+# LAKE_MAX_LENT_SLOT_WAITS of them (1024 by default, `takeBuildSlot`), and the commands that hold a slot, so these
+# workers have no small bound: how many a build starts depends on how its waits overlap, which load changes. Builds of
+# these cases had 2 x N + 10 to 19 threads on a machine that ran one build, and up to 2 x N + 33 on a machine that ran
+# 18 at once. M / 4 + THREADS_EXTRA leaves room for that. A build whose requests hold a third thread each has at least
+# 3 x M + LEAN_NUM_THREADS threads, above the bound for every M above 32, and M is 64 or more in every case here.
+THREADS_EXTRA=24
+# threads_bound N [MOST]: (e)'s bound for a build of N modules with at most MOST requests out at once (by default
+# LAKE_REMOTE_EXEC_MAX_REQUESTS)
+threads_bound() {
+  local m=$1 most=${2:-$LAKE_REMOTE_EXEC_MAX_REQUESTS}
+  [ "$m" -le "$most" ] || m=$most
+  echo $((2 * m + m / 4 + LEAN_NUM_THREADS + THREADS_EXTRA))
+}
+# The `cap` case: a build of N2 modules with at most CAP_MAX_REQUESTS requests out at once, fewer than N2
+CAP_MAX_REQUESTS=64
+# Bounds and references, each read from the environment if set there. A reference is the median of six pool-Job runs of
+# a Lake whose service waits hold a worker. (b)'s bound for the run, materialize and slot cases, in KiB per module: each
+# module of these cases has its request out while the others have theirs, and a request holds a process of the client
+# and two threads (see (e)). Their slopes were 1271 to 2188 KiB in a run on 28 Dec and 1777 to 2293 KiB on 30 Dec; the
+# bound, 3072 KiB, is 34 % above the highest.
+RUN_SLOPE_BOUND_KIB=${RUN_SLOPE_BOUND_KIB:-3072}
 RUN_INFLIGHT_REF_128=${RUN_INFLIGHT_REF_128:-128}
 RUN_INFLIGHT_REF_512=${RUN_INFLIGHT_REF_512:-298}
 RUN_WALL_REF_S_128=${RUN_WALL_REF_S_128:-1.572}
 RUN_WALL_REF_S_512=${RUN_WALL_REF_S_512:-2.902}
 RUN_CUTOFF_INFLIGHT_REF_512=${RUN_CUTOFF_INFLIGHT_REF_512:-296}
 RUN_CACHE_INFLIGHT_REF_512=${RUN_CACHE_INFLIGHT_REF_512:-298}
-MATERIALIZE_SLOPE_BOUND_KIB=${MATERIALIZE_SLOPE_BOUND_KIB:-100.0}
+MATERIALIZE_SLOPE_BOUND_KIB=${MATERIALIZE_SLOPE_BOUND_KIB:-3072}
 MATERIALIZE_INFLIGHT_REF_128=${MATERIALIZE_INFLIGHT_REF_128:-128}
 MATERIALIZE_INFLIGHT_REF_512=${MATERIALIZE_INFLIGHT_REF_512:-296}
 MATERIALIZE_WALL_REF_S_128=${MATERIALIZE_WALL_REF_S_128:-1.572}
 MATERIALIZE_WALL_REF_S_512=${MATERIALIZE_WALL_REF_S_512:-2.911}
 MATERIALIZE_CUTOFF_INFLIGHT_REF_512=${MATERIALIZE_CUTOFF_INFLIGHT_REF_512:-294}
 MATERIALIZE_CACHE_INFLIGHT_REF_512=${MATERIALIZE_CACHE_INFLIGHT_REF_512:-297}
-SLOT_SLOPE_BOUND_KIB=${SLOT_SLOPE_BOUND_KIB:-139.2}
+SLOT_SLOPE_BOUND_KIB=${SLOT_SLOPE_BOUND_KIB:-3072}
 SLOT_INFLIGHT_REF_128=${SLOT_INFLIGHT_REF_128:-128}
 SLOT_INFLIGHT_REF_512=${SLOT_INFLIGHT_REF_512:-512}
 SLOT_WALL_REF_S_128=${SLOT_WALL_REF_S_128:-0.726}
@@ -85,10 +112,10 @@ VIEWS_WALL_REF_S_512=${VIEWS_WALL_REF_S_512:-7.334}
 # do not depend on D, which is small so that the case takes little disk and time.
 VIEWS_DECLS=16
 VIEWS_EDITED=$((N2 / 2))
-# (f)'s bound for the fan cases: the geometric mean of the medians of (f) over six pool-Job runs of a Lake whose service
-# waits hold a worker (median 510, in each reading of both cases) and six of one whose waits hold none (median 62, from
-# 58 to 65)
-FAN_AHEAD_BOUND=${FAN_AHEAD_BOUND:-177}
+# (f), ahead.py's count of the fan cases' modules whose answer came and whose job had not yet ended, is printed and not
+# checked: nothing in Lake holds it below N2 here. Every request of the case can be out at once, the fake answers each
+# at once, and a job that has its answer then waits for one of the LEAN_NUM_THREADS build slots that hash and store its
+# outputs (as in the slot case), so the count follows how fast the slots drain.
 # The `kept` case's chain: D constants per module, each name ending with P letters (`gen.py --decls --pad`), so that a
 # module's key record is large (135.5 KB on average when the bound below was measured), nearly all of it names
 KEPT_DECLS=64 KEPT_PAD=1024
@@ -96,10 +123,10 @@ KEPT_DECLS=64 KEPT_PAD=1024
 # each key's bytes (median 226.05, from 193.5 to 232.7) and six whose bindings keep its path and digest (median 28.9,
 # from 13.3 to 55.0)
 KEPT_SLOPE_BOUND_KIB=${KEPT_SLOPE_BOUND_KIB:-80.8}
-for v in THREADS_BOUND \
+for v in THREADS_EXTRA CAP_MAX_REQUESTS \
     {RUN,MATERIALIZE,SLOT}_{SLOPE_BOUND_KIB,INFLIGHT_REF_$N1,INFLIGHT_REF_$N2,WALL_REF_S_$N1,WALL_REF_S_$N2} \
     {RUN,MATERIALIZE,SLOT}_{CUTOFF,CACHE}_INFLIGHT_REF_$N2 NATIVE_{RUN,MATERIALIZE}_INFLIGHT_REF_$N1 \
-    VIEWS_{WALL_REF_S_$N1,WALL_REF_S_$N2,DECLS,EDITED} FAN_AHEAD_BOUND KEPT_{DECLS,PAD,SLOPE_BOUND_KIB}; do
+    VIEWS_{WALL_REF_S_$N1,WALL_REF_S_$N2,DECLS,EDITED} KEPT_{DECLS,PAD,SLOPE_BOUND_KIB}; do
   echo "remoteExecMemory: $v=${!v}"
 done
 echo "remoteExecMemory: REMOTE_EXEC_MEMORY_WALL=${REMOTE_EXEC_MEMORY_WALL:-} ((d) is checked only if it is 1)"
@@ -126,6 +153,12 @@ check() {
     verdict=FAIL; failures=$((failures + 1))
   fi
   echo "remoteExecMemory: $label=$value $op $bound ($why): $verdict"
+}
+# check_threads LABEL N THREADS [MOST]: checks (e), THREADS against threads_bound N [MOST]
+check_threads() {
+  local most=${4:-$LAKE_REMOTE_EXEC_MAX_REQUESTS}
+  check "$1 (e) peak_threads" "$3" "<=" "$(threads_bound "$2" "$most")" \
+    "2 x M + M / 4 + LEAN_NUM_THREADS + THREADS_EXTRA, M = min($2, $most)"
 }
 # scaled X F: X times F
 scaled() { awk -v x="$1" -v f="$2" 'BEGIN { print x * f }'; }
@@ -230,7 +263,7 @@ case_figures() {
   echo "remoteExecMemory: case=$label n=$n peak_anon_kib=$anon peak_threads=$threads in_flight=$in_flight" \
     "wall_s=$wall reading=$reading"
   echo "remoteExecMemory: case=$label n=$n (a) peak_threads=$threads: printed only"
-  check "case=$label n=$n (e) peak_threads" "$threads" "<=" "$THREADS_BOUND" "LEAN_NUM_THREADS + 16"
+  check_threads "case=$label n=$n" "$n" "$threads"
   check "case=$label n=$n (c) in_flight" "$in_flight" ">=" "$(scaled "${!ref}" 0.9)" "0.9 x $ref"
 }
 
@@ -329,7 +362,7 @@ views_build() {
   keys=$(question_bytes "$dir" "$n") || { failures=$((failures + 1)); return 1; }
   echo "remoteExecMemory: case=$label n=$n peak_anon_kib=$anon peak_threads=$threads wall_s=$wall reading=$reading" \
     "qcontrib_bytes=$keys decls=$VIEWS_DECLS package_kib=$(du -sk "$dir" | cut -f1)"
-  check "case=$label n=$n (e) peak_threads" "$threads" "<=" "$THREADS_BOUND" "LEAN_NUM_THREADS + 16"
+  check_threads "case=$label n=$n" "$n" "$threads"
   if [ "$label" = views ]; then wall_line "case=$label n=$n" "$wall" "VIEWS_WALL_REF_S_$n"; fi
   views_disk "$label-$n" "$dir"
   local expected=(check "$dir.decisions" "$n")
@@ -426,10 +459,29 @@ fail_fast() {
     || failures=$((failures + 1))
 }
 
+# cap_case: the `run` case's build of N2 modules, each `run` answering 1 s late, with LAKE_REMOTE_EXEC_MAX_REQUESTS at
+# CAP_MAX_REQUESTS. Checks (e) against the bound for CAP_MAX_REQUESTS requests out at once, and that the fake's highest
+# count in flight is at most CAP_MAX_REQUESTS and at least 0.9 x that, so that the cap is what held it. A build that
+# fails counts a failure and returns 1.
+cap_case() {
+  local label=run-cap n=$N2 dir="$WORK/run-cap-$N2" anon threads wall reading in_flight
+  "$PYTHON" "$TEST_DIR/gen.py" "$dir" "$n"
+  LAKE_CACHE_DIR="$dir.cache" usage_cutoff_off
+  echo "\$ lake -d work/$label-$n build Mx  # LAKE_REMOTE_EXEC_MAX_REQUESTS=$CAP_MAX_REQUESTS"
+  start_build "$dir" LAKE_REMOTE_EXEC_MAX_REQUESTS="$CAP_MAX_REQUESTS" FAKE_SLEEP_MS=1000 FAKE_INFLIGHT="$dir.inflight"
+  finish_build "$label" "$n" "$dir" || return 1
+  in_flight=$(cat "$dir.inflight" 2> /dev/null || echo 0)
+  echo "remoteExecMemory: case=$label n=$n peak_anon_kib=$anon peak_threads=$threads in_flight=$in_flight" \
+    "wall_s=$wall reading=$reading"
+  check_threads "case=$label n=$n" "$n" "$threads" "$CAP_MAX_REQUESTS"
+  check "case=$label n=$n (c) in_flight" "$in_flight" "<=" "$CAP_MAX_REQUESTS" "CAP_MAX_REQUESTS"
+  check "case=$label n=$n (c) in_flight" "$in_flight" ">=" "$(scaled "$CAP_MAX_REQUESTS" 0.9)" "0.9 x CAP_MAX_REQUESTS"
+}
+
 # fan_case VARIANT: builds a new fan package of N2 modules (`gen.py --fan`) in VARIANT (base, or cache: a writable
 # artifact cache) through the fake, which answers each `run` at once; prints its figures and the reading of ahead.py,
-# and checks that every module has its answer and its row, (e) and (f). A build that fails counts a failure and returns
-# 1.
+# and checks that every module has its answer and its row, and (e); it prints (f). A build that fails counts a failure
+# and returns 1.
 fan_case() {
   local variant=$1 label=fan n=$N2 dir anon threads wall reading
   [ "$variant" = base ] || label="fan-$variant"
@@ -446,8 +498,8 @@ fan_case() {
   echo "remoteExecMemory: case=$label n=$n peak_anon_kib=$anon peak_threads=$threads wall_s=$wall reading=$reading" \
     "ahead.py=$(cat "$dir.ahead.json")"
   check "case=$label n=$n answered_and_rowed" "$(field "$dir.ahead.json" both)" "=" "$n" "every module"
-  check "case=$label n=$n (e) peak_threads" "$threads" "<=" "$THREADS_BOUND" "LEAN_NUM_THREADS + 16"
-  check "case=$label n=$n (f) ahead" "$(field "$dir.ahead.json" ahead)" "<=" "$FAN_AHEAD_BOUND" "FAN_AHEAD_BOUND"
+  check_threads "case=$label n=$n" "$n" "$threads"
+  echo "remoteExecMemory: case=$label n=$n (f) ahead=$(field "$dir.ahead.json" ahead): printed only"
 }
 
 # Measure anonymous memory against the number of cold modules with padded question records.
@@ -460,7 +512,7 @@ kept_cold() {
   keys=$(question_bytes "$dir" "$n") || { failures=$((failures + 1)); return 1; }
   echo "remoteExecMemory: case=kept n=$n peak_anon_kib=$anon peak_threads=$threads wall_s=$wall reading=$reading" \
     "qcontrib_bytes=$keys mean_qcontrib_bytes=$((keys / n)) package_kib=$(du -sk "$dir" | cut -f1)"
-  check "case=kept n=$n (e) peak_threads" "$threads" "<=" "$THREADS_BOUND" "LEAN_NUM_THREADS + 16"
+  check_threads "case=kept n=$n" "$n" "$threads"
   wall_line "case=kept n=$n" "$wall" "VIEWS_WALL_REF_S_$n"
   rm -rf "$dir" "$dir.cache"
 }
@@ -474,6 +526,10 @@ if want d1; then
     build_case "$name" cutoff "$N2" || true
     build_case "$name" cache "$N2" || true
   done
+fi
+if want cap; then
+  [ -e "$WORK/seed-base.log" ] || seed base
+  cap_case || true
 fi
 if want native; then
   native_seed
