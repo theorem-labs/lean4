@@ -407,7 +407,7 @@ func checkLateDownloadAfterLakeSignal(t *testing.T, sig syscall.Signal) {
 			}
 		}
 	}
-	c.fake.CAS.byteStreamFault = func(d digest.Digest) error {
+	hold := func(d digest.Digest) error {
 		if blocked := oldOutput.Load(); blocked != nil && *blocked == d {
 			select {
 			case arrived <- struct{}{}:
@@ -420,6 +420,17 @@ func checkLateDownloadAfterLakeSignal(t *testing.T, sig syscall.Signal) {
 			}
 		}
 		return nil
+	}
+	c.fake.CAS.byteStreamFault = hold
+	// The olean comes with P's run, in the proxy's batch read (`--download_regex`): the proxy is the downloader there
+	c.fake.CAS.batchReadFault = func(ctx context.Context, d digest.Digest) error {
+		if blocked := oldOutput.Load(); blocked != nil && *blocked == d {
+			select {
+			case readEnds <- ctx.Done():
+			default:
+			}
+		}
+		return hold(d)
 	}
 	f := archivePromotionFixture{c: c, root: root}
 	flags := []string{"LAKE_NO_BUILD_LOCK=0", "LAKE_ARTIFACT_CACHE=0"}
@@ -476,21 +487,39 @@ func checkLateDownloadAfterLakeSignal(t *testing.T, sig syscall.Signal) {
 	}
 	deadline := time.NewTimer(20 * time.Second)
 	defer deadline.Stop()
-	tick := time.NewTicker(25 * time.Millisecond)
+	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	for {
-		staged, err := filepath.Glob(filepath.Join(filepath.Dir(published), ".lake-re.*-*/blob"))
-		integrityOK(t, err)
-		for _, path := range staged {
-			if data, err := os.ReadFile(path); err == nil && digest.NewFromBlob(data) == *oldOutput.Load() {
-				integrityEqual(t, published, newBytes)
-				return
-			}
-		}
+	for !lateBytesWritten(t, published, build.cmd.Process.Pid, *oldOutput.Load()) {
 		select {
 		case <-tick.C:
 		case <-deadline.C:
 			t.Fatal("the held downloader did not finish writing the old bytes to its scratch path")
 		}
 	}
+	integrityEqual(t, published, newBytes)
+}
+
+// lateBytesWritten reports whether a downloader that the killed Lake `pid` started wrote the blob `want` after its end:
+// remotetool to its scratch name beside `published`, or the proxy, for the outputs that come with a run, into the run's
+// input root under TMPDIR (`run.<pid>.*`).
+func lateBytesWritten(t *testing.T, published string, pid int, want digest.Digest) bool {
+	t.Helper()
+	staged, err := filepath.Glob(filepath.Join(filepath.Dir(published), ".lake-re.*-*/blob"))
+	integrityOK(t, err)
+	roots, err := filepath.Glob(filepath.Join(os.TempDir(), "*", fmt.Sprintf("run.%d.*", pid)))
+	integrityOK(t, err)
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				staged = append(staged, path)
+			}
+			return nil
+		})
+	}
+	for _, path := range staged {
+		if data, err := os.ReadFile(path); err == nil && digest.NewFromBlob(data) == want {
+			return true
+		}
+	}
+	return false
 }

@@ -7,7 +7,9 @@
 # (all by default):
 #   limit    3: three actions at once and never more, with two threads and nine jobs that could go on
 #   default  no setting: more than three at once
-#   fetch    1: the outputs of a finished action are fetched before the actions that wait
+#   fetch    1: a part of a finished action that must be fetched alone goes before the actions that wait. Every part
+#            comes with its run, so the fake damages each module's .olean on its way (FAKE_WITH_RUN_DAMAGE) and Lake
+#            fetches that one again
 #   end      1: an action that fails, and one that runs again on a larger worker, give their turn back
 #   setting  a value that is no number from 1 to 10000 is an error
 source ../common.sh
@@ -68,7 +70,7 @@ fi
 
 if want fetch; then
   new_tree "$W/fetch"
-  r=$(build fetch "$W/fetch" LAKE_REMOTE_EXEC_MAX_REQUESTS=1)
+  r=$(build fetch "$W/fetch" LAKE_REMOTE_EXEC_MAX_REQUESTS=1 'FAKE_WITH_RUN_DAMAGE=*:.olean')
   read -r all most after <<< "$(requests fetch)"
   # The turn of the first action goes to the second one at once, before the job of the first can ask for its outputs
   row fetch "$r $all $most $([ "$after" != no-fetch ] && [ "$after" -ge 4 ] && echo yes || echo "$after")" \

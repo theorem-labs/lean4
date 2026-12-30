@@ -134,6 +134,12 @@ func runMemoryWorkload(workload string) error {
 		return r.runCompiler(ctx, dir, worker, req)
 	}
 	r.CAS.observeReadContext = service.observeDownload
+	// With every part in place (LAKE_REMOTE_EXEC_LAZY=0) the parts come with the run, in the proxy's batch read: each of
+	// a module's outputs waits there as it would in a fetch of its own
+	r.CAS.batchReadFault = func(ctx context.Context, key digest.Digest) error {
+		service.observeDownload(ctx, key)
+		return nil
+	}
 	go func() { _ = server.Serve(listener) }()
 	defer server.Stop()
 	// A Lake of a build tree has no launcher beside it. A launcher that the caller names stays, even one that is not there

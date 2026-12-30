@@ -106,16 +106,21 @@ def same_hashes(seed, tree, *modules):
         assert want['outputs'] and want == got, (module, want, got)
 
 
-def no_records_fetched(log, tree, *modules):
-    fetched = {row['params']['files'][0]['digest'] for row in rows(log) if row.get('method') == 'materialize'}
-    assert fetched, 'the build with the setting off fetched nothing, so this shows nothing'
+def all_with_run(log, tree, *modules):
+    """With the setting off, every output of each module comes with its run, its records and its compiled parts alike
+    (`Module.fetchingParts`), and none is fetched alone."""
+    came = {f['digest'] for row in rows(log) if row.get('answer') == 'with-run' for f in row.get('files', [])}
+    fetched = {f['digest'] for row in rows(log) if row.get('method') == 'materialize' for f in row['params']['files']}
     for module in modules:
-        for ext, out in trace(tree, module)['remote']['outputs'].items():
-            assert (out['digest'] in fetched) == (ext in COMPILED_EXTS), (module, ext, out)
+        outputs = trace(tree, module)['remote']['outputs']
+        # A module without a compiled part would show nothing about the parts
+        assert any(ext in COMPILED_EXTS for ext in outputs), (module, sorted(outputs))
+        for ext, out in outputs.items():
+            assert out['digest'] in came and out['digest'] not in fetched, (module, ext, out)
 
 
 if __name__ == '__main__':
     COMMANDS = {'calls': calls, 'show': show, 'lines': lines, 'count-text': count_text, 'records': records,
                 'lose': lose, 'held': held, 'lose-hashes': lose_hashes, 'same-hashes': same_hashes,
-                'no-records-fetched': no_records_fetched}
+                'all-with-run': all_with_run}
     COMMANDS[sys.argv[1]](*sys.argv[2:])

@@ -2844,11 +2844,14 @@ def Module.launchRecords (mod : Module) : RemoteExec.LaunchRecords where
   hashes := remoteLibPath mod "hashes"
 
 /-- Lake's hashes of the outputs of the module's compile that came with its run, each with the digest of the bytes that
-the launcher hashed (`RemoteExec.decodeOutputHashes`): none if the file of them did not come. -/
-def Module.outputHashes (mod : Module) (result : RemoteExec.RunResult) : Array (String × RemoteExec.Digest × Hash) :=
-  match result.fetched.find? (·.rel == mod.launchRecords.hashes) with
-  | some o => (RemoteExec.decodeOutputHashes o.bytes).map fun (rel, digest, n) => (rel, digest, Hash.ofHashable n)
-  | none => #[]
+the launcher hashed (`RemoteExec.decodeOutputHashes`): none if the file of them did not come, or does not have the bytes
+that the result names for it. -/
+def Module.outputHashes (mod : Module) (result : RemoteExec.RunResult) :
+    BaseIO (Array (String × RemoteExec.Digest × Hash)) := do
+  let some o := result.fetched.find? (·.rel == mod.launchRecords.hashes) | return #[]
+  let .ok bytes ← (IO.FS.readBinFile o.file).toBaseIO | return #[]
+  unless bytes.size == o.digest.size && (sha256Bytes bytes).hex == o.digest.hash do return #[]
+  return (RemoteExec.decodeOutputHashes bytes).map fun (rel, digest, n) => (rel, digest, Hash.ofHashable n)
 
 /-- Whether two runs of one service action must give the same output `ext`: the read record and the command times
 differ from run to run, and nothing is compiled against them. -/
@@ -6445,7 +6448,7 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
   let retraced ← mod.retraceInputs handedOnly s
   let held ← if s.cfg.lazy && !needsArchive && retraced.isOk && req.records then
       match ← mod.heldOutputHashes s record (retraced.toOption.getD presetup.trace).hash .missing
-          (made := mod.outputHashes result) (rerunLost := false) with
+          (made := ← mod.outputHashes result) (rerunLost := false) with
       | .error e => return .error e
       | .ok held => pure (held.getD {})
     else pure {}
@@ -6995,6 +6998,26 @@ structure RemoteBuild where
 
 instance : ToOutputJson RemoteBuild := ⟨(ToOutputJson.toOutputJson ·.arts)⟩
 
+/--
+The request `params` of the module's own compile (`Module.buildRemote`) with each part of its outputs in
+`fetchOutputs` as well, where this build puts every part in place (`LAKE_REMOTE_EXEC_LAZY=0`): the parts come with the
+run, over the connection that the proxy has open to the store, so that a module whose result is stored starts one
+process in all and none for each part. Where outputs stay on the service (lazy), only Lake's records come with the run,
+and a part that a reader needs is fetched then. The set is no part of the action: `fetchOutputs` becomes the client's
+`--download_regex` (`Reclient.runStaged`), which the action's key does not hold, so a result that another Lake stored
+is still this action's.
+
+A promotion's and a replay's requests (`Module.promoteUnder`, `Module.replayServiceRecord`) take the parts they need
+from the record, and many of them have the outputs already: they keep the records alone.
+-/
+def Module.fetchingParts (mod : Module) (s : RemoteSession) (params : Json) : Json := Id.run do
+  if s.cfg.lazy then return params
+  let outs := (params.getObjValAs? (Array String) "outputs").toOption.getD #[]
+  let fetched := (params.getObjValAs? (Array String) "fetchOutputs").toOption.getD #[]
+  let parts := outs.filter fun rel => !fetched.contains rel &&
+    mod.remoteOutputFiles.any fun (name, ext, _) => name == rel && (mod.outputPartFile? ext).isSome
+  return params.setObjVal! "fetchOutputs" (toJson (fetched ++ parts))
+
 /-- For `Module.buildRemote`, which is `partial`. -/
 instance : Nonempty (JobK ρ RemoteBuild) := ⟨error "no service build"⟩
 
@@ -7038,10 +7061,14 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
   let pos ← getLogPos
   outcome.set (.error "request")
   let request ← IO.mkRef ({} : ModuleRequestInputs)
+  -- What the runs of this build action brought with them, so that the files of those that nothing places go
+  let parked ← IO.mkRef (#[] : Array RemoteExec.FetchedOutput)
   let runRequest (skip : Bool) : JobK ρ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
     -- In `runRetryingLost`'s monad, `JobK` here: the request's wait for its imports holds no worker (`settleImports`)
     let answer ← runRetryingLost s fun byPath => do
       let answer ← mod.serviceRequest presetup s setup? req (concurrent := true) (inputs? := some request) byPath
+      -- The outputs of the module's own compile come with its run where this build puts them all in place
+      let answer := answer.map fun (params, inputs) => (mod.fetchingParts s params, inputs)
       -- With `noCache` (the unpinned compile after the runtime bound) the compile neither reads nor fills the action
       -- cache (the probe's form)
       let answer := if noCache then
@@ -7052,25 +7079,39 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
         answer.map fun (params, inputs) => (params.setObjVal! "skipCacheLookup" (true : Json), inputs)
       else answer
     match answer with
-    | .ok answer => pure answer
+    | .ok (epoch, r) =>
+      if let .ok result := r then parked.modify (· ++ result.fetched)
+      pure (epoch, r)
     | .error e => e.leave s outcome attempt pos
-  let (runEpoch, r) ← runRequest skipCache
-  -- A failure of the action cache; a success is judged below, once its records are here. One that a pinned runtime
-  -- refused is neither: the job pins again
-  let staleFailure ← match r with
-    | .ok result => if result.exitCode == 0 || (pin?.isSome && result.exitCode == 78) then pure false else
-        mod.staleResult s result (← request.get).handed
-    | .error _ => pure false
-  let (runEpoch, r) ← if staleFailure then runRequest true else pure (runEpoch, r)
-  let result ← match r with
-    | .ok r => pure r
-    | .error e => leaveRunError s outcome attempt pos runEpoch mod.name.toString recordRemoteModule e
-  -- A compile under another runtime than the pinned one, or one whose own code exited with 78: nothing of it is
-  -- published, and the job pins again (`Module.fetchRemote`)
-  if let (some _, some repin) := (pin?, attempt.repin?) then
-    if result.exitCode == 78 then
-      repin.set true
-      throw pos
+  let dropParked : JobK ρ Unit := do
+    for o in ← parked.swap #[] do discard <| (IO.FS.removeFile o.file).toBaseIO
+  -- Until the module's own work below takes the run's result, whose `finally` removes the files that it did not place,
+  -- each way out removes them: a stale result's run, a repin, a failure or a throw
+  let taken ← IO.mkRef false
+  let result ← do
+    try
+      let (runEpoch, r) ← runRequest skipCache
+      -- A failure of the action cache; a success is judged below, once its records are here. One that a pinned runtime
+      -- refused is neither: the job pins again
+      let staleFailure ← match r with
+        | .ok result => if result.exitCode == 0 || (pin?.isSome && result.exitCode == 78) then pure false else
+            mod.staleResult s result (← request.get).handed
+        | .error _ => pure false
+      if staleFailure then dropParked
+      let (runEpoch, r) ← if staleFailure then runRequest true else pure (runEpoch, r)
+      let result ← match r with
+        | .ok r => pure r
+        | .error e => leaveRunError s outcome attempt pos runEpoch mod.name.toString recordRemoteModule e
+      -- A compile under another runtime than the pinned one, or one whose own code exited with 78: nothing of it is
+      -- published, and the job pins again (`Module.fetchRemote`)
+      if let (some _, some repin) := (pin?, attempt.repin?) then
+        if result.exitCode == 78 then
+          repin.set true
+          throw pos
+      taken.set true
+      pure result
+    finally
+      unless ← taken.get do dropParked
   let counted ← IO.mkRef result.cached
   let replaced ← IO.mkRef false
   try
@@ -7164,7 +7205,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
     mod.registerServiceReplay s record (pure presetup) req
     let held ← if s.cfg.lazy then do
         let inputHash := ((← mod.retraceInputs presetup s).toOption.map (·.hash)).getD (← getTrace).hash
-        match ← mod.heldOutputHashes s record inputHash savedTrace (made := mod.outputHashes result) with
+        match ← mod.heldOutputHashes s record inputHash savedTrace (made := ← mod.outputHashes result) with
         | .ok hashes? => pure (hashes?.getD {})
         | .error e => e.leave s outcome attempt pos
       else pure {}
@@ -7174,7 +7215,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
         (files.filterMap fun (ext, file, o) =>
           if (mod.outputPartFile? ext).isNone || retained.any (·.1 == ext) then none
           else some (o.digest, file, o.executable))
-        (inAction? := some (outcome, attempt, pos)) do
+        (inAction? := some (outcome, attempt, pos)) (fetched := result.fetched) do
       remoteUnavailable s outcome attempt pos (← remoteEpoch)
         s!"the build service did not supply {mod.name}'s outputs"
     let (checked, _) ← checkServiceOutputs s mod.pkg mod.name.toString files
@@ -7210,6 +7251,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
   finally
     -- A result that another run replaced is not the module's: that run counted
     if (← attempt.why.get).isNone && !(← replaced.get) then recordRemoteModule (← counted.get)
+    dropParked
 
 /--
 Whether outputs go to the service, given the record of those that the caller would use and whether they come from an

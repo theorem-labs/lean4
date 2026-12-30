@@ -17,7 +17,8 @@ source ../remoteExec/lazy.sh
 #   wrong-hash: a wrong hash beside the right digest: the first reader of that output fails with an error that names the
 #     module, as for a wrong hash of the hash action. The next build finds the same wrong line in the action cache, asks
 #     for the hashes past that cache, and passes.
-#   eager: with the setting off no hash is taken from the service, and only the records come with the run.
+#   eager: with the setting off no hash is taken from the service, and every output comes with the run, the records and
+#     the compiled parts alike: no file is fetched alone.
 export LAKE_REMOTE_EXEC_LAZY=1 LAKE_USAGE_CUTOFF=1 LAKE_USAGE_FIRST_QUESTIONS=1
 unset LAKE_USAGE_KEEP
 
@@ -154,7 +155,7 @@ eager() {
   fresh eager
   one_call show "$W/eager.requests"
   test_cmd_eq '' one_call calls "$W/eager.requests" --only=hash
-  test_cmd one_call no-records-fetched "$W/eager.requests" "$W/eager" T.A T.B T.C
+  test_cmd one_call all-with-run "$W/eager.requests" "$W/eager" T.A T.B T.C
 }
 row eager eager
 

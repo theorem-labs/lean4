@@ -280,6 +280,12 @@ public structure Reclient where
   /-- The one proxy that this session left for its refused token although the service had never accepted it
   (`Reclient.renews`). -/
   neverAccepted : IO.Ref (Option FilePath)
+  /-- This session's private directory of the files that came with its runs (`ReclientAction.fetched`, `openRunFiles`).
+  Each waits there, unchecked, until Lake puts it in place (`Reclient.placeFetched`) or the session ends. -/
+  runFiles : FilePath
+  /-- The lock of `runFiles`, held for the session's life: a session that can take it finds the owner gone
+  (`sweepRunFiles`). -/
+  runFilesLock : IO.FS.Handle
   private children :
     Std.Mutex (Option (Std.HashMap Nat (IO.Process.Child {stdin := .null, stdout := .piped, stderr := .piped})))
   private running : Std.Mutex (Option FilePath)
@@ -391,20 +397,77 @@ def Reclient.renews (r : Reclient) (proxy : FilePath) : BaseIO Bool := do
 def Reclient.stopped (r : Reclient) : BaseIO Bool :=
   r.children.atomically (m := BaseIO) do return (← get).isNone
 
+/-!
+## The files that come with a run
+
+`rewrapper` writes the outputs that come with a run (`ReclientAction.fetched`) into the call's input root, which the
+call removes when it returns. Lake may publish them only later, under the target's publication lock and after its old
+trace is gone, so each waits in a directory of this session beside the input roots (in `TMPDIR`), named by this process
+and this session (`lake-re-run-files.<pid>.<n>.<random>.tmp`), with a lock file beside it (the same name and `.lock`)
+that the session holds for its life. The session removes both when it ends (`Reclient.leave`). A session that starts
+removes those of sessions that ended without it, as after a kill: a lock that it can take has no owner
+(`sweepRunFiles`). The files never go through Lake's memory.
+-/
+
+def runFilesPrefix : String := "lake-re-run-files."
+
+/-- The lock beside the directory `dir` of a session's files (`openRunFiles`). -/
+def runFilesLockPath (dir : FilePath) : FilePath :=
+  FilePath.mk (dir.toString ++ ".lock")
+
+/-- Removes from `base` the directories of the files of sessions that ended (`openRunFiles`): each one whose lock this
+process can take. A directory whose lock another session holds stays, in this container and in any other that shares
+the directory; so does one that this process cannot remove (another user's). -/
+def sweepRunFiles (base : FilePath) : BaseIO Unit := do
+  let .ok entries ← base.readDir.toBaseIO | return
+  for entry in entries do
+    unless entry.fileName.startsWith runFilesPrefix do continue
+    unless ← entry.path.isDir do continue
+    let lock := runFilesLockPath entry.path
+    let .ok h ← (IO.FS.Handle.mk lock .append).toBaseIO | continue
+    unless (← h.tryLock.toBaseIO) matches .ok true do continue
+    discard <| (removeDirAllIfExists entry.path).toBaseIO
+    discard <| (removeFileIfExists lock).toBaseIO
+    discard <| h.unlock.toBaseIO
+
+/-- This session's directory for the files that come with its runs (named with `suffix`, of `uniqueTmpSuffix`), with
+the lock that it holds while it lives. The lock comes first, so that no sweep takes the new directory for an ended
+session's, and the directory is a new private one under its final name only once it is whole. -/
+def openRunFiles (suffix : String) : IO (FilePath × IO.FS.Handle) := do
+  let temp ← IO.FS.createTempDir
+  try
+    let base := temp.parent.getD "."
+    sweepRunFiles base
+    let dir := base / s!"lake-re-run-files{suffix}"
+    let lock ← IO.FS.Handle.mk (runFilesLockPath dir) .append
+    unless ← lock.tryLock do throw (IO.userError s!"another process holds {runFilesLockPath dir}")
+    IO.FS.rename temp dir
+    return (dir, lock)
+  catch e =>
+    discard <| (removeDirAllIfExists temp).toBaseIO
+    throw e
+
 /-- The longest wait for the end of a command's own proxy, in milliseconds. -/
 def ownProxyEndMs : Nat := 10000
 
 /--
 Ends the session: kills its processes, whose calls the proxy then gives up. The service may still finish such an action
-and keep the result under the action's key. A proxy of the command's own ends too, and Lake waits for its end, since it
-removes the directory. The user's proxy stays.
+and keep the result under the action's key. The files that came with its runs and are not in place go, with their
+directory and its lock. A proxy of the command's own ends too, and Lake waits for its end, since it removes the
+directory. The user's proxy stays.
 -/
 public def Reclient.leave (r : Reclient) : IO Unit := do
-  r.children.atomically (m := IO) do
-    let some children ← get | return
+  let first ← r.children.atomically (m := IO) do
+    let some children ← get | return false
     set (none : Option SessionProcesses)
     for (_, child) in children do
       discard <| child.kill.toBaseIO
+    return true
+  if first then
+    -- No call of the session puts a file in place any more (`Reclient.place`)
+    discard <| (removeDirAllIfExists r.runFiles).toBaseIO
+    discard <| (removeFileIfExists (runFilesLockPath r.runFiles)).toBaseIO
+    discard <| r.runFilesLock.unlock.toBaseIO
   unless r.own do return
   let proxies ← (← r.home.readDir).filterMapM fun entry => do
     return if ← entry.path.isDir then some entry.path else none
@@ -458,11 +521,13 @@ public def Reclient.start (cfg : ReclientConfig) : IO Reclient := do
       pure home
     | none => ownProxyHome
   try
-    let tag := s!"lake-re{← uniqueTmpSuffix}"
+    let suffix ← uniqueTmpSuffix
+    let tag := s!"lake-re{suffix}"
     let logDir? ← cfg.logDir?.mapM fun dir => do
       let dir := dir / tag
       IO.FS.createDirAll dir
       IO.FS.realPath dir
+    let (runFiles, runFilesLock) ← openRunFiles suffix
     return {
       home, tag, logDir?, binDir, rewrapper
       own := base?.isNone
@@ -472,6 +537,7 @@ public def Reclient.start (cfg : ReclientConfig) : IO Reclient := do
       proxyEnv := proxy.env
       nextSerial := ← IO.mkRef 0
       neverAccepted := ← IO.mkRef none
+      runFiles, runFilesLock
       children := ← Std.Mutex.new (some {})
       running := ← Std.Mutex.new none
     }
@@ -492,9 +558,9 @@ def writeMode (path : FilePath) (executable : Bool) : IO Unit := do
   IO.setAccessRights path ⟨owner, other, other⟩
 
 /-- Runs a process of the session to its end; `Reclient.leave` kills it. With `limit?`, Lake kills it after that many
-seconds, and its standard error says so (`callOverdue`). -/
-def Reclient.runChild (r : Reclient) (args : IO.Process.SpawnArgs) (limit? : Option Nat := none) :
-    IO IO.Process.Output := do
+seconds, and its standard error says so with `overdueText` (for a call, `callOverdue`). -/
+def Reclient.runChild (r : Reclient) (args : IO.Process.SpawnArgs) (limit? : Option Nat := none)
+    (overdueText := noAnswer) : IO IO.Process.Output := do
   let serial ← r.nextSerial.modifyGet fun n => (n, n + 1)
   let child ← r.children.atomically (m := IO) do
     let some children ← get | throw (IO.userError "the reclient session was stopped")
@@ -523,11 +589,18 @@ def Reclient.runChild (r : Reclient) (args : IO.Process.SpawnArgs) (limit? : Opt
   let exitCode ← child.wait
   let mut stderr ← IO.ofExcept stderr
   if exitCode != 0 && (← overdue.get) then
-    stderr := stderr ++ s!"\n{noAnswer}{limit?.getD 0} s, and Lake ended the call"
+    stderr := stderr ++ s!"\n{overdueText}{limit?.getD 0} s, and Lake ended the call"
   return {stdout := ← IO.ofExcept stdout, stderr, exitCode}
 
+/-- How long one blob's fetch may take, in seconds. `remotetool` bounds each of its calls to the store (30 s), and
+nothing else of it: the process start, the credentials helper and the connection are outside them. A fetch that hangs
+holds one of the build's requests (`waitForReclient`) and every reader of that output, so Lake ends it, and the
+caller's retry takes over (`RemoteExec.materialize`). -/
+def fetchLimitSecs : BaseIO Nat := do
+  return ((← IO.getEnv "LAKE_TEST_FETCH_LIMIT").bind (·.toNat?)).getD 300
+
 /-- Fetches the blob `digest` to `path`, a new file in a scratch directory. It asks no proxy. -/
-def fetchBlob (r : Reclient) (digest : Digest) (path : FilePath) : IO IO.Process.Output :=
+def fetchBlob (r : Reclient) (digest : Digest) (path : FilePath) : IO IO.Process.Output := do
   r.runChild {
     cmd := r.remotetool.toString
     args := r.casFlags ++ #["--operation=download_blob", s!"--digest={digest}",
@@ -536,7 +609,7 @@ def fetchBlob (r : Reclient) (digest : Digest) (path : FilePath) : IO IO.Process
       -- the size of its pool of connections, by default 25, all opened at its start: one blob needs one
       "--max_concurrent_requests_per_conn=1"]
     env := #[("RBE_cfg", none), ("FLAG_cfg", none)]
-  }
+  } (limit? := some (← fetchLimitSecs)) (overdueText := "lake: the fetch did not end within ")
 
 /-- Puts the blob `digest` at `file`: `fill` writes the checked bytes to a new name beside it, or says why it cannot,
 and the finished file replaces the one at `file`, unless the session was stopped. `source` begins the log's line. -/
@@ -576,10 +649,30 @@ public def Reclient.download (r : Reclient) (digest : Digest) (file : FilePath)
       return .error s!"downloaded {file} does not match {digest}"
     return .ok ()
 
-/-- `Reclient.download` for a blob whose checked bytes came with the run that made it (`ReclientAction.fetched`). -/
-public def Reclient.placeFetched (r : Reclient) (digest : Digest) (bytes : ByteArray) (file : FilePath)
-    (executable : Bool) : IO (Except String Unit) :=
-  r.place digest file executable "took from its run" fun temp => .ok <$> IO.FS.writeBinFile temp bytes
+/-- `Reclient.download` for a blob that came with the run that made it (`ReclientAction.fetched`), and waits in this
+session's directory (`Reclient.runFiles`) at `source`. Lake moves it to the scratch name beside its destination and
+checks it there, against the digest of the action's result, before the rename puts it in place: the check of
+`Reclient.place` is the only way into the build folder. The file at `source` goes, placed or not; with `keep`, Lake
+takes a copy, and `source` stays (another output that has the same blob and is in place). -/
+public def Reclient.placeFetched (r : Reclient) (digest : Digest) (source : FilePath) (file : FilePath)
+    (executable : Bool) (keep := false) : IO (Except String Unit) := do
+  try
+    r.place digest file executable "took from its run" fun temp => do
+      unless ← source.pathExists do
+        return .error s!"the file of {file} that came with its run is gone"
+      let moved ← if keep then pure false else do
+        let renamed ← (IO.FS.rename source temp).toBaseIO
+        pure (renamed matches .ok _)
+      -- Not moved: another file system holds the run's files, or another output has them
+      unless moved do
+        if let .error e ← (copyFile source temp).toBaseIO then return .error (toString e)
+      let data ← temp.metadata
+      let actual ← sha256File temp
+      if actual.hex != digest.hash || data.byteSize != digest.size.toUInt64 then
+        return .error s!"{file}, which came with its run, does not match {digest}"
+      return .ok ()
+  finally
+    unless keep do discard <| (removeFileIfExists source).toBaseIO
 
 public inductive ReclientInputBody
   | file (path : FilePath) (executable? : Option Bool := none) (expected? : Option Digest := none)
@@ -621,8 +714,14 @@ public structure ReclientResult where
   /-- Whether the proxy answered the call: `rewrapper` then wrote the action's log. -/
   answered : Bool
   missing : Array Digest
-  /-- The bytes of those of `ReclientAction.fetched` that came, by name. Lake has not checked them yet. -/
-  fetched : Array (String × ByteArray) := #[]
+  /-- Those of `ReclientAction.fetched` that came, by name, each in a file of its own in this session's directory
+  (`Reclient.runFiles`). Lake has not checked them yet: `Reclient.placeFetched` does, and removes the file. The caller
+  removes those it does not place (`ReclientResult.dropFetched`). -/
+  fetched : Array (String × FilePath) := #[]
+
+/-- Removes the files that came with the run and were not placed. -/
+public def ReclientResult.dropFetched (result : ReclientResult) : BaseIO Unit :=
+  result.fetched.forM fun (_, file) => discard <| (removeFileIfExists file).toBaseIO
 
 /-- The regular expression (Go's syntax) that matches each of `names` whole and nothing else; `""`, which selects no
 output, for none. -/
@@ -765,9 +864,14 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
     if text.contains "NOT_FOUND" || text.contains "MISSING" then
       return virtualDigests.filterMap fun (_, d) => if text.contains d.hash then some d else none
     return #[]
+  -- The call's root goes when it returns: what came with the run moves out of it, without a copy
   let fetched ← a.fetched.filterMapM fun (name : String) => do
-    let .ok bytes ← (IO.FS.readBinFile (root / wdLabel / name)).toBaseIO | return none
-    return some (name, bytes)
+    let source := root / wdLabel / name
+    unless ← source.pathExists do return none
+    let serial ← r.nextSerial.modifyGet fun n => (n, n + 1)
+    let parked := r.runFiles / s!"{serial}"
+    let .ok () ← (IO.FS.rename source parked).toBaseIO | return none
+    return some (name, parked)
   return {output, actionLog, answered, missing, fetched}
 
 /--
@@ -834,6 +938,7 @@ public def Reclient.run (r : Reclient) (a : ReclientAction) : IO ReclientResult 
   unless killed && again do
     r.leaveProxy proxy (silent := !result.answered && (← hasAnswered proxy) && (← proxyRuns proxy))
   unless again do return result
+  result.dropFetched
   let proxy ← r.proxy
   let result ← r.call proxy a
   if result.answered then result.note proxy
