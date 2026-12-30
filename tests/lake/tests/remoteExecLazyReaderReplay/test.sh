@@ -26,8 +26,8 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #     LAKE_REMOTE_EXEC_FALLBACK=local, `lake pack`: neither compiles or stores anything (no `local` line, no file under
 #     .lake/build/lib changes); with the setting on, it fails with the reader message. The matrix's F2 cells judge the
 #     setting-off run only as the reference of the setting-on one, so this row asserts the setting off's writes.
-#   daily-COMMAND: the usage store is due for its daily collection and holds a blob that the collection deletes, and no
-#     entry of the tree's modules, which were built with `LAKE_USAGE_KEEP=off`.
+#   daily-COMMAND: the usage store is due for its daily collection and holds a blob that the collection deletes, and the
+#     entries of the tree's modules, which were built with keeping on.
 #     COMMAND, a reader that fetches a held file (`env`, `serve`, `pack`) or a run under `--no-build` (`no-build`, and
 #     `shake`, whose check of the default targets is one), leaves every file of the store as it is; the next
 #     `lake build` collects.
@@ -298,12 +298,13 @@ daily_row() (
   local rd=$1 name=daily-$1 tree store orphan now status=0
   tree=$W/$name
   export FAKE_CAS="$W/$name-cas" LAKE_REMOTE_EXEC_LAZY=1
-  fresh_chain "$name"
+  # With `LAKE_USAGE_KEEP=off`, a build that takes its results from the service writes no store entry: this one keeps, so
+  # that the store holds entries that a reader could change
+  LAKE_USAGE_KEEP= fresh_chain "$name"
   store=$(usage_store)
+  test_cmd usage_has_entry "$store" T.B
   now=$(date +%s)
-  # With `LAKE_USAGE_KEEP=off`, a build that takes its results from the service writes no store entry: the row makes the
-  # store. Nothing references this blob, and its mark is 8 days old: a collection deletes it
-  mkdir -p "$store/cas"
+  # Nothing references this blob, and its mark is 8 days old: a collection deletes it
   orphan=$(printf '%s' "$name" | sha256sum | cut -d' ' -f1)
   printf '%s' "$name" > "$store/cas/$orphan"
   (cd "$tree" && test_cmd "$LAKE" cache usage-gc --local --now $((now - 8 * 86400)))
