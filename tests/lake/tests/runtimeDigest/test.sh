@@ -12,6 +12,8 @@
 #   or missing are hashed; planted `any-set` and `paths-only` comparisons take the handed digest in those rows;
 # - `lean --require-runtime=HEX` compiles under the runtime HEX names and exits with 78, writing no output, under another,
 #   with the record of its refusal in the file `LEAN_RUNTIME_REFUSAL` names; a compile's own exit with 78 writes none;
+# - a program that `lean --run` (`-r`) starts measures nothing, also with an option's name among its own arguments, and
+#   one after `--require-runtime` does, with no option of `lean` taken from its own arguments;
 # - a plugin A whose `DT_NEEDED` dependency B the loader pulls in: the record holds a `dlopen` of each with all its
 #   bytes; B rebuilt with other bytes changes B's row only; a library A's initializer loads past any recorded load
 #   (`RUNTIME_TEST_LAZY`) is found by the end-of-compile sweep with its bytes, and one it loads and then removes
@@ -157,6 +159,18 @@ import Lean.Util.RuntimeDigest
 EOF
 test_exp "$(lean Plain.lean)" = "DIGEST false SWEEP false"
 test_exp "$(lean --reads=plain.json Plain.lean)" = "DIGEST true SWEEP true"
+# `--run` is an option of its own, not a beginning of `--runtime-digest`, and the arguments after it are its program's:
+# a program that `lean --run` starts measures nothing, unless an option before `--run` uses the digest
+cat > Run.lean <<'EOF'
+import Lean.Util.RuntimeDigest
+def main : IO Unit := do
+  IO.println s!"DIGEST {(← Lean.ModuleUsage.runtimeDigest?).isSome}"
+EOF
+test_exp "$(lean --run Run.lean)" = "DIGEST false"
+test_exp "$(lean -r Run.lean --runtime-digest)" = "DIGEST false"
+test_exp "$(lean --require-runtime="$D1" --run Run.lean)" = "DIGEST true"
+test_exp "$(lean --require-runtime="$D1" --run Run.lean --runtime-stamps-out="$PWD/prog.stamps")" = "DIGEST true"
+test_exp ! -e prog.stamps
 
 # A plugin, its dependency, and the libraries its initializer loads
 INCLUDE="$(lean --print-prefix)/include"

@@ -227,11 +227,12 @@ static char const * g_opt_str =
 
 /* Whether the command line names an option whose work reads the runtime digest or the objects mapped after startup
 (`runtime/runtime_digest.h`). The measurement hashes each host library at every start, so a compile that writes neither
-record does without it. `getopt_long` takes any unambiguous beginning of a name, so a beginning counts; `--run` is one of
-`--runtime-digest`, so a program that `lean --run` starts can ask too. */
+record does without it. `getopt_long` takes any unambiguous beginning of a name, so a beginning counts; `run` is the one
+whole option name that begins one of these, and the arguments after it are its program's, not options. */
 static bool asks_runtime_digest(int argc, char ** argv) {
     static char const * const names[] = {"qtrace", "qtrace-identity", "reads", "reads-handed", "runtime-digest", "require-runtime"};
     for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--run") == 0 || std::strcmp(argv[i], "-r") == 0) return false;
         if (std::strncmp(argv[i], "--", 2) != 0) continue;
         char const * arg = argv[i] + 2;
         size_t n = std::strcspn(arg, "=");
@@ -361,6 +362,7 @@ extern "C" LEAN_EXPORT int lean_main(int argc, char ** argv) {
         char const * stamps_in = nullptr;
         char const * stamps_out = nullptr;
         for (int i = 1; i < argc; i++) {
+            if (std::strcmp(argv[i], "--run") == 0 || std::strcmp(argv[i], "-r") == 0) break;
             if (std::strncmp(argv[i], "--runtime-stamps=", 17) == 0) stamps_in = argv[i] + 17;
             else if (std::strncmp(argv[i], "--runtime-stamps-out=", 21) == 0) stamps_out = argv[i] + 21;
             else if (std::strcmp(argv[i], "--reads-handed") == 0) lean_runtime_digest_handed();

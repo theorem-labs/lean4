@@ -530,7 +530,8 @@ through the overlay gives others. So when `fstat` does not give the mapping's de
 file once more (one page) and compares the device and inode that `/proc/self/maps` gives that mapping (`open_matched`,
 `src/runtime/runtime_digest.cpp`). A mapping that matches no file at its path (one whose file was removed or replaced
 since it was mapped) makes the compile uncacheable (`uncacheable:runtime`). A `lean` measures only when an option uses
-what it finds (`--qtrace`, `--reads`, `--runtime-digest`, `--require-runtime`, `--run`), and then hashes at startup.
+what it finds (`--qtrace`, `--reads`, `--runtime-digest`, `--require-runtime`), and then hashes at startup; `--run`
+is not one of them, and the arguments after it are its program's.
 A local Lake build measures once (`lean --runtime-digest --runtime-stamps-out=FILE`, `Lake.measureRuntime`), into its
 root package's `.lake/build/runtime.stamps`: the digest, the toolchain directory, and the stamp (device, inode, size,
 mtime, ctime; the stamp of `read_state` in `src/runtime/io.cpp`, which `cp -p`, `tar` and `rsync -t` cannot fake) of

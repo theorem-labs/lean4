@@ -15,8 +15,9 @@ What runs a compile from outside the toolchain (`doc/dev/usage-trace.md`, C3, `s
 toolchain directory (the dynamic loader, the host's shared libraries, mapped data), and the objects mapped after
 startup, each bound by its bytes as a read-record observation (`loadedObjects`), or by its name alone in a compile on the
 build service (`--reads-handed`, `lean_runtime_digest_handed`). A `lean` whose options use the
-measurement (`--qtrace`, `--reads`, `--runtime-digest`, `--require-runtime`, and `--run`, for the program it runs)
-measures at startup, before any plugin loads. Any other `lean`, and another program that links Lean, measures nothing.
+measurement (`--qtrace`, `--reads`, `--runtime-digest`, `--require-runtime`) measures at startup, before any plugin
+loads. Any other `lean`, a program that `lean --run` starts with none of them before `--run`, and another program that
+links Lean measure nothing.
 -/
 
 namespace Lean.ModuleUsage
