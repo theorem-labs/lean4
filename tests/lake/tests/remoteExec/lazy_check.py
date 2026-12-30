@@ -98,6 +98,7 @@ def transfers(log, tree, limit, minimum, lost, *specs):
     expected = Counter(recorded_digests(tree, specs).values())
     started, active, failures = Counter(), Counter(), Counter()
     peak = 0
+    gave_up = []
     assert expected, (tree, specs)
     for row in rows(log):
         if row.get('method') == 'materialize':
@@ -115,10 +116,13 @@ def transfers(log, tree, limit, minimum, lost, *specs):
                 failures[key] += 1
             else:
                 assert row['result']['written'] == 1, row
+        elif row.get('answer') == 'download-barrier':
+            gave_up.append(row['digest'])
+    why = ((f"the fake's download barrier gave up without a download answer for {gave_up}",) if gave_up else ())
     expected_failures = Counter() if lost == '-' else Counter([lost])
-    assert started == expected and not +active, (log, expected, started, active)
-    assert failures == expected_failures, (log, expected_failures, failures)
-    assert int(minimum) <= peak <= int(limit), (log, 'downloads in flight', peak, limit)
+    assert started == expected and not +active, (log, *why, expected, started, active)
+    assert failures == expected_failures, (log, *why, expected_failures, failures)
+    assert int(minimum) <= peak <= int(limit), (log, *why, 'downloads in flight', peak, limit)
     print(f'{log}: {sum(started.values())} downloads, {len(started)} digests, peak {peak}, {sum(failures.values())} missing')
 
 

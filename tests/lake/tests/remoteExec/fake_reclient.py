@@ -185,7 +185,13 @@ def grpc_code(code):
 
 def download(worker, digest, path):
     """Puts the blob `digest` at `path`, with the faults that a test plants, or raises the worker's error."""
-    worker.wait_at_barrier("download", "waiting", "release", digest)
+    try:
+        worker.wait_at_barrier("download", "waiting", "release", digest)
+    except worker.Err as err:
+        # Not an answer: the client gets no download, and a test can say which download its gate never let through.
+        worker.append(worker.LOG, {"answer": "download-barrier", "digest": digest, "error": err.error,
+                                   "t": time.time(), "pid": os.getpid()})
+        raise
     if worker.WRONG_OUTPUT_TARGET:
         real = f"{int(digest[0], 16) ^ 1:x}" + digest[1:]
         bad_blob, good_blob = Path(worker.blob_path(digest)), Path(worker.blob_path(real))

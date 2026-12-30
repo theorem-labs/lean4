@@ -197,12 +197,28 @@ long it waited (in milliseconds) before `act` runs.
       liftM giveBuildSlot
 
 /--
+Runs `request` as `withRequestTurn` does, as a task: it waits for its turn holding no thread, and
+then runs on a thread of its own (`Task.Priority.dedicated`), never on a worker of the task pool.
+Requests that block their thread on a process and must run at the same time start this way: two
+tasks queued back to back can get one pool worker between them when one worker is idle (the
+runtime's `enqueue_core` starts a worker only when none is idle). The turns bound these threads:
+at most `most` run at once.
+-/
+public def requestTurnTask (most : Nat) (prio : Task.Priority) (request : BaseIO α) :
+    BaseIO (Task α) := do
+  BaseIO.bindTask (sync := true) (← takeSlotTask requestTurns (pure most) prio) fun _ =>
+    BaseIO.asTask (prio := .dedicated) do
+      let a ← request
+      giveSlot requestTurns
+      return a
+
+/--
 Runs `request`, which waits for the build service, as one of at most `most` such requests of this
 process at once. A request holds a process of the client and two threads while it waits, and it
 takes no build slot, so without this bound a build would have one of them for each module whose
 imports are ready. A request that waits for its turn holds neither: in `Lake.JobK` it holds no
-thread at all, and otherwise the caller's. The next turn goes to the request of highest `prio`, and
-among those to the one that asked first.
+thread at all (`requestTurnTask`), and otherwise the caller's. The next turn goes to the request of
+highest `prio`, and among those to the one that asked first.
 
 `request` must not wait for another request's turn.
 -/
@@ -212,9 +228,7 @@ among those to the one that asked first.
     let a ← request
     giveSlot requestTurns
     return a
-  waitTask
-    (do BaseIO.bindTask (sync := true) (← takeSlotTask requestTurns (pure most) prio) fun _ =>
-      BaseIO.asTask (prio := .dedicated) run)
+  waitTask (requestTurnTask most prio request)
     (do discard <| IO.wait (← takeSlotTask requestTurns (pure most) prio); run)
 
 end Lake

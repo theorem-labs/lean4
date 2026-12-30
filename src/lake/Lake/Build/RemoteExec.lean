@@ -2590,7 +2590,9 @@ public def checkServiceOutputs [MonadJobK m] (s : RemoteSession) (pkg : Package)
 
 /--
 Fetch a closure with at most 16 concurrent groups. Each group runs one `remotetool` process
-at a time. Return any error that identifies a lost blob to the module's reader for replay.
+at a time, on a thread of its own once it has its request turn (`requestTurnTask`): the groups must
+run at the same time, and a pool worker could serve them one after another. Return any error that
+identifies a lost blob to the module's reader for replay.
 -/
 public def materializeTogether (s : RemoteSession) (groups : Array (Array (RemoteExec.Digest × FilePath × Bool))) :
     JobM (Array (Option RemoteExec.Error)) := do
@@ -2609,8 +2611,8 @@ public def materializeTogether (s : RemoteSession) (groups : Array (Array (Remot
     for i in [:count] do
       let request := pending.extract (i * pending.size / count) ((i + 1) * pending.size / count)
       let files := request.map fun (_, digest, file, exe) => (digest, file, exe)
-      tasks := tasks.push (request, ← BaseIO.asTask <|
-        waitForReclient (m := BaseIO) s (fetch := true) (RemoteExec.materialize s.client files))
+      tasks := tasks.push (request, ← requestTurnTask s.cfg.maxRequests .max
+        (RemoteExec.materialize s.client files))
     let mut again : Array (Nat × RemoteExec.Digest × FilePath × Bool) := #[]
     for (request, task) in tasks do
       let answer ← IO.wait task

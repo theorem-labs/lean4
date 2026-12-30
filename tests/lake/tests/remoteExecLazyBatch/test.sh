@@ -108,13 +108,13 @@ done
 assert_fetched "$W/module-k1" module "${exts[@]}"
 
 # Hold both groups before allowing a reply. This distinguishes overlap from
-# two transfers observed only after they finish.
-cp -a "$W/module-held" "$W/module-zero"
-export LAKE_CACHE_DIR="$W/module-zero-cache"
+# two transfers observed only after they finish. The groups must overlap also when Lake's task pool has a
+# single worker (LEAN_NUM_THREADS=1): a group that waits for a pool worker would start only after the first
+# group's download gave up.
 mapfile -t specs < <(transfer_specs "${closure[@]}")
 test_exp "${#specs[@]}" = 60
 two_waiting() {
-  "$PYTHON" - "$W/module-zero.requests" <<'PY'
+  "$PYTHON" - "$1" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -123,17 +123,27 @@ waiting = {f['digest'] for r in rows if r.get('method') == 'materialize' for f i
 sys.exit(0 if len(waiting) >= 2 and not any(r.get('answer') == 'download' for r in rows) else 1)
 PY
 }
-FAKE_DOWNLOAD_BARRIER="$W/module-zero-gate" service_at module-zero "$W/module-zero" env lean T/Root.lean &
-pid=$!
-trap 'touch "$W/module-zero-gate.release"; wait "$pid" || true' EXIT
-await_marker "$pid" module-zero two_waiting
-touch "$W/module-zero-gate.release"
-wait "$pid"
-trap end_keeps_off EXIT
-test_cmd_eq '' requests module-zero run
-match_command module-env-eager "$W/module-seed" module-zero "$W/module-zero"
-lazy_check transfers "$W/module-zero.requests" "$W/module-zero" 2 2 - "${specs[@]}"
-assert_fetched "$W/module-zero" module "${exts[@]}"
+# gated_fetch LABEL [VAR=VALUE...]: the reader in a copy of module-held, with the variables set for its Lake.
+gated_fetch() {
+  local label=$1 pid
+  shift
+  cp -a "$W/module-held" "$W/$label"
+  export LAKE_CACHE_DIR="$W/$label-cache"
+  ( if [ "$#" != 0 ]; then export "$@"; fi
+    FAKE_DOWNLOAD_BARRIER="$W/$label-gate" service_at "$label" "$W/$label" env lean T/Root.lean ) &
+  pid=$!
+  trap "touch '$W/$label-gate.release'; wait $pid || true" EXIT
+  await_marker "$pid" "$label" two_waiting "$W/$label.requests"
+  touch "$W/$label-gate.release"
+  wait "$pid"
+  trap end_keeps_off EXIT
+  test_cmd_eq '' requests "$label" run
+  match_command module-env-eager "$W/module-seed" "$label" "$W/$label"
+  lazy_check transfers "$W/$label.requests" "$W/$label" 2 2 - "${specs[@]}"
+  assert_fetched "$W/$label" module "${exts[@]}"
+}
+gated_fetch module-zero-1t LEAN_NUM_THREADS=1
+gated_fetch module-zero
 
 # Exercise the counter against an actual zero-transfer reader and a duplicate
 # request/reply pair planted in a copy of the successful receipt.
