@@ -25,9 +25,11 @@ printf 'import T.B\nimport T.C\n' > T.lean
 printf 'import U.A\nimport U.D\n' > U.lean
 "$LAKE" build > build.log 2>&1 || { cat build.log; echo "FAILURE: the build failed"; exit 1; }
 flagged() { # MODULE: whether its question trace has the flag `serverImports`
-  local out
-  out=$(qtrace_dump ".lake/build/lib/lean/$(tr . / <<< "$1").qtrace") || { echo "UNKNOWN: $out" >&2; return 2; }
-  if grep -q '^flag serverImports' <<< "$out"; then echo true; else echo false; fi
+  # Not `local out`: Nix's shell exports `out`, a local of that name stays exported, and a dump over 128 KiB in the
+  # environment of `grep` makes its start fail (`Argument list too long`)
+  local dump
+  dump=$(qtrace_dump ".lake/build/lib/lean/$(tr . / <<< "$1").qtrace") || { echo "UNKNOWN: $dump" >&2; return 2; }
+  if grep -q '^flag serverImports' <<< "$dump"; then echo true; else echo false; fi
 }
 b=$(flagged T.B) c=$(flagged T.C) d=$(flagged U.D)
 echo "serverImports: T.B $b, T.C $c, U.D $d"
