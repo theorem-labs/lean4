@@ -841,14 +841,43 @@ def indexed_service_entry(store, module, name, producer):
 
 def held_entry(store, module, name):
     """What the usage entry NAME of MODULE says. Its name covers when it was written and how long its compile took, so
-    two starts never give an entry the same one; a name with no entry stays."""
+    two starts never give an entry the same one; a name with no entry stays. The entry names the build that wrote it
+    (`build`, that build's random id, `Internal.runningBuildId`), which `without_ids` compares as `<id>`: each side has a
+    start of its own. An entry that names no build still differs from one that names one."""
     try:
         raw = (store / 'cas' / name).read_bytes()
     except FileNotFoundError:
         return name
     entry = json.loads(raw)
     assert sha(raw) == name and entry['module'] == module, (module, name, entry)
-    return {k: v for k, v in entry.items() if k not in ('createdAt', 'times')}
+    entry = {k: v for k, v in entry.items() if k not in ('createdAt', 'times')}
+    if entry.get('build') is not None:
+        assert re.fullmatch(r'[0-9a-f]{32}', entry['build']), entry
+        entry['build'] = '<id>'
+    return entry
+
+
+def held_entry_selftest():
+    """The control of `held_entry`: two entries that differ only in when they were written, how long their compile took
+    and which build wrote them say the same; one with another output, or one that names no build, does not."""
+    base = {'module': 'T.B', 'outputs': {'olean': '1' * 64}, 'createdAt': 'a', 'times': None, 'build': '1' * 32}
+    with tempfile.TemporaryDirectory(dir=W) as temp:
+        store = Path(temp)
+        (store / 'cas').mkdir()
+
+        def said(entry):
+            raw = json.dumps(entry).encode()
+            (store / 'cas' / sha(raw)).write_bytes(raw)
+            return held_entry(store, 'T.B', sha(raw))
+
+        for name, other, same in (
+                ('another start', dict(base, createdAt='b', times='2' * 64, build='2' * 32), True),
+                ('another output', dict(base, build='2' * 32, outputs={'olean': '2' * 64}), False),
+                ('no build', dict(base, build=None), False)):
+            if (said(base) == said(other)) != same:
+                print(f'held entry control: {name}: {"same" if not same else "differs"} (wrong)')
+                sys.exit(1)
+    print('held entry control: another start, build and time match; another output or no build differs')
 
 
 def cmd_kept_service(before, after, entry, decisions, store=None):
@@ -2072,6 +2101,7 @@ def cmd_baseline_selftest():
     writes_selftest()
     f15_selftest()
     known_changes_selftest()
+    held_entry_selftest()
     want = {'exit': 1, 'errors': ['error: build failed'], 'writes': [
         'added .lake/cutoff-x86_64-pc-linux-gnu.tar.gz', 'added cache/artifacts/0123456789abcdef.olean',
         'added cache/artifacts/fedcba9876543210.ilean', 'added cache/outputs/cutoff/0123456789abcdef.json']}
