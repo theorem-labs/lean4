@@ -256,10 +256,7 @@ match_pat 'Built Tn\.A:c\.o' lto1.out
 "$TC/bin/lean" --verify-toolchain
 
 # Effective arguments: a configuration file of the bundled clang whose text changes only a linker flag (the symbol
-# hash table's style: `-z execstack` would make the module library one that glibc refuses to load). `--config=FILE`
-# is no form of the allow-list that Lake reads a package's native arguments by, so this link is built in every build
-# and kept out of every store; what the rows show is that the change of the file is never missed, and that the
-# compile of the objects beside it, whose arguments the list does know, is not built again for it.
+# hash table's style: `-z execstack` would make the module library one that glibc refuses to load)
 CFG=$LOGS/link.cfg
 printf -- '-fuse-ld=lld -Wl,--hash-style=gnu\n' > "$CFG"
 cd "$TEST_DIR"
@@ -269,9 +266,7 @@ cbuild() { out "$1" env -u LEAN_CC -u LEAN_AR "$TC/bin/lake" build -v Tc; }
 cbuild cfg1
 match_pat 'Built Tc\.A:dynlib' cfg1.out
 cbuild cfg2
-match_pat 'Built Tc\.A:dynlib' cfg2.out
-no_match_pat 'Built Tc\.A:c\.o' cfg2.out
-match_pat 'left out of every store' cfg2.out
+no_match_pat 'Built Tc' cfg2.out
 printf -- '-fuse-ld=lld -Wl,--hash-style=both\n' > "$CFG"
 cbuild cfgflag
 match_pat 'Built Tc\.A:dynlib' cfgflag.out

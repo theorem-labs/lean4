@@ -3033,17 +3033,7 @@ public def buildModuleO (mod : Module) (facet : String) (oFile : FilePath) (cJob
       withCcIdentity lean.cc args lean.sysroot cJob (timeLimited := true)
     else pure cJob
   cJob.mapK fun cFile => do
-    let (argFiles, argKeys) ← Internal.addLeanOTrace weakArgs traceArgs leanIncludeDir?
-    -- A request carries the module's C file and nothing else (`NativeInputs.source`): a compile that reads a file of
-    -- its own arguments, as `-include` makes it read a header, cannot run on a worker, and no action's key holds that
-    -- file. Such a compile runs here, with the trace that holds the file (`Internal.addArgInputsTrace`).
-    --
-    -- The compiler is asked for those files here, inside the job and after the C file's job: a header that a target
-    -- of this workspace writes is there only then, and a file that is still missing leaves them unknown, which keeps
-    -- the compile here as well.
-    unless ← Internal.nativeShared argFiles do
-      return ← Internal.buildLeanOHere oFile cFile argFiles argKeys weakArgs traceArgs leanIncludeDir? src?
-        (fetchSource := fetchSource)
+    Internal.addLeanOTrace weakArgs traceArgs leanIncludeDir?
     let some s ← remoteSession? | error s!"{mod.name}:{facet}: no build-service session"
     let act : NativeAction := {
       kind := .cCompile, target := s!"{mod.name}:{facet}", file := oFile, rel := remoteIrPath mod facet
@@ -3070,13 +3060,6 @@ public def buildNativeSharedLib (kind : NativeKind) (target : String) (rel? : Op
   (Job.collectArray linkObjs "linkObjs").bindM (sync := true) fun objs => do
   (Job.collectArray linkLibs "linkLibs").mapK fun libs => do
     addPureTrace traceArgs "traceArgs"
-    -- This link builds the shared library on both routes and keys it here, so the files its arguments read go into
-    -- the trace here as well (`buildLeanSharedLib` does it for the links that do not come through this function).
-    -- The objects and the libraries of the link are there by now, and are keyed as its inputs, so they are no part of
-    -- this (`known`).
-    let argFiles ← Internal.nativeArgFiles (weakArgs ++ traceArgs) (link := true)
-      (known := objs ++ libs.map (·.path))
-    let _ ← Internal.addArgInputsTrace argFiles
     addPureTrace weakArgs "weakArgs"
     let args := weakArgs ++ traceArgs
     -- The default `linkDeps` of `buildLeanSharedLibSync`: whether the link takes `libs` as arguments
@@ -3092,9 +3075,7 @@ public def buildNativeSharedLib (kind : NativeKind) (target : String) (rel? : Op
       | linkHere
     -- In `JobM`: a loop in `JobK` nests a continuation for each object
     let registered ← objs.allM (m := JobM) fun obj => do return (← nativeArtifact? obj).isSome
-    -- A request carries the link's objects and no library of its arguments (`NativeInputs.objects`): a link whose own
-    -- arguments name a library, as `-lfoo` in a `-L` directory, stays here as well
-    unless registered && !(linkDeps && !libs.isEmpty) && (← Internal.nativeShared argFiles) do
+    unless registered && !(linkDeps && !libs.isEmpty) do
       return ← linkHere
     Internal.addLeanSharedLibTrace
     let act : NativeAction :=

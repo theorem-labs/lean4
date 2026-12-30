@@ -21,8 +21,7 @@ target probe.o pkg : FilePath := do
 /--
 The same step with the one-word spelling, which hands the dependency flags to the preprocessor
 (`-Wp,-MD,<path>`). A probe must drop them there as well (`Lake.withoutDepFlags`) and leave the file the compile
-wrote. The spelling is on no list of Lake's, so this step is built in every build; what the probe does to its file
-is the same.
+wrote.
 -/
 target wp.o pkg : FilePath := do
   let srcJob ← inputTextFile <| pkg.dir / "native" / "probe.c"

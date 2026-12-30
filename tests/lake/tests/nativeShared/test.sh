@@ -51,10 +51,7 @@ for r in $CASES; do
     rows=$((rows + 1))
     if out=$(bash ./row.sh "$r" "$o" 2>&1); then rc=0; else rc=$?; fi
     echo "$out"
-    # the two ways a step can be built always: the tool check (`always built: `) and the arguments the package wrote,
-    # which Lake reports at verbose level. A row that cannot see the second could not fail for the case this release
-    # is about
-    if [ "$rc" = 0 ] && grep -qE 'always built: |built here, and left out of every store' <<< "$out"; then
+    if [ "$rc" = 0 ] && grep -q 'always built: ' <<< "$out"; then
       echo "FAILURE: UNKNOWN: a build of the row built a native step always (no reuse), so the row cannot see a replay"
       rc=1
     fi

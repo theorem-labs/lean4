@@ -16,25 +16,24 @@ source ../common.sh
 export LAKE_CACHE_DIR=
 usage_cutoff_off
 
-test_run build
-test -s .lake/build/c/user.d || { echo "FAILURE: the file the step asked for is missing or empty"; exit 1; }
-grep -q 'knob\.h' .lake/build/c/user.d || {
-  echo "FAILURE: a probe wrote over the file the step asked for"
-  echo "--- what is in it:"; cat .lake/build/c/user.d
-  exit 1; }
+# check FILE WHAT: FILE is there and names the step's header
+check() {
+  test -s "$1" || { echo "FAILURE: $2: the file the step asked for is missing or empty"; exit 1; }
+  grep -q 'knob\.h' "$1" || {
+    echo "FAILURE: $2: a probe wrote over the file the step asked for"
+    echo "--- what is in it:"; cat "$1"
+    exit 1; }
+}
 
-# And after `--no-build`, which finds work: `-MD` and `-MF` are not on Lake's list of native arguments, so the step is
-# built in every build. The identity probes run then too, and must leave the step's file as the compile wrote it
-test_status 3 build --no-build
-test -s .lake/build/c/user.d || { echo "FAILURE: lake build --no-build removed the step's file"; exit 1; }
-grep -q 'knob\.h' .lake/build/c/user.d || {
-  echo "FAILURE: lake build --no-build wrote over the file the step asked for"
-  echo "--- what is in it:"; cat .lake/build/c/user.d
-  exit 1; }
+test_run build
+check .lake/build/c/user.d "first build"
+# A second build runs the identity probes again, also when it compiles nothing, and must leave the step's file as the
+# compile wrote it
+test_run build
+check .lake/build/c/user.d "second build"
 
 # The one-word spelling, which hands the dependency flags to the preprocessor (`-Wp,-MD,<path>`): a probe must drop
-# them there as well and leave the file the compile wrote. That step is built in every build too, since the spelling
-# is on no list of Lake's.
+# them there as well and leave the file the compile wrote.
 CC=${LEAN_CC:-cc}
 if ! "$CC" -Wp,-MD,wp-probe.d -I native/inc -c native/probe.c -o wp-probe.o > /dev/null 2>&1; then
   rm -f wp-probe.d wp-probe.o
@@ -42,17 +41,9 @@ if ! "$CC" -Wp,-MD,wp-probe.d -I native/inc -c native/probe.c -o wp-probe.o > /d
 else
   rm -f wp-probe.d wp-probe.o
   test_run build wp.o
-  test -s .lake/build/c/wp.d || { echo "FAILURE: the file the one-word step asked for is missing or empty"; exit 1; }
-  grep -q 'knob\.h' .lake/build/c/wp.d || {
-    echo "FAILURE: a probe wrote over the file the one-word step asked for"
-    echo "--- what is in it:"; cat .lake/build/c/wp.d
-    exit 1; }
-  test_status 3 build wp.o --no-build
-  test -s .lake/build/c/wp.d || { echo "FAILURE: lake build --no-build removed the one-word step's file"; exit 1; }
-  grep -q 'knob\.h' .lake/build/c/wp.d || {
-    echo "FAILURE: lake build --no-build wrote over the file the one-word step asked for"
-    echo "--- what is in it:"; cat .lake/build/c/wp.d
-    exit 1; }
+  check .lake/build/c/wp.d "one-word spelling, first build"
+  test_run build wp.o
+  check .lake/build/c/wp.d "one-word spelling, second build"
 fi
 
 ./clean.sh

@@ -42,28 +42,18 @@ public def buildLeanSharedLibOfStatic
   staticLibJob.mapM fun staticLib => do
     let args := weakArgs ++ traceArgs
     addPureTrace args "linkArgs"
-    let dynlib := staticLib.withExtension sharedLibExt
-    -- This link keys its arguments itself and does not come through `buildLeanSharedLib`, so the files they read go
-    -- into the trace here (`Internal.addArgInputsTrace`): an `extern_lib`'s `linkArgs` may name a library with `-l`.
-    -- The library this link WRITES is none of them. The arguments are the package's, and a package that links this
-    -- library names its directory with `-L` and its name with `-l`, which find the output of this very link beside
-    -- the static library it is made of. A step that keyed its own output would key the bytes of the build before
-    -- it, and the build that followed, which removes the file before it links, would stop with "changed before the
-    -- link": the first build would pass, the second fail, the third pass.
-    let argFiles ← Internal.nativeArgFiles args (link := true) (known := #[staticLib, dynlib])
-    let argKeys ← Internal.addArgInputsTrace argFiles
     Internal.addLeanSharedLibTrace
     let tools ← Internal.addLeanSharedLibLinkerTrace args
+    let dynlib := staticLib.withExtension sharedLibExt
     let keys ← Internal.addInputKeys #[staticLib]
     let art ← buildArtifactUnlessUpToDate dynlib (ext := sharedLibExt) (restore := true)
-        (reuse := ← Internal.nativeReuseWith tools argFiles) (shared := ← Internal.nativeShared argFiles) do
+        (reuse := ← Internal.nativeReuse tools) do
       let baseArgs :=
         if System.Platform.isOSX then
           #[s!"-Wl,-force_load,{staticLib}"]
         else
           #["-Wl,--whole-archive", staticLib.toString, "-Wl,--no-whole-archive"]
-      Internal.withStableArgInputs argKeys "link" <|
-        Internal.withStableLinkInputs #[staticLib] keys (Internal.linkLeanSharedLib dynlib #[] #[] (baseArgs ++ args))
+      Internal.withStableLinkInputs #[staticLib] keys (Internal.linkLeanSharedLib dynlib #[] #[] (baseArgs ++ args))
     noteNative art #[staticLib] args
     return art.path
 
