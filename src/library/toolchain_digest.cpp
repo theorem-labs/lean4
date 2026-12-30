@@ -192,6 +192,16 @@ std::vector<std::pair<uint64_t, uint64_t>> build_id_ranges(std::string const & d
     return out;
 }
 
+/* The SHA-256 of `n` bytes at `d`, with the low-level calls, which start nothing. OpenSSL 3's one-shot `SHA256()` starts
+OpenSSL: that reads OPENSSL_CONF and registers OpenSSL's exit handler, and where the configuration asks for a provider
+that is missing (`default_properties = fips=yes` with no FIPS provider), `SHA256()` returns NULL and writes nothing. */
+void sha256(unsigned char const * d, size_t n, unsigned char * out) {
+    SHA256_CTX ctx;
+    SHA256_Init(&ctx);
+    SHA256_Update(&ctx, d, n);
+    SHA256_Final(out, &ctx);
+}
+
 /* The SHA-256 of `d` with each of `zero` (sorted) hashed as zeros, as `normalized_sha256` does: a range that starts
 before the end of the last one starts there, an empty one is skipped, and a range past the end of `d` hashes zeros
 for its whole length. */
@@ -275,7 +285,7 @@ extern "C" LEAN_EXPORT obj_res lean_toolchain_file_digests(b_obj_arg path, b_obj
     if (!g.empty() && binary)
         for (size_t i : find_all(data, g)) zero.push_back({i, i + g.size()});
     object * exact = lean_alloc_sarray(1, SHA256_DIGEST_LENGTH, SHA256_DIGEST_LENGTH);
-    SHA256(reinterpret_cast<unsigned char const *>(data.data()), data.size(), lean_sarray_cptr(exact));
+    sha256(reinterpret_cast<unsigned char const *>(data.data()), data.size(), lean_sarray_cptr(exact));
     object * norm = lean_alloc_sarray(1, SHA256_DIGEST_LENGTH, SHA256_DIGEST_LENGTH);
     normalized_hash(data, zero, lean_sarray_cptr(norm));
     object * r = lean_alloc_ctor(0, 2, 0);
@@ -291,7 +301,7 @@ extern "C" LEAN_EXPORT obj_res lean_toolchain_bytes_sha256(b_obj_arg bytes) {
 #ifdef LEAN_EMSCRIPTEN
     lean_internal_panic("lean_toolchain_bytes_sha256 requires OpenSSL");
 #else
-    SHA256(lean_sarray_cptr(bytes), lean_sarray_size(bytes), lean_sarray_cptr(r));
+    sha256(lean_sarray_cptr(bytes), lean_sarray_size(bytes), lean_sarray_cptr(r));
 #endif
     return r;
 }

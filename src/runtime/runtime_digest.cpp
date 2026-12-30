@@ -1185,7 +1185,14 @@ extern "C" LEAN_EXPORT void lean_runtime_digest_startup() {
     std::string text = "lean-runtime-digest 1\n";
     for (auto const & l : lines) text += l.first + "\t" + l.second + "\n";
 #ifndef LEAN_EMSCRIPTEN
-    SHA256(reinterpret_cast<unsigned char const *>(text.data()), text.size(), s.digest);
+    // The low-level calls, as in `sha256_hex`, which start nothing. OpenSSL 3's one-shot `SHA256()` starts OpenSSL: that
+    // reads OPENSSL_CONF and registers OpenSSL's exit handler, and where the configuration asks for a provider that is
+    // missing (`default_properties = fips=yes` with no FIPS provider), `SHA256()` returns NULL and leaves the digest as
+    // it was.
+    SHA256_CTX ctx;
+    SHA256_Init(&ctx);
+    SHA256_Update(&ctx, text.data(), text.size());
+    SHA256_Final(s.digest, &ctx);
 #endif
     s.digest_ok = s.unmatched.empty();
     if (s.digest_ok && reliable && !stamps_out().empty()) {
