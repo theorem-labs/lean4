@@ -26,7 +26,8 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #     LAKE_REMOTE_EXEC_FALLBACK=local, `lake pack`: neither compiles or stores anything (no `local` line, no file under
 #     .lake/build/lib changes); with the setting on, it fails with the reader message. The matrix's F2 cells judge the
 #     setting-off run only as the reference of the setting-on one, so this row asserts the setting off's writes.
-#   daily-COMMAND: the usage store is due for its daily collection and holds a blob that the collection deletes.
+#   daily-COMMAND: the usage store is due for its daily collection and holds a blob that the collection deletes, and no
+#     entry of the tree's modules, which were built with `LAKE_USAGE_KEEP=off`.
 #     COMMAND, a reader that fetches a held file (`env`, `serve`, `pack`) or a run under `--no-build` (`no-build`, and
 #     `shake`, whose check of the default targets is one), leaves every file of the store as it is; the next
 #     `lake build` collects.
@@ -300,7 +301,9 @@ daily_row() (
   fresh_chain "$name"
   store=$(usage_store)
   now=$(date +%s)
-  # Nothing references this blob, and its mark is 8 days old: a collection deletes it
+  # With `LAKE_USAGE_KEEP=off`, a build that takes its results from the service writes no store entry: the row makes the
+  # store. Nothing references this blob, and its mark is 8 days old: a collection deletes it
+  mkdir -p "$store/cas"
   orphan=$(printf '%s' "$name" | sha256sum | cut -d' ' -f1)
   printf '%s' "$name" > "$store/cas/$orphan"
   (cd "$tree" && test_cmd "$LAKE" cache usage-gc --local --now $((now - 8 * 86400)))
