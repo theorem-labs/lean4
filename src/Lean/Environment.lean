@@ -3807,13 +3807,14 @@ private def setImportedEntries (states : Array EnvExtensionState) (mods : Array 
 
 /--
 Variant of `setImportedEntries` for `irBaseExts` that leaves `importedEntries` empty for extensions
-without entries in `mods`, which `getModuleIREntries` accounts for.
+without entries in `mods`, which `getModuleIREntries` accounts for. Only extensions starting with
+index `>= startingAt` are considered.
 -/
-private def setImportedIREntries (states : Array EnvExtensionState) (mods : Array ModuleData) :
-    IO (Array EnvExtensionState) := do
+private def setImportedIREntries (states : Array EnvExtensionState) (mods : Array ModuleData)
+    (startingAt : Nat := 0) : IO (Array EnvExtensionState) := do
   let mut states := states
   let extDescrs ← persistentEnvExtensionsRef.get
-  let extNameIdx ← mkExtNameMap 0
+  let extNameIdx ← mkExtNameMap startingAt
   for h : modIdx in *...mods.size do
     let mod := mods[modIdx]
     for (extName, entries) in mod.entriesRaw do
@@ -3850,7 +3851,8 @@ private def ensureExtensionsArraySize (env : Environment) : IO Environment := do
   let extGens ← EnvExtension.ensureGensArraySize env.base.private.extGens
   return env.modifyCheckedAsync ({ · with extensions := exts, extGens })
 
-private partial def finalizePersistentExtensions (env : Environment) (mods : Array ModuleData) (opts : Options) : IO Environment := do
+private partial def finalizePersistentExtensions (env : Environment) (mods irMods : Array ModuleData)
+    (serverMods? : Option (Array ModuleData)) (opts : Options) : IO Environment := do
   loop 0 env
 where
   loop (i : Nat) (env : Environment) : IO Environment := do
@@ -3910,7 +3912,23 @@ where
         -- This branch is executed when `pExtDescrs[i]` is the extension associated with the `init` attribute, and
         -- a user-defined persistent extension is imported.
         -- Thus, we invoke `setImportedEntries` to update the array `importedEntries` with the entries for the new extensions.
-        env := env.setCheckedSync { env.base.private with extensions := (← setImportedEntries env.base.private.extensions mods prevSize) }
+        let exts := env.base.private.extensions
+        let filled ← setImportedEntries exts mods prevSize
+        let mut irBaseExts := env.base.private.irBaseExts
+        if (← persistentEnvExtensionsRef.get).size > prevSize then
+          -- The interpreter's and the language server's copies (`irBaseExts`, `serverBaseExts`) were made before any
+          -- imported initializer ran, so they get the extensions registered since then too: the initial states that
+          -- `ensureExtensionsArraySize` made above, with the imported entries of the new persistent extensions alone.
+          -- Without them a read of an imported entry of a user-defined extension through either copy is out of range
+          -- (`getModuleIREntries`, `getModuleEntries` at `.server`). Where the server reads the main module data
+          -- (`serverMods? = none`), the new states of `filled` are the ones its copy needs.
+          irBaseExts ← setImportedIREntries (irBaseExts ++ exts.extract irBaseExts.size exts.size) irMods prevSize
+          let server := env.serverBaseExts
+          let serverBaseExts ← match serverMods? with
+            | none => pure (server ++ filled.extract server.size filled.size)
+            | some serverMods => setImportedEntries (server ++ exts.extract server.size exts.size) serverMods prevSize
+          env := { env with serverBaseExts }
+        env := env.setCheckedSync { env.base.private with extensions := filled, irBaseExts }
         -- See comment at `updateEnvAttributesRef`
         env ← updateEnvAttributes env
       loop (i + 1) env
@@ -4487,7 +4505,7 @@ def finalizeImport (s : ImportState) (imports : Array Import) (opts : Options) (
        Safety: There are no concurrent accesses to `env` at this point. -/
     env ← unsafe Runtime.markPersistent env
   if loadExts then
-    env ← finalizePersistentExtensions env moduleData opts
+    env ← finalizePersistentExtensions env moduleData irData (if serverIsMain then none else some serverData) opts
     if leakEnv then
       /- Ensure the final environment including environment extension states is
         marked persistent as documented.
