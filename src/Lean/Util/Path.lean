@@ -142,9 +142,23 @@ invalidates the cache.
 `findOLean` is not called concurrently by Lean itself. If a client does so, calls may overwrite
 each other's entries, so some packages are probed again; every stored root was resolved against
 the search path stored next to it, so results are unaffected.
+
+The keys are deep copies of the package names: a name read from an import list lives in that
+`.olean`'s region, which `withImportModules` frees after use.
 -/
 private builtin_initialize oleanRootCacheRef : IO.Ref (SearchPath × List (Name × FilePath)) ←
   IO.mkRef ([], [])
+
+/--
+A copy of `n` whose string components are new strings (`String.Slice.copy`), so that it holds no
+object of a region; a module name has no number component. It stands in for `Runtime.deepCopy`,
+which this toolchain does not have; Lake copies the names of a region in the same way before it
+frees one (`copyImportName` in `Lake/CLI/Main.lean`).
+-/
+private def deepCopyName : Name → Name
+  | .str p s => .str (deepCopyName p) s.toSlice.copy
+  | .num p i => .num (deepCopyName p) i
+  | .anonymous => .anonymous
 
 /-- Find the compiled `.olean` of a module in the `LEAN_PATH` search path. -/
 partial def findOLean (mod : Name) : IO FilePath := do
@@ -155,7 +169,7 @@ partial def findOLean (mod : Name) : IO FilePath := do
   if let some root := cache.lookup pkg then
     return modToFilePath root mod "olean"
   if let some root ← sp.findRootWithExt "olean" mod then
-    oleanRootCacheRef.set (sp, (pkg, root) :: cache)
+    oleanRootCacheRef.set (sp, (deepCopyName pkg, root) :: cache)
     return modToFilePath root mod "olean"
   else
     let pkg := FilePath.mk <| mod.getRoot.toString (escape := false)
