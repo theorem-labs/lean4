@@ -22,8 +22,13 @@ wrap_base_lake
 # `RESTORE_PLAIN_RUNS` case 9's `cache`, `trace` and `genuine` runs.
 
 # The client's C compiler runs the service's (LAKE_REMOTE_EXEC_CC) as the fake does, with only
-# PATH=$LAKE_REMOTE_EXEC_PATH (as in remoteExecUsagePrecompiled), so that both write the same bytes.
-CLIENT_CC=$(command -v cc)
+# PATH=$LAKE_REMOTE_EXEC_PATH (as in remoteExecUsagePrecompiled), so that both write the same bytes. It is the suite's
+# `LEAN_CC` or, where the suite sets none (a release toolchain), the toolchain's clang with leanc's flags (`toolchain_cc`
+# in ../common.sh), not the `cc` on PATH: Lake reuses a native output only where each tool of its step is machine code or
+# of the toolchain's bundle (`Internal.nativeReuse`), and the `cc` of CI's Nix shell links through a script `ld`, so the
+# plain route pushed no dynamic library of P (case_native_hit)
+CLIENT_CC=$(type -P "${LEAN_CC:-$(toolchain_cc "$W")}")  # not `command -v`, which answers a shell builtin
+HCC=$(host_cc)  # builds the test's own programs (`as_program`): see `host_cc` in ../common.sh
 export LAKE_REMOTE_EXEC_CC=$CLIENT_CC LAKE_REMOTE_EXEC_PATH=/usr/bin:/bin
 if lld=$(command -v ld.lld); then
   LAKE_REMOTE_EXEC_PATH="$(dirname "$lld"):$LAKE_REMOTE_EXEC_PATH"
@@ -34,7 +39,7 @@ fi
 as_program() {
   mv "$1" "$1.sh"
   printf '#include <unistd.h>\nint main(int n, char **v) { (void)n; v[0] = SCRIPT; execv(SCRIPT, v); return 127; }\n' |
-    "$CLIENT_CC" -DSCRIPT="\"$1.sh\"" -x c - -o "$1"
+    "$HCC" -DSCRIPT="\"$1.sh\"" -x c - -o "$1"
 }
 # It keeps TMPDIR, the directory of its own in which Lake asks a driver for its commands (`probeDir`): without it, `gcc`
 # names new temporary files in /tmp in each answer, so no two Lake processes give the compiler one identity, and no
