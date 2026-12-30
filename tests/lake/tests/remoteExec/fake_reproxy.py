@@ -229,6 +229,16 @@ def unauthenticated(tools, path, target):
     return "the token expired"
 
 
+def process_stopped(pid):
+    """Whether every thread of the process `pid` is stopped by a signal (or has ended)."""
+    states = []
+    with contextlib.suppress(OSError):
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            with contextlib.suppress(OSError, IndexError):
+                states.append(task.joinpath("stat").read_text().rsplit(")", 1)[1].split()[0])
+    return bool(states) and all(state in ("T", "t", "Z", "X") for state in states)
+
+
 def call(tools, flags, run):
     """`rewrapper`'s call: `run()` does the action, and its answer counts only if the proxy is there until its end."""
     path = socket_path(flags)
@@ -281,7 +291,12 @@ def call(tools, flags, run):
         if flags["command_id"] == os.environ.get("FAKE_PROXY_STOP_ON"):
             with contextlib.suppress(FileExistsError):
                 (tools / "stopped").touch(exist_ok=False)
-                os.kill(int(Path(f"{path}.pid").read_text()), signal.SIGSTOP)
+                pid = int(Path(f"{path}.pid").read_text())
+                os.kill(pid, signal.SIGSTOP)
+                # `kill` returns before every thread of the proxy has stopped, and one that still runs would answer
+                until = time.monotonic() + 5
+                while not process_stopped(pid) and time.monotonic() < until:
+                    time.sleep(0.01)
         # `rewrapper` writes the action's log from the proxy's answer, so there is none before it
         log = Path(flags["action_log"])
         text = log.read_text() if log.exists() else None
