@@ -45,6 +45,13 @@ needs = ["Lake"]
 supportInterpreter = true
 
 [[lean_exe]]
+name = "outputParts"
+root = "OutputParts"
+srcDir = "../../tests/lake/tests/moduleOutputParts"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
 name = "untracedRetrace"
 root = "UntracedRetrace"
 srcDir = "../../tests/lake/tests/remoteExecLazyReaders"
