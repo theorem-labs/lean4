@@ -1105,7 +1105,7 @@ case_push_unmeasured() {
   # exits with an error, while the compiles still succeed. The same build without the preload (the control) publishes
   # each kind, so each count below can see what it counts.
   local probe counts cc lib="$WORK_DIR/libmemfdmap.so"
-  cc=$(command -v cc || command -v gcc || command -v clang || echo "$(lean --print-prefix)/bin/clang")
+  cc=$(host_cc)  # not the bare bundled clang, which finds no stddef.h: see `host_cc` in ../common.sh
   printf '%s\n' '#define _GNU_SOURCE' '#include <sys/mman.h>' '#include <unistd.h>' \
     '__attribute__((constructor)) static void map_memfd(void) {' \
     '  int fd = memfd_create("lake-test-unmeasured", 0);' \

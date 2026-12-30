@@ -103,7 +103,8 @@ check rewritten-B "$(entry_of T.B)" entry
 check rewritten-store "$(said rewritten 'usage store cannot be written')" 0
 
 row saved
-test_cmd "${CC:-cc}" -shared -fPIC -o "$W/interpose.so" ../usageKeepPush/Interpose.c -ldl
+HCC=$(host_cc)  # in a command substitution the shell would run an empty name instead of stopping
+test_cmd "$HCC" -shared -fPIC -o "$W/interpose.so" ../usageKeepPush/Interpose.c -ldl
 ref="$W/saved-ref"
 make_chain "$ref"
 LAKE_ARTIFACT_CACHE=true LAKE_CACHE_DIR="$W/saved-ref-cache" FAKE_CAS="$W/saved-ref-cas" LAKE_TEST_HOLD_ENTRY= \

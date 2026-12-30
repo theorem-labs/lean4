@@ -16,7 +16,7 @@ unset LAKE_NO_BUILD_LOCK LAKE_REMOTE_EXEC LAKE_REMOTE_CACHE LAKE_ARTIFACT_CACHE 
 unset NATIVE_EXTRA FAULT_PATH FAULT_DONE PROBE_PART PROBE_OPEN PROBE_READ PROBE_UNLOCK PROBE_COUNT PROBE_ARM
 unset PROBE_READY PROBE_RELEASE OBJ_VERSION
 export HOLD_DIR=$G LAKE_CACHE_DIR=$PWD/cache
-REAL_CC=${LEAN_CC:-$(lean --print-prefix)/bin/clang}
+REAL_CC=${LEAN_CC:-$(toolchain_cc "$G")}  # not the bare bundled clang: see `toolchain_cc` in ../common.sh
 REAL_AR=${LEAN_AR:-$(lean --print-prefix)/bin/llvm-ar}
 # The tool is `work/hold-tool`, which runs `hold-tool.sh` (see test.sh)
 export REAL_CC REAL_AR LEAN_CC=$W/hold-tool LEAN_AR=$W/hold-tool LAKE_CC_ENV=REAL_CC,REAL_AR,HOLD_DIR

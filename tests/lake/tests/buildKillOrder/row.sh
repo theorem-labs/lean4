@@ -10,7 +10,7 @@ G=$(mktemp -d "${TMPDIR:-/tmp}/lake-buildKillOrder-XXXXXX")
 trap 'touch "$G/release"; sleep 1; rm -rf "$G"' EXIT
 unset LAKE_NO_BUILD_LOCK
 export KILL_GATE=$G KILLCC_DIR=$G
-REAL_CC=${LEAN_CC:-$(lean --print-prefix)/bin/clang}
+REAL_CC=${LEAN_CC:-$(toolchain_cc "$G")}  # not the bare bundled clang: see `toolchain_cc` in ../common.sh
 export REAL_CC LEAN_CC=$HERE/kill-cc.sh LAKE_CC_ENV=REAL_CC,KILLCC_DIR
 REAL_TAR=$(command -v tar)
 export REAL_TAR

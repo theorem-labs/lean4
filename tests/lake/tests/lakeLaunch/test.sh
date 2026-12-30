@@ -7,7 +7,7 @@ source ../common.sh
 TEST_DIR="$(norm_path "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)")"
 ROOT="$(cd -- "$TEST_DIR/../../../.." && pwd)"
 SOURCE="$ROOT/src/lake/launcher/lake-launch.c"
-CC="${CC:-cc}"
+CC="$(host_cc)"  # not `$CC`: see `host_cc` in ../common.sh
 WORK="$TEST_DIR/work"; mkdir -p "$WORK"
 test_cmd "$CC" -static -O2 -o "$WORK/lake-launch" "$SOURCE"
 export LAKE_REMOTE_EXEC_STATIC_LAUNCHER="$WORK/lake-launch"

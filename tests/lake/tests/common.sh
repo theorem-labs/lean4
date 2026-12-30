@@ -61,6 +61,80 @@ else
 fi
 norm_dirname() { norm_path "$(dirname -- "$1")";  }
 
+# The bundled clang finds its own headers only with leanc's internal flags (`--sysroot ROOT -nostdinc -isystem
+# ROOT/include/clang`, written by script/prepare-llvm-linux.sh), and Lake adds those only to a compiler that it chose
+# itself (`withInternalCc` in Lake.Config.InstallPath). A compiler from `LEAN_CC` is a custom one and gets none, and the
+# suite puts the toolchain's `bin` first on `PATH` (tests/CMakeLists.txt), so `$CC=clang`, which a Nix shell sets, also
+# names the bundled clang. Run bare, it stops at `'stddef.h' file not found`; that failed five tests of the
+# v4.36-machcsl-r27.5 release on x86-64 and aarch64. The two helpers below are the two ways out.
+
+# host_cc -- a C compiler for the test's own programs (interposers, fake tools, `lake-launch`): `HOST_CC` if the caller
+# set one, else the first `cc`, then `gcc`, then `clang` on `PATH` that lies outside the toolchain. `ccIdentity` has
+# used plain `cc` for the same reason.
+host_cc() {
+  if [ -n "${HOST_CC:-}" ]; then echo "$HOST_CC"; return 0; fi
+  local prefix c p r
+  prefix=$(lean --print-prefix) || return 1
+  [ -n "$prefix" ] || { echo "host_cc: lean --print-prefix printed nothing, so no compiler can be told from the toolchain's" >&2; return 1; }
+  # links resolved on both sides, so that a `cc` that links into the toolchain counts as the toolchain's
+  prefix=$(norm_path "$(realpath -- "$prefix" 2> /dev/null || echo "$prefix")")
+  for c in cc gcc clang; do
+    while IFS= read -r p; do
+      r=$(norm_path "$(realpath -- "$p" 2> /dev/null || echo "$p")")
+      case $r in "$prefix"/*) continue ;; esac
+      norm_path "$p"; return 0
+    done < <(type -aP "$c")
+  done
+  echo "host_cc: no cc, gcc or clang on PATH outside the toolchain at $prefix" >&2
+  return 1
+}
+
+# toolchain_cc DIR -- writes `DIR/toolchain-cc` and prints its path: the toolchain's clang run as Lake runs it when Lake
+# chooses it, with leanc's internal flags as `internalCc.lean` reads them from the toolchain: the compile flags on a
+# command that has `-c` or `-E`, else the link flags right after Lake's `-L <toolchain>/lib/lean`, where `withInternalCc` puts
+# them (at the end if that pair is absent). The real compiler of a row that gives Lake a `LEAN_CC` wrapper of its own.
+toolchain_cc() {
+  local d=$1 prefix out line cc
+  local -a cflags=() lflags=()
+  prefix=$(lean --print-prefix) || return 1
+  [ -n "$prefix" ] || { echo "toolchain_cc: lean --print-prefix printed nothing" >&2; return 1; }
+  # `leanCcExe`: `bin/clang`, with the platform's executable extension
+  cc=$prefix/bin/clang
+  [ -e "$cc" ] || cc=$cc.exe
+  [ -e "$cc" ] || { echo "toolchain_cc: the toolchain at $prefix bundles no clang" >&2; return 1; }
+  out=$(lean --run "$LAKE_TESTS_DIR/internalCc.lean" "$prefix") ||
+    { echo "toolchain_cc: lean --run internalCc.lean failed" >&2; return 1; }
+  while IFS= read -r line; do
+    case $line in
+      "c "*) cflags+=("${line#c }") ;;
+      "l "*) lflags+=("${line#l }") ;;
+    esac
+  done <<< "$out"
+  {
+    echo '#!/usr/bin/env bash'
+    echo "# Written by toolchain_cc (tests/lake/tests/common.sh): the toolchain's clang with leanc's internal flags"
+    printf 'cc=%q lib=%q\n' "$cc" "$prefix/lib/lean"
+    # `printf '%q '` with no argument still prints `''`, which would be one empty argument to clang
+    printf 'cflags=(%s)\n' "$(for f in ${cflags[@]+"${cflags[@]}"}; do printf '%q ' "$f"; done)"
+    printf 'lflags=(%s)\n' "$(for f in ${lflags[@]+"${lflags[@]}"}; do printf '%q ' "$f"; done)"
+    cat << 'EOF'
+# `-c` is a compile; `-E` is one of Lake's identity probes (`cc <args> -E -v -x c -`, `cc <args> -dM -E -x c -`,
+# Lake.Build.CcIdentity), which reads the compiler's own search list and macros and so needs the same flags
+for a in "$@"; do case $a in -c|-E) exec "$cc" "${cflags[@]}" "$@" ;; esac; done
+args=() prev='' put=''
+for a in "$@"; do
+  args+=("$a")
+  if [ -z "$put" ] && [ "$prev" = -L ] && [ "$a" = "$lib" ]; then args+=("${lflags[@]}"); put=1; fi
+  prev=$a
+done
+[ -n "$put" ] || args+=("${lflags[@]}")
+exec "$cc" "${args[@]}"
+EOF
+  } > "$d/toolchain-cc"
+  chmod +x "$d/toolchain-cc"
+  echo "$d/toolchain-cc"
+}
+
 # hold_eval NAME -- a line of Lean that holds the compile of the module it is in, after the header has loaded the
 # imports, while the build sets `LAKE_TEST_HOLD_AFTER=lake-test-hold-NAME=GATE` and GATE does not exist; `lean` first
 # appends its process ID to `GATE.waiting` (see `LEAN_TEST_HOLD_AFTER` in the runtime). The line asks whether a file
