@@ -145,7 +145,7 @@ run_rows() {
 
 ALL_GROUPS="policy base lines timeout probe native digests session nativetools"
 selected=${REMOTE_EXEC_CASES:-$ALL_GROUPS}
-failed=0
+failed=0 passed=0 skipped=0
 for g in ${selected//,/ }; do
   file="cases/$g.sh"; [ "$g" != base ] || file=test.sh
   case " $ALL_GROUPS " in *" $g "*) ;; *) echo "group $g: unknown"; failed=1; continue ;; esac
@@ -172,10 +172,20 @@ for g in ${selected//,/ }; do
   set -e
   if [ "$rc" = 0 ]; then
     echo "group $g: pass"
+    passed=$((passed + 1))
+  elif [ "$rc" = 77 ] && [ ! -s "$GROUP_FAIL" ]; then
+    # Without the pinned fixture `lake_test_native_env` exits 77 (the SKIPPED line above names what is missing). Only
+    # a group's Go-test rows need it, and each group runs them last, so the rows before them have passed. A command
+    # that fails with status 77 runs the ERR trap, which names it in GROUP_FAIL: that is a failure
+    echo "group $g: Go-test rows SKIPPED; the rows before them, if any, passed"
+    skipped=$((skipped + 1))
   else
     where=$(cat "$GROUP_FAIL" 2> /dev/null || true)
     echo "group $g: fail at ${where:-$file:?}"
     failed=1
   fi
 done
+echo "groups: $passed passed, $skipped with their Go-test rows skipped$([ "$failed" = 0 ] || echo ', at least one failed')"
+# Where no group passed and one skipped, no group may have run a row: ctest's skip, not a pass
+if [ "$failed" = 0 ] && [ "$passed" = 0 ] && [ "$skipped" -gt 0 ]; then exit 77; fi
 exit "$failed"
