@@ -443,14 +443,10 @@ def IdentityMemo.task [BEq κ] [Hashable κ]
     | none => (none, m.insert key new)
   if let some task := task? then
     return task
-  discard <| BaseIO.asTask (prio := .dedicated) do
-    let r ← compute.run
-    -- A failure is not remembered. One probe that could not answer — a time limit, a compiler that could not start —
-    -- would otherwise stand for the rest of this process: every later step with those arguments would be built, kept
-    -- out of every store and asked of no service. The key goes before the answer is given, so that a caller which
-    -- wakes on the error and asks again starts a new probe.
-    if r matches .error _ then memo.modify (·.erase key)
-    promise.resolve r
+  -- A failure stands for the rest of this process, as a result does. A compiler that never answers then costs one time
+  -- limit (`ccLookupTimeLimitMs`) for each key. If each later step asked again, each would wait the whole limit, and a
+  -- build with such a compiler would take that limit once for each native step.
+  discard <| BaseIO.asTask (prio := .dedicated) do promise.resolve (← compute.run)
   return new
 
 builtin_initialize programMemo : IdentityMemo (String × Bool) ← IO.mkRef {}
