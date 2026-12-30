@@ -246,6 +246,18 @@ edit() {
   esac
 }
 
+# A panic prints a backtrace unless LEAN_BACKTRACE=0. In a release toolchain (libc++ and libunwind linked statically),
+# glibc's backtrace() then loads libgcc_s.so.1 by search, and the toolchain's own lib/libgcc_s.so.1 leaves that search
+# unexplained, so a compile that panics gets no key. The cases read the panic's message only: compiles get
+# LEAN_BACKTRACE=0, which their keys hold (LAKE_LEAN_ENV). The message still comes, before where the backtrace was.
+export LAKE_LEAN_ENV=LEAN_BACKTRACE LEAN_BACKTRACE=0
 . "$here/../usageCutoffExtPolicy/harness.sh"
 # shellcheck disable=SC2086
 run_all $CASES
+# A panic that no case plants fails the test: with no backtrace, a compile that panics gets a key as any other does.
+# Every build's output is here, in work/
+unplanned=$(cat -- *.out 2> /dev/null | grep -E 'PANIC' | grep -v 'PANIC-SEEN' | sort -u | head -n 5 || :)
+if [ -n "$unplanned" ]; then
+  echo "SUMMARY: FAIL: a panic that no case plants: $unplanned"
+  exit 1
+fi
