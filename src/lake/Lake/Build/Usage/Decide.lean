@@ -278,6 +278,27 @@ def Memo.loadContrib (m : Memo) (path : FilePath) : DecideM LoadedContrib := do
       return {head, sha256 := d.sha256, path}
   m.contribLock.atomically (m := DecideM) (m.loadContribOnce path)
 
+/--
+What a decision or a self-check reads of the memo for each closure module's record (`Memo.loadContrib`), read once at
+its start rather than once for each module. Many jobs read the two maps at once, and a read of a reference that threads
+share takes the value out and puts it back, so readers spin on one another (`lean_st_ref_get`): in a cached layered build
+of 3,421 modules on 16 threads, 13 ms of Lake's CPU for each module. An entry of the view answers only for a file whose
+stamp now is the one it was read under (`FileMemo.findIn?`), so a record changed since it was read is read again, as
+without a view; one first read after the view was taken is looked up in the memo itself (`Memo.loadContrib`).
+-/
+public structure MemoView where
+  digests : PersistentHashMap String FileDigest
+  heads : PersistentHashMap String ContribHead
+
+public def Memo.view (m : Memo) : BaseIO MemoView :=
+  return {digests := ← m.files.digests.get, heads := ← m.heads.get}
+
+/-- The workspace record at `path` as `view` holds it, if the file there now has the stamp it was read under: a file
+that is gone, or changed since it was read, is not answered. -/
+public def MemoView.loaded? (view : MemoView) (path : FilePath) : BaseIO (Option LoadedContrib) := do
+  let some d ← FileMemo.findIn? view.digests path | return none
+  return (view.heads.find? d.sha256.hex).map fun head => {head, sha256 := d.sha256, path}
+
 /-- The header of a toolchain module's record at `path`, which the admitted manifest lists with SHA-256 `sha256`; read
 once per build (`Memo.heads`), most often by the setup that named the module (`Memo.toolchainModule?`). Only the
 header's bytes are read, and they are not hashed: the admission compared the file's stamp with the one its bytes were
@@ -533,9 +554,13 @@ entry, or a workspace module whose entry names no record, has none to bind (`bin
 gives `incomplete-closure` (C1 R2): no question about it can be answered, so none holds and nothing is kept over it,
 where taking it as contributing nothing would let a question it answers hold. A workspace record that the compile is
 handed by service digest (`DecideFiles.heldContrib`) must be the one its producer action output: one whose evidence is
-unavailable gives `held-records` naming its module, and one that is not here, or not those bytes, cannot stand for it. -/
+unavailable gives `held-records` naming its module, and one that is not here, or not those bytes, cannot stand for it.
+With `view?` (`Memo.view`, taken by the caller once), a record is first looked up there: a workspace module's only under
+its file's stamp now, so a record gone or changed since it was read is read again, and a toolchain module's by its path,
+as `Memo.loadToolchain` does. A held workspace record found so is there, its stamp just read, and is not looked for
+again. -/
 public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref (Option Reason))
-    (files : DecideFiles := .disk) : ContribSource :=
+    (files : DecideFiles := .disk) (view? : Option MemoView := none) : ContribSource :=
   fun m => do
     let refuseWith {α : Type} (r : Reason) : IO α := do
       failure.set (some r)
@@ -552,11 +577,20 @@ public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref 
         {rule := .incompleteClosure, provider? := m,
          detail := s!"the toolchain has no contribution record of {m}, so no question about it can hold"}
       else {rule := .binding, provider? := m, detail := s!"importArts names no record of {m}"}
+    let toolchain := arts.origin? == some .toolchain
+    let viewed? : Option LoadedContrib ← match view? with
+      | none => pure none
+      | some view =>
+        if !toolchain then view.loaded? path
+        else match spec.contribDigests.find? m, view.heads.find? path.toString with
+          | some sha256, some head => pure (some {head, sha256, path})
+          | _, _ => pure none
     if let some sha256 := want? then
-      unless ← path.pathExists do
+      unless (viewed?.isSome && !toolchain) || (← path.pathExists) do
         let detail := s!"the record {sha256.hex} of {m}, which its producer action output on the build service, is not at {path}"
         refuseWith {rule := .heldRecords, provider? := m, detail}
-    let load : DecideM LoadedContrib := if arts.origin? != some .toolchain then store.memo.loadContrib path else
+    let load : DecideM LoadedContrib := if let some loaded := viewed? then pure loaded else
+      if !toolchain then store.memo.loadContrib path else
       match spec.contribDigests.find? m with
       | some sha256 => store.memo.loadToolchain path sha256
       | none => refuse {rule := .binding, provider? := m, detail := s!"no producer recorded {m}'s record"}

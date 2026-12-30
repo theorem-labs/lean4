@@ -1302,6 +1302,36 @@ def main : IO UInt32 := do
     let names (v : Verdict) := match v with | .compile r => (r.render.splitOn "Tc.W").length > 1 | .keep _ => false
     check failures (ruleOf vl == "binding" && ruleOf vb == "binding" && names vb)
       s!"by name: an import the toolchain does not have refuses (binding, naming it), got {ruleOf vl} and {ruleOf vb}"
+  -- a held record (`DecideFiles.heldContrib`) looked up in a self-check's view of the memo (`Memo.view`) gets the
+  -- answer it gets without one: the record, while it is there; `held-records`, once it is gone after the view was
+  -- taken. With the view, the record's existence is not looked for again only when the view's stamp check just found it
+  IO.FS.withTempDir fun dir => do
+    let w ← mkWorld dir
+    let record := dir / "A.qcontrib"
+    let sha := sha256Bytes (← IO.FS.readBinFile record)
+    -- the memo keeps a record's digests only once its stamp has settled
+    for _ in [0:300] do
+      if (← Lean.ModuleUsage.readFileStamped record).2.isSome then break
+      IO.sleep 20
+    let files : DecideFiles := {DecideFiles.disk with
+      heldContrib := fun m => if m == `A then some (.service sha 1) else none}
+    let outcome (view? : Option MemoView) : IO String := do
+      let failure ← IO.mkRef none
+      match ← (contribSource w.spec w.store failure files (view? := view?) `A).toBaseIO with
+      | .ok l => return s!"loaded {l.sha256.hex}"
+      | .error _ => return s!"refused {((← failure.get).map (·.rule.label)).getD "without a reason"}"
+    let plain ← outcome none
+    let view ← w.store.memo.view
+    let hit ← view.loaded? record
+    let viewed ← outcome (some view)
+    check failures (plain == s!"loaded {sha.hex}" && hit.isSome && viewed == plain)
+      s!"a held record, without and with the view (which holds it: {hit.isSome}): the record, got {plain} and {viewed}"
+    IO.FS.removeFile record
+    let viewedGone ← outcome (some view)
+    let plainGone ← outcome none
+    check failures (viewedGone == "refused held-records" && plainGone == viewedGone)
+      s!"a held record gone after the view was taken: held-records with and without the view, got {viewedGone} and \
+        {plainGone}"
   let fs ← failures.get
   if fs.isEmpty then
     IO.println "usageAnswer decide: all checks passed"

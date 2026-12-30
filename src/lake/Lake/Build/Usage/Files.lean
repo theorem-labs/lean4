@@ -54,11 +54,18 @@ public structure FileMemo where
 public def FileMemo.new : BaseIO FileMemo :=
   return {digests := ← IO.mkRef {}, locks := ← IO.mkRef {}}
 
-/-- What is held of the file at `path`, if the file there now is the one that was read. -/
-public def FileMemo.find? (m : FileMemo) (path : FilePath) : BaseIO (Option FileDigest) := do
-  let some d := (← m.digests.get).find? path.toString | return none
+/-- What `digests`, a value of `FileMemo.digests` read before, holds of the file at `path`, if the file there now is the
+one that was read: the file's stamp is compared now, so a file changed since it was read is not answered from `digests`,
+however old the map is. A file read after `digests` was taken is not in it. -/
+public def FileMemo.findIn? (digests : PersistentHashMap String FileDigest) (path : FilePath) :
+    BaseIO (Option FileDigest) := do
+  let some d := digests.find? path.toString | return none
   let .ok (some now) ← (fileStamp path).toBaseIO | return none
   return if now == d.stamp then some d else none
+
+/-- What is held of the file at `path`, if the file there now is the one that was read. -/
+public def FileMemo.find? (m : FileMemo) (path : FilePath) : BaseIO (Option FileDigest) := do
+  FileMemo.findIn? (← m.digests.get) path
 
 /-- `act`, which reads the file at `path`, while no other job does. -/
 def FileMemo.reading (m : FileMemo) (path : FilePath) (act : IO α) : IO α := do

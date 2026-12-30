@@ -83,9 +83,11 @@ public def SelfCheck.run (admission : Except (FilePath × String) Admission) (sp
     | .error reason => return .error reason
   let failure ← IO.mkRef none
   let seen ← IO.mkRef ({} : Std.HashMap Name LoadedContrib)
-  let contrib (spec : CompileSpec) : ContribSource :=
-    ContribSource.once (contribSource spec store failure files) seen
   spec.preload store adm
+  -- The memo as the preload left it, read once for the whole closure rather than once for each module (`Memo.view`).
+  let view ← store.memo.view
+  let contrib (spec : CompileSpec) : ContribSource :=
+    ContribSource.once (contribSource spec store failure files (view? := some view)) seen
   let (spec, closure) ← match ← (spec.closure store.memo adm.root adm.exact? contrib).toBaseIO with
     | .ok r => pure r
     | .error e => return .error ((← failure.get).getD {rule := .binding, detail := toString e})

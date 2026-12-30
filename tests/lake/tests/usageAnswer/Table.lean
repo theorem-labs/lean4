@@ -116,7 +116,7 @@ def Fixture.build (f : Fixture) : IO Store := do
 /-- Where the build of `store` gets the records from. -/
 def Fixture.source (f : Fixture) (store : Store) (spec : CompileSpec) : ContribSource := fun m => do
   if let some loaded := f.own[m]? then return loaded
-  contribSource spec store (← IO.mkRef none) .disk m
+  contribSource spec store (← IO.mkRef none) .disk none m
 
 /-- The closure of `spec` in the build of `store`. -/
 def Fixture.closure (f : Fixture) (store : Store) (spec : CompileSpec) : IO (Except String Closure) := do
