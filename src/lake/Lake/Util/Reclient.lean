@@ -136,6 +136,16 @@ def noteAccepted (proxy : FilePath) : IO Unit := do
   unless ← wasAccepted proxy do
     discard <| (IO.FS.writeFile (proxy / "accepted") "").toBaseIO
 
+/-- The code of the first gRPC status in `message`, as Go writes it (`rpc error: code = X desc = …`): the `X` of the first
+`code = X desc =`, if it is a word. The call's own status begins the text; a code later in it, in the description, is
+part of a path or of another message, not the call's. -/
+public def statusCode? (message : String) : Option String :=
+  match (message.splitOn "code = ")[1]? with
+  | none => none
+  | some rest =>
+    let code := (rest.splitOn " desc =").headD ""
+    if code == rest || code.isEmpty || !code.all Char.isAlpha then none else some code
+
 /-- Whether `rewrapper` found no proxy, by its message on standard error: no socket, none that listens, or one that
 ended during the call. -/
 public def proxyGone (stderr : String) : Bool :=
@@ -862,8 +872,11 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
     let text := output.stderr ++ (actionLog.toOption.map (·.message)).getD ""
     if text.contains "no such file or directory" then
       return virtualDigests.filterMap fun (p, d) => if text.contains p then some d else none
-    -- The remote execution API names a lost input in a `MISSING` violation of a failed precondition
-    if text.contains "NOT_FOUND" || text.contains "MISSING" then
+    -- The remote execution API names a lost input in a `MISSING` violation of a failed precondition. Go writes the code
+    -- `NOT_FOUND` as `NotFound` in the service's status, which only the action log's `REMOTE_ERROR` message holds, at its
+    -- start (`statusCode?`)
+    let status := (actionLog.toOption.filter (·.status == "REMOTE_ERROR") |>.map (·.message)).getD ""
+    if text.contains "NOT_FOUND" || statusCode? status == some "NotFound" || text.contains "MISSING" then
       return virtualDigests.filterMap fun (_, d) => if text.contains d.hash then some d else none
     return #[]
   -- The call's root goes when it returns: what came with the run moves out of it, without a copy

@@ -6968,6 +6968,7 @@ def Module.auditRequest (mod : Module) (presetup : ModulePreSetup) (s : RemoteSe
     | .ok (params, _) => pure params
     | .error (.failed why) => return .error why
     | .error (.runtime why) => return .error why
+    | .error (.service why) => return .error why
     | .error (.unavailable _ why) => return .error why
   let made ← request.get
   let some spec := made.spec? | return .error "the request of its compile has no COMPILE.json"
@@ -7462,6 +7463,11 @@ def Module.fetchRemote (mod : Module) (presetup : ModulePreSetup) (keyPin? : Opt
       | .ok pin => return .ok pin
       | .error (.unavailable epoch why) => remoteUnavailable s line.outcome attempt pos epoch why
       | .error (.failed why) | .error (.runtime why) => return .error why
+      -- A worker did not find an input of the runtime probe, also at its last send: the job fails for the service (exit
+      -- code 75)
+      | .error (.service why) => do
+        recordUnavailableFailure
+        return .error why
   -- One build action of the module on the service, with the key `presetup` makes and the runtime requirement `req`
   -- (`RuntimeRequirement`): only a result with the right to be recorded (`RemoteBuild.recordable?`, a pinned
   -- compile's) gets a saved trace and a Lake cache mapping. `setup?` is the setup of the decision, if it read one, as for a

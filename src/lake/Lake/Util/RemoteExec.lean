@@ -58,6 +58,10 @@ public structure Error where
   kills : Array Kill := #[]
   /-- After such a kill, the class of worker memory at which the same action should start the next time. -/
   memory : String := ""
+  /-- Whether the service's own status of the call, the action log's `REMOTE_ERROR` message, says that the service or its
+  worker did not find an input of the action (`inputNotFound`): the service gave no result of it, and Lake sends it again
+  (`runPreparedAction`). -/
+  inputLost : Bool := false
   deriving Inhabited
 
 /-- Whether the service ran the action and it failed there: past its deadline, or for lack of memory. -/
@@ -175,6 +179,28 @@ def errorCode (message : String) : ErrorCode :=
   else if message.contains "InvalidArgument" || message.contains "FailedPrecondition" then .invalid
   else .internal
 
+/--
+Whether `message`, the service's status of a call as the action log's `REMOTE_ERROR` message holds it (never the action's
+streams), says that the service or its worker did not find an input of the action. Its first code (`statusCode?`) is
+`FAILED_PRECONDITION` or `NOT_FOUND`, and its description, the text after that code, holds either a `MISSING` violation
+(the service's own check of the inputs, which names each blob) or Buildbarn's words for a blob that its store does not
+hold while a worker lays out the inputs: `Object not found` (the store), `Failed to replicate blob` (a copy between its
+stores), `Failed to initialize directory` (a worker's virtual input root) or `Failed to obtain input` (a worker's input
+root on disk). A description that begins with `Failed to store` is about the outputs of a command that ran, not about
+its inputs. `rewrapper`'s proxy asked the store about each input of the call, Directory messages included, and uploads
+each one that the store lacks; a store's existence cache can still answer for a blob that the store no longer holds,
+until the entry expires (`runPreparedAction`). A code or such words later in the text, in a path or in the text of
+another error, are not the call's status.
+-/
+def inputNotFound (message : String) : Bool :=
+  match statusCode? message with
+  | some "FailedPrecondition" | some "NotFound" =>
+    let desc := (" desc =".intercalate ((message.splitOn " desc =").drop 1)).trimAscii.copy
+    !desc.startsWith "Failed to store" &&
+      ["MISSING", "Object not found", "Failed to replicate blob", "Failed to initialize directory",
+        "Failed to obtain input"].any fun words => desc.contains words
+  | _ => false
+
 /-- The varint of the protobuf wire format at `i` of `b`, and the position after it. -/
 def varint? (b : ByteArray) (i : Nat) : Option (Nat × Nat) := do
   let mut n := 0
@@ -281,9 +307,13 @@ def answerOf (proxy : Reclient) (r : ReclientResult) (lost? : Option ReclientLog
     else
       let message := if log.message.isEmpty then r.output.stderr else log.message
       some (if r.missing.isEmpty then errorCode message else .unavailable, message)
+  -- The service's own status of the call is the action log's `REMOTE_ERROR` message, never the action's streams. A lost
+  -- input that the request names by digest has its own recovery (`missing`)
+  let inputLost := log.status == "REMOTE_ERROR" && !log.message.isEmpty && r.missing.isEmpty &&
+    inputNotFound log.message
   if let some (code, message) := failure? then
     return .error {
-      code, message, missing := r.missing
+      code, message, missing := r.missing, inputLost
       action? := if log.action.isEmpty then none else some log.action
       stdoutDigest? := log.stdoutDigest?
       stderrDigest? := log.stderrDigest?
@@ -512,7 +542,8 @@ inductive Workers
   | answer
   /-- No worker of the class takes an action, and how Lake knows. -/
   | none (why : String)
-  /-- The service did not answer, or the question did not reach it, which says nothing of the class. -/
+  /-- The service did not answer, the question did not reach it, or the service lost an input of the question
+  (`Error.inputLost`), which says nothing of the class. -/
   | unavailable (e : Error)
   deriving Inhabited
 
@@ -544,6 +575,9 @@ def askWorkers (cfg : ClientConfig) (memory : String) (request : Json) : BaseIO 
     | .error e =>
       -- A fault on this machine is not the service's refusal
       if e.codeText == "request" || e.message.contains noActionLog then
+        return .unavailable e
+      -- The caller's request goes out again for it (`runPreparedAction`), and a new question with it
+      if e.inputLost then
         return .unavailable e
       if e.noWorkers then
         return .none s!"The service has no worker of class {memory} for this toolchain: {e.message.trimAscii.copy}"

@@ -342,8 +342,8 @@ public def fallbackResult : BaseIO String := do
   return if (← remoteDecision?) matches some (.toolchainMismatch _) then "toolchain-mismatch" else "local"
 
 /-- Records one job (a module's, a C object's or a shared library's) that failed because the service
-was unavailable under `fail`, or its toolchain mismatched under `wait` or `fail` (for exit code 75,
-`Lake.finalizeBuild`). -/
+was unavailable under `fail`, did not find an input of an action also at the action's last send (`withInputLossResend`),
+or its toolchain mismatched under `wait` or `fail` (for exit code 75, `Lake.finalizeBuild`). -/
 public def recordUnavailableFailure : JobM Unit := do
   (← (·.remoteStats) <$> getBuildContext).modify (·.addUnavailableFailure)
 
@@ -878,6 +878,73 @@ public def runAction [MonadWaitTask m] (s : RemoteSession) (epoch : Nat) (params
     if noteOutage then noteClientError s epoch lost r
     return r
 
+/-- The end of the current shared wait for inputs that the service lost (`inputLossWait`), in `IO.monoMsNow`
+milliseconds, with the task that sleeps until then. -/
+builtin_initialize inputLossWaitRef : Std.Mutex (Option (Nat × Task Unit)) ← Std.Mutex.new none
+
+/-- Sleeps until `deadline`, in `IO.monoMsNow` milliseconds, a second at most at a time, and no longer once the build is
+canceled (`tk?`). -/
+def sleepUntil (deadline : Nat) (tk? : Option IO.CancelToken) : BaseIO Unit := do
+  repeat
+    let now ← IO.monoMsNow
+    if deadline ≤ now then break
+    if let some tk := tk? then
+      if ← tk.isSet then break
+    IO.sleep (min 1000 (deadline - now)).toUInt32
+
+/--
+The task of the shared wait (`withInputLossResend`) of a request whose first answer that it lost an input came at
+`since`, in `IO.monoMsNow` milliseconds: the wait ends no earlier than `secs` seconds after `since`. A request takes the
+wait that runs when that one ends no earlier than the request needs; else a new wait starts, until the next whole five
+seconds after the request's end, so that the requests that lost inputs at about one time share one wait. When no wait
+runs, the build says so in one line, with `target`, the request that starts it.
+-/
+def inputLossWait (target : String) (since secs : Nat) (tk? : Option IO.CancelToken) : BaseIO (Task Unit) :=
+  inputLossWaitRef.atomically (m := BaseIO) do
+    let wanted := since + secs * 1000
+    let current ← get
+    if let some (deadline, task) := current then
+      if wanted ≤ deadline then return task
+    let now ← IO.monoMsNow
+    unless current.any (fun w => decide (now < w.1)) do
+      -- Not in the job's log, as `noteMemory`'s line: the action says itself why it fails, if it does
+      eprintInfoProcess s!"info: {target}: a worker of the build service did not find an input of the action, also \
+        when sent again, so it, and each action that fails so, goes out again {secs} seconds after its first such \
+        answer, when the service asks its store again; the build's other actions go on meanwhile \
+        (LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT)"
+    let deadline := (wanted + 4999) / 5000 * 5000
+    let task ← BaseIO.asTask (prio := .dedicated) (sleepUntil deadline tk?)
+    set (some (deadline, task))
+    return task
+
+/--
+Sends a request of a service action for `target` with `sendOnce`, which gives the `remoteEpoch` at which the request went
+out and the answer. A worker that did not find an input of the action (`RemoteExec.Error.inputLost`) ran nothing of it:
+the proxy asked the store about each input before the call and uploaded what it lacked, but the store's frontend can
+answer for a blob that the store no longer holds until its own entry expires. The request goes out again at once, and if
+that fails so too, once more after the shared wait (`inputLossWait`, `LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT`) from its first
+such answer, which holds no turn of the requests out at once and no worker of the build: the frontend then asks the
+store, and the proxy uploads what the store lacks. A build canceled during the wait (`--fail-fast`) stops there. A last
+answer of that kind is the caller's.
+-/
+def withInputLossResend (s : RemoteSession) (target : String) (sendOnce : JobK ρ (Nat × Except RemoteExec.Error α)) :
+    JobK ρ (Nat × Except RemoteExec.Error α) := do
+  let lost (r : Except RemoteExec.Error α) : Bool := match r with
+    | .error e => e.inputLost
+    | .ok _ => false
+  let sent ← sendOnce
+  unless lost sent.2 do return sent
+  let since ← IO.monoMsNow
+  let sent ← sendOnce
+  unless lost sent.2 do return sent
+  let tk? := (← (getBuildContext : JobM BuildContext)).cancelTk?
+  let wait := inputLossWait target since s.cfg.inputLossWaitSecs tk?
+  waitTask wait (do IO.wait (← wait))
+  if let some tk := tk? then
+    if ← tk.isSet then
+      (Job.cancelJob : JobM Unit)
+  sendOnce
+
 /-- Puts the blobs `files` in place: those that came with a run (`RunResult.fetched`) from their files, once they pass
 their check, the others with a fetch each (`RemoteExec.materialize`). -/
 public def materializeFiles [MonadWaitTask m] (s : RemoteSession) (epoch : Nat)
@@ -957,7 +1024,9 @@ public def retryWhileUnavailable (s : RemoteSession) (outcome : IO.Ref RemoteOut
 /--
 Leaves the build action of a service action for `target`, which started at the log position `pos`, because its `run`
 request, sent at `epoch`, failed with `e`: through `remoteUnavailable` for `UNAVAILABLE`, else with `e` as the job's
-result, counted with `count` when the service ran the action and it failed there.
+result, counted with `count` when the service ran the action and it failed there. A worker that did not find an input of
+the action (`RemoteExec.Error.inputLost`), also at the last send of `withInputLossResend`, fails the job for the service,
+as one that does not answer does under `fail` (exit code 75), not for its compile, which did not run.
 -/
 public def leaveRunError (s : RemoteSession) (outcome : IO.Ref RemoteOutcome) (attempt : ServiceAttempt)
     (pos : Log.Pos) (epoch : Nat) (target : String) (count : Bool → JobM Unit) (e : RemoteExec.Error) : JobM α := do
@@ -966,6 +1035,8 @@ public def leaveRunError (s : RemoteSession) (outcome : IO.Ref RemoteOutcome) (a
     remoteUnavailable s outcome attempt pos epoch msg
   if e.ran then
     count false
+  if e.inputLost then
+    recordUnavailableFailure
   outcome.set (.ofError e)
   error msg
 
@@ -1024,11 +1095,14 @@ public inductive PromotionError
   | runtime (msg : String)
   /-- Any other failure. -/
   | failed (msg : String)
+  /-- A worker did not find an input of a request of the promotion, also at its last send (`withInputLossResend`): the
+  job fails for the service (exit code 75), and the promotion is not kept. -/
+  | service (msg : String)
   deriving Inhabited
 
 /-- The error of a promotion whose request, sent at `epoch`, failed with `e`; `msg` says so. -/
 public def PromotionError.ofError (e : RemoteExec.Error) (epoch : Nat) (msg : String) : PromotionError :=
-  if e.code == .unavailable then .unavailable epoch msg else .failed msg
+  if e.code == .unavailable then .unavailable epoch msg else if e.inputLost then .service msg else .failed msg
 
 /-- Whether this error reports loss of a blob the request named, rather than a service outage. -/
 public def isLostBlob (e : RemoteExec.Error) (digest : RemoteExec.Digest) : Bool :=
@@ -1082,13 +1156,17 @@ public def checkInputRootNames (target : String) (names : Array String) : Except
   return plain
 
 /--
-Leaves a service action whose input promotion failed. An unavailable service uses the action's
-retry policy; any other failure reports its own message.
+Leaves a service action whose input promotion failed. An unavailable service uses the action's retry policy; an input
+that the service lost, also at the last send, fails the job for the service (exit code 75); any other failure reports its
+own message.
 -/
 public def PromotionError.leave (e : PromotionError) (s : RemoteSession) (outcome : IO.Ref RemoteOutcome)
     (attempt : ServiceAttempt) (pos : Log.Pos) : JobM α :=
   match e with
   | .unavailable epoch msg => remoteUnavailable s outcome attempt pos epoch msg
+  | .service msg => do
+    recordUnavailableFailure
+    error msg
   | .failed msg | .runtime msg => error msg
 
 /-- The promotions of a build by input (`promoteOnce`). Every job of the build changes the map, one for each module, so
@@ -1099,14 +1177,16 @@ public abbrev Promotions (κ α : Type) [BEq κ] [Hashable κ] : Type :=
 /--
 Runs `act`, the promotion of the input `key`, once per map `promises`, a build's (`ModuleBuildState.promotions`,
 `NativeBuildState.promotions`): a job that needs the input while it runs waits for its result, and every later job gets
-that result. A promotion that met a service that did not answer, or a compile of another runtime, is not kept, so a
-later request promotes again; `keep` says otherwise. A promotion that fails with an error ends as `failed` with the
+that result. A promotion that met a service that did not answer or gave no result for a fault of its own, or a compile of
+another runtime, is not kept, so a later request promotes again; `keep` says otherwise. A promotion that fails with an
+error ends as `failed` with the
 error's messages, which leave the log of the job that ran it. Returns the result with whether `promises` keeps it.
 -/
 public def promoteOnce [BEq κ] [Hashable κ]
     (promises : Promotions κ α) (key : κ)
     (act : JobM (Except PromotionError α))
-    (keep : Except PromotionError α → Bool := fun r => !(r matches .error (.unavailable ..) | .error (.runtime _))) :
+    (keep : Except PromotionError α → Bool :=
+      fun r => !(r matches .error (.unavailable ..) | .error (.runtime _) | .error (.service _))) :
     JobM (Except PromotionError α × Bool) := do
   let keeps := keep
   let (promise, owner) ← (promises.atomically (m := BaseIO) do
@@ -1308,8 +1388,10 @@ answer is `unavailable`. -/
 def probeRuntime (s : RemoteSession) (launcher : RemoteLauncher) (env : Array (String × String)) (platform : Json)
     (epoch : Nat) : JobM (Except PromotionError ServiceRuntimePin) := do
   let nonce := String.join ((← IO.getRandomBytes 16).toList.map byteHex)
-  let sent ← remoteEpoch
-  match ← runAction s sent (s.runtimeProbeRequest launcher env platform nonce) with
+  let (sent, answer) ← ofJobK (m := JobM) <| withInputLossResend s "the build service's runtime probe" do
+    let sent ← remoteEpoch
+    return (sent, ← runAction s sent (s.runtimeProbeRequest launcher env platform nonce))
+  match answer with
   | .error e => return .error (.ofError e sent s!"the build service's runtime probe failed: {e.message}")
   | .ok r =>
     unless r.exitCode == 0 do
@@ -1844,18 +1926,20 @@ def noteMemory (s : RemoteSession) (target : String) (params : Json)
 /-- Sends the prepared request, starting at the class of worker memory that the action needed before (`neededMemory?`).
 A worker with another compiler than the request requires ran nothing of it (`RemoteExec.RunResult.otherCompiler`), and
 the service can have stored that answer: the request goes out again past the action cache, `compilerAttempts` times in
-all, and then fails. -/
+all, and then fails. A worker that did not find an input of the action ran nothing of it either: each send goes out
+again for that (`withInputLossResend`). -/
 def runPreparedAction [MonadJobK m] (s : RemoteSession) (params : Json) (lost : Array RemoteExec.Digest)
     (noteOutage := true) :
     m (Nat × Except RemoteExec.Error RemoteExec.RunResult) := ofJobK do
   actionSentRef.set true
   let target := (params.getObjValAs? String "target").toOption.getD ""
-  let send (form : Json → Json) : JobK _ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
+  let sendOnce (form : Json → Json) : JobK _ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
     let memory? ← neededMemory? s target params
     let epoch ← remoteEpoch
     let r ← runAction s epoch (form params) lost noteOutage memory?
     noteMemory s target params r
     return (epoch, r)
+  let send (form : Json → Json) := withInputLossResend s target (sendOnce form)
   let refused (r : Except RemoteExec.Error RemoteExec.RunResult) : Bool := r.toOption.any (·.otherCompiler)
   let mut sent ← send id
   unless refused sent.2 do return sent
@@ -1976,9 +2060,11 @@ def decodeHeldHashes (target : String) (rels : Array String) (result : RemoteExe
 
 def NativeAction.heldOutput (act : NativeAction) (s : RemoteSession)
     (output : RemoteExec.RecordOutput) : JobM (Except PromotionError Artifact) := do
-  let epoch ← remoteEpoch
-  match ← runAction s epoch (heldHashRequest s act.target #[(act.rel, act.file, output)])
-      #[output.digest] (noteOutage := false) with
+  let (epoch, answer) ← ofJobK (m := JobM) <| withInputLossResend s act.target do
+    let epoch ← remoteEpoch
+    return (epoch, ← runAction s epoch (heldHashRequest s act.target #[(act.rel, act.file, output)])
+      #[output.digest] (noteOutage := false))
+  match answer with
   | .error e => return .error (.ofError e epoch s!"hashing {act.target} on the build service failed: {e.message}")
   | .ok result =>
     recordRemoteHash result.cached
@@ -2634,7 +2720,10 @@ public def hashHeldFiles [MonadJobK m] (s : RemoteSession) (target : String)
   let byDigest := files.map fun (_, file, o) => (o.digest, file)
   let answer ← if skipCacheLookup || !rerunLost then
       let params := if skipCacheLookup then params.setObjVal! "skipCacheLookup" (true : Json) else params
-      runAction s (← remoteEpoch) params (byDigest.map (·.1)) (noteOutage := false)
+      let (_, answer) ← withInputLossResend s target do
+        let epoch ← remoteEpoch
+        return (epoch, ← runAction s epoch params (byDigest.map (·.1)) (noteOutage := false))
+      pure answer
     else
       match ← runRetryingLost (m := JobK _) s (fun _ => pure (.ok (params, byDigest))) (noteOutage := false) with
       | .ok (_, answer) => pure answer
@@ -2644,6 +2733,7 @@ public def hashHeldFiles [MonadJobK m] (s : RemoteSession) (target : String)
     | .ok result => pure result
     | .error e =>
       if e.code == .unavailable || e.code == .timeout then return .ok none
+      if e.inputLost then return .error (.service (bad e.message))
       return .error (.failed (bad e.message))
   recordRemoteHash result.cached
   -- A live check that the action cache answered is no evidence that the held blobs exist now
@@ -2670,7 +2760,10 @@ public def hashHeldBatch [MonadJobK m] (s : RemoteSession) (files : Array (Strin
     m HeldBatch := ofJobK do
   if files.isEmpty then return .hashed {}
   let params := (heldHashRequest s "held-presence" files).setObjVal! "skipCacheLookup" (true : Json)
-  match ← runAction s (← remoteEpoch) params (files.map (·.2.2.digest)) (noteOutage := false) with
+  let (_, answer) ← withInputLossResend s "held-presence" do
+    let epoch ← remoteEpoch
+    return (epoch, ← runAction s epoch params (files.map (·.2.2.digest)) (noteOutage := false))
+  match answer with
   | .error e =>
     let lost := files.filterMap fun (_, _, o) => if isLostBlob e o.digest then some (toString o.digest) else none
     return if lost.isEmpty then .unproved e.message else .lost lost

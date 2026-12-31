@@ -21,7 +21,7 @@ def buildOnce (ws : Workspace) (label : String) : IO Unit := do
         -- The first build's producer is up to date and has no service record; every other module is compiled there
         if selection.record?.isNone || (label == "first" && name == `T.Producer) != selection.promoted?.isSome then
           error s!"{name}: the {label} build has no service record of it, or promoted the wrong modules"
-      | .error (.failed why) | .error (.runtime why) | .error (.unavailable _ why) => error s!"{name}: {why}"
+      | .error (.failed why) | .error (.runtime why) | .error (.service why) | .error (.unavailable _ why) => error s!"{name}: {why}"
   try
     ws.runBuild build {verbosity := .verbose}
     IO.FS.writeFile s!"{label}-result.json" "{\"ok\":true}"

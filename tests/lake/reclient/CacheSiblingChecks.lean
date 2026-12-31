@@ -88,7 +88,7 @@ private def unknownRow : FetchM (Job Unit) := withRegisterJob "unknown import ro
   -- The request is read here and never sent, and a pin would ask the worker for its runtime
   let request ← match ← importer.serviceRequest prep s (some setup) (.unpinned "never sent") (byPath := #[]) with
     | .ok (request, _) => pure request
-    | .error (.failed why) | .error (.runtime why) | .error (.unavailable _ why) => error why
+    | .error (.failed why) | .error (.runtime why) | .error (.service why) | .error (.unavailable _ why) => error why
   let files ← requireOk (request.getObjValAs? (Array Json) "files")
   let some inlineSetup := files.find? (fun file =>
       (file.getObjValAs? String "rel").toOption == some "setup/P/B.json")
@@ -105,7 +105,7 @@ private def unknownRow : FetchM (Job Unit) := withRegisterJob "unknown import ro
 private def selectService (mod : Lake.Module) (s : RemoteSession) : JobM Unit := do
   match ← mod.serviceFor s with
   | .ok _ => pure ()
-  | .error (.failed why) | .error (.runtime why) | .error (.unavailable _ why) => error s!"{mod.name}: {why}"
+  | .error (.failed why) | .error (.runtime why) | .error (.service why) | .error (.unavailable _ why) => error s!"{mod.name}: {why}"
 
 private def publication : JobM ModulePublication := do
   (← moduleBuildState).publication.atomically (m := BaseIO) get

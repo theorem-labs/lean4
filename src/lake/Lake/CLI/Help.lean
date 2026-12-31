@@ -234,6 +234,8 @@ BUILD SERVICE:          compile Lean modules and their native code on a shared s
                                      std, large or xlarge (default)
   LAKE_REMOTE_EXEC_WORKER_WAIT       longest wait for the first worker of such a class, in seconds
                                      (default: 600)
+  LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT   seconds from an action's first answer that its worker did not find
+                                     an input to its last send (default: 310)
   LAKE_REMOTE_EXEC_MAX_REQUESTS      how many requests to the service one Lake process has out at once
                                      (default: 256)
   LAKE_REMOTE_EXEC_SKIP_CACHE        1 bypasses the service's action-cache lookup

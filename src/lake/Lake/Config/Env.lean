@@ -41,6 +41,10 @@ public def maxRemoteTimeoutSecs : Nat := 21600
 /-- The default of `LAKE_REMOTE_EXEC_WORKER_WAIT`, in seconds. -/
 public def defaultRemoteWorkerWaitSecs : Nat := 600
 
+/-- The default of `LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT`, in seconds: the 300 seconds for which the service's frontend
+trusts its own answer that the store holds a blob, and 10 more. -/
+public def defaultRemoteInputLossWaitSecs : Nat := 310
+
 /-- The default of `LAKE_REMOTE_EXEC_MAX_REQUESTS`. Each request holds a process of the client while it is out, so three
 builds at once on one machine must have room for three times as many. -/
 public def defaultRemoteMaxRequests : Nat := 256
@@ -80,6 +84,9 @@ public structure RemoteExecConfig where
   /-- How long such an action waits for a first worker of that class to answer, in seconds
   (`LAKE_REMOTE_EXEC_WORKER_WAIT`). -/
   workerWaitSecs : Nat := defaultRemoteWorkerWaitSecs
+  /-- How long after its first such answer a request whose worker did not find an input goes out the last time, in
+  seconds (`LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT`, `withInputLossResend`). -/
+  inputLossWaitSecs : Nat := defaultRemoteInputLossWaitSecs
   /-- How many requests to the service this process has out at once (`LAKE_REMOTE_EXEC_MAX_REQUESTS`). -/
   maxRequests : Nat := defaultRemoteMaxRequests
   deriving Inhabited, Repr
@@ -609,6 +616,7 @@ where
     let getSeconds (name : String) := getNumber name " of seconds" maxRemoteTimeoutSecs
     let timeoutSecs ← getSeconds "LAKE_REMOTE_EXEC_TIMEOUT" defaultRemoteTimeoutSecs
     let workerWaitSecs ← getSeconds "LAKE_REMOTE_EXEC_WORKER_WAIT" defaultRemoteWorkerWaitSecs
+    let inputLossWaitSecs ← getSeconds "LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT" defaultRemoteInputLossWaitSecs
     let maxRequests ← getNumber "LAKE_REMOTE_EXEC_MAX_REQUESTS" "" 10000 defaultRemoteMaxRequests
     let maxMemory := (← get "LAKE_REMOTE_EXEC_MAX_MEMORY").getD "xlarge"
     unless ["std", "large", "xlarge"].contains maxMemory do
@@ -620,7 +628,7 @@ where
         | .ok text => pure <| (text.splitOn "\n").map (·.trimAscii.copy) |>.filter (!·.isEmpty)
         | .error e => throw s!"cannot read the large-memory module list {path}: {e}"
     return some {
-      endpoint, fallback, timeoutSecs, lazy, maxMemory, workerWaitSecs, maxRequests
+      endpoint, fallback, timeoutSecs, lazy, maxMemory, workerWaitSecs, inputLossWaitSecs, maxRequests
       toolchain? := ← get "LAKE_REMOTE_EXEC_TOOLCHAIN"
       sysroot? := (← get "LAKE_REMOTE_EXEC_SYSROOT").map FilePath.mk
       cc := (← get "LAKE_REMOTE_EXEC_CC").getD "/usr/bin/cc"
