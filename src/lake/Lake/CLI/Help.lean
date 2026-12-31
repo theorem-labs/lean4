@@ -460,7 +460,9 @@ audit clean
            by git when it names a package from git, since it gives that
            package's commit; and no `.lake/package-overrides.json`, no
            --packages and no -K, --file or --update, since the clean build
-           gets none of them. After the build, a compiled source that git does not
+           gets none of them; nor options that an earlier `lake -K` saved in
+           `.lake/config`: the audit elaborates each configuration file again,
+           as -R does. After the build, a compiled source that git does not
            track is refused too (a source in a submodule is tracked). The
            check does not cover a file that a source reads (`include_str`) and
            git ignores, nor which commit a path dependency outside the

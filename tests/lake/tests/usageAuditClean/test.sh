@@ -541,6 +541,31 @@ if [ -e "$l22/.lake/build" ] && ! has l22 "is not tracked by git there" && ! has
 then ok "l22: the same package from git with the root's manifest committed passes the check: the audit compares (exit $rc)"
 else fail "l22: exit $rc: $(cat "$work/l22.out")"; fi
 
+# Options that an earlier `lake -K` saved in `.lake/config` (its build directory removed, its configuration kept): Lake
+# reuses them without -R, and git shows nothing. The audit elaborates the configuration again, so neither it nor its
+# clean build loads them. With x set, the tracked lakefile.lean puts the tracked root X in D, which the clean build
+# would compile.
+l26=$work/l26
+tree "$l26"
+edit_a "$l26"
+rm "$l26/lakefile.toml"
+printf 'import Lake\nopen Lake DSL\npackage audit\nlean_lib A\nlean_lib B\nlean_lib C\n@[default_target] lean_lib D where\n  roots := if (get_config? x).isSome then #[`D, `X] else #[`D]\n' \
+  > "$l26/lakefile.lean"
+printf 'prelude\nimport A\ndef tx : TA := TA.a\n' > "$l26/X.lean"
+printf '/.lake\n' > "$l26/.gitignore"
+(cd "$l26" && LAKE_CACHE_DIR=$work/l26-k.cache "$LAKE" -R -K x=1 build) > "$work/l26-k.out" 2>&1 ||
+  fail "l26: the build with -K x=1: $(cat "$work/l26-k.out")"
+[ -e "$l26/.lake/build/lib/lean/X.olean" ] || fail "l26: UNKNOWN: the build with -K x=1 compiled no X, so the row tests nothing"
+rm -rf "$l26/.lake/build"
+git -C "$l26" init -q
+l26commit=$(gcommit "$l26")
+act manifest "$store" "$work/b2.dec" "$l26commit" lake "$work/l26-cut.json" || fail "the l26 manifest"
+LAKE_CACHE_DIR=$work/l26.cache run l26 "$l26" usage audit clean --commit "$l26commit" --manifest "$work/l26-cut.json"
+if [ -e "$l26/.lake/build/lib/lean/D.olean" ] && [ ! -e "$l26/.lake/build/lib/lean/X.olean" ] &&
+    ! has l26 "has changes that it does not hold" && ! has l26 "would load another workspace"
+then ok "l26: options that an earlier lake -K saved are not used: the clean build compiles D and no X (exit $rc)"
+else fail "l26: exit $rc, X compiled: $([ -e "$l26/.lake/build/lib/lean/X.olean" ] && echo yes || echo no): $(cat "$work/l26.out")"; fi
+
 # A module that postpones code generation (`compiler.postponeCompile`) and whose code-generation job the clean build
 # runs, because X `meta import`s it and evaluates its function: its build directory then holds its `.ir.sig` and `.ir`,
 # which its compile does not make and its entry lists as not made. The audit compares the compile's parts (the clean

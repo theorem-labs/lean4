@@ -1445,10 +1445,14 @@ protected def usage : CliM PUnit := do
       return ← Lake.Usage.auditUnknown sub json opts.usage.report? why
     let orUnknown {α : Type} (x : CliStateM α) : CliStateM (Except String α) :=
       tryCatchThe CliError (.ok <$> x) fun e => pure (.error (toString e))
-    let loaded : CliStateM (Except String Workspace) := do
+    -- `reconfigure` elaborates each configuration file again with the options given here, as `-R` does
+    let loadedWith (reconfigure : Bool) : CliStateM (Except String Workspace) := do
       match ← orUnknown (do return ← mkLoadConfig opts) with
       | .error e => return .error e
-      | .ok cfg => return (← (loadWorkspace cfg).toBaseIO).elim (.error "the workspace could not be loaded") .ok
+      | .ok cfg =>
+        let cfg := {cfg with reconfigure := cfg.reconfigure || reconfigure}
+        return (← (loadWorkspace cfg).toBaseIO).elim (.error "the workspace could not be loaded") .ok
+    let loaded := loadedWith false
     let selection : CliStateM (Except String Lake.Usage.StoreSelection) :=
       orUnknown (do return ← usageStoreSelection opts)
     match sub with
@@ -1481,7 +1485,9 @@ protected def usage : CliM PUnit := do
         let changes ← match ← (Lake.Usage.gitChanges opts.rootDir).toBaseIO with
           | .ok cs => pure cs
           | .error e => exit (← unknown (toString e))
-        match ← loaded with
+        -- elaborated again, with no -K (refused above): options that an earlier `lake -K` saved in `.lake/config`
+        -- would load another workspace here, and in the clean build too, which reuses the configuration saved here
+        match ← loadedWith true with
         | .error why => exit (← unknown why)
         | .ok ws =>
           -- each other package's repository, once the workspace is loaded
