@@ -186,6 +186,11 @@ ENVIRONMENT:
   LAKE_USAGE_KEEP       if `off`, the build keeps no module (see below); any
                         other value but an empty one is an error. It takes the
                         place of `LAKE_USAGE_CUTOFF`, which Lake no longer reads
+  LAKE_KEEP_ENTRIES     if `off`, the build writes no store entry, so that no
+                        later build can keep its results; for a build whose
+                        store nobody reads again, with LAKE_USAGE_KEEP=off.
+                        Without that, and with any other value but an empty
+                        one, it is an error
 
   A module whose trace is stale goes to the decision first: Lake keeps an
   earlier compile's outputs from the store in its cache directory

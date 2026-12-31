@@ -1102,9 +1102,16 @@ With `LAKE_USAGE_KEEP=off`, `lake build` keeps no module: a decision ends at ste
 entries compiles with the rule `keep-off` (`Module.usageDecision`, so `lake explain` says the same; `lake decide`
 compares them and then refuses the keep, `refuseKeep?`). None of them is read or compared, whatever the comparison
 would have said. What is decided before the lookup is unchanged, and so is `no-entry`; a module whose Lake build trace
-is up to date is replayed as always, and no store's `ctl/cutoff` is touched: a local compile records its entry as
-always, and a result of the build service gets none (`Module.noteServiceRecords`). The next build without the variable
-keeps again, where the store has an entry that holds. Lake stops on any other value but an empty one.
+is up to date is replayed as always, and no store's `ctl/cutoff` is touched. A local compile and a result of the build
+service record their entries as always, and the next build without the variable keeps again. Lake stops on any other
+value but an empty one.
+With `LAKE_KEEP_ENTRIES=off` beside it, the build writes no entry, and no self-check runs (`Module.noteServiceRecords`,
+`Module.buildLean`). It is for a build whose store no later build reads, as a grade's: where all results come from the
+build service, the entries are the largest cost in Lake. The next build that keeps then compiles a module whose inputs
+changed once, with the rule `no-entry`, unless an earlier build left an entry that holds. Lake refuses
+`LAKE_KEEP_ENTRIES=off` in a build that keeps modules (one of the two settings is then a mistake), and any other value
+but an empty one. Neither variable is in a key or in a compile's environment. The name does not begin with `LAKE_USAGE_`:
+a caller may drop those variables as a group before it sets the ones it knows, and then this one still arrives.
 Releases up to r25 read `LAKE_USAGE_CUTOFF` instead. This Lake does not; when that variable is set and `LAKE_USAGE_KEEP`
 is not, it prints one warning that names `LAKE_USAGE_KEEP`.
 

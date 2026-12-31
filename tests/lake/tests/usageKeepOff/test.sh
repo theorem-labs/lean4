@@ -3,8 +3,9 @@
 # module with its stored compiles, and a decision file (`LAKE_USAGE_DECISIONS`) that cannot be opened. In both, a module
 # that has a stored compile which holds compiles, one whose trace is up to date is replayed, `ctl/cutoff` stays as it is,
 # and the next build without the setting keeps again. Any other value of `LAKE_USAGE_KEEP` but an empty one stops Lake.
-# `LAKE_USAGE_CUTOFF`, which releases up to r25 read, keeps nothing from being kept, and Lake says so. Verdicts are read
-# from the decision records, except in the build that can write none.
+# `LAKE_KEEP_ENTRIES=off` beside it leaves no entry for later builds; without it, and with any other value, that variable
+# stops Lake too. `LAKE_USAGE_CUTOFF`, which releases up to r25 read, keeps nothing from being kept, and Lake says so.
+# Verdicts are read from the decision records, except in the build that can write none.
 source ../common.sh
 here=$(pwd)
 work=$here/work
@@ -15,7 +16,7 @@ fail() { echo "FAIL: $*"; fails=$((fails + 1)); }
 ok() { echo "EXPECT ok: $*"; }
 export LAKE_ARTIFACT_CACHE=false
 export LAKE_CACHE_DIR=$work/cache
-unset LAKE_USAGE_DECISIONS LAKE_USAGE_KEEP LAKE_REMOTE_CACHE LAKE_CACHE_TOKEN_CMD
+unset LAKE_USAGE_DECISIONS LAKE_USAGE_KEEP LAKE_KEEP_ENTRIES LAKE_REMOTE_CACHE LAKE_CACHE_TOKEN_CMD
 control=$LAKE_CACHE_DIR/usage/v1/ctl/cutoff
 
 # Four `prelude` modules that import no toolchain module, so each compile passes the self-check and records an entry: A;
@@ -145,6 +146,44 @@ for v in on 0 OFF 'off '; do
       [ ! -s "$work/other.dec" ]; then ok "'$v': refused (exit $rc), nothing built"
   else fail "'$v': exit $rc: $(cat "$work/other.out")"; fi
 done
+
+## `LAKE_KEEP_ENTRIES` stops Lake before it builds anything in a build that keeps modules, where the message names both
+## variables, and with any other value but an empty one.
+refused() {  # refused NAME TEXT [VAR=VALUE...]
+  local name=$1 text=$2 rc=0
+  shift 2
+  build other "$@" || rc=$?
+  if [ $rc != 0 ] && grep -qF "$text" "$work/other.out" && [ "$(oleans)" = "$now" ] && [ ! -s "$work/other.dec" ]; then
+    ok "$name: refused (exit $rc), nothing built"
+  else fail "$name: exit $rc: $(cat "$work/other.out")"; fi
+}
+refused 'entries off alone' 'set LAKE_USAGE_KEEP=off too' LAKE_KEEP_ENTRIES=off
+refused 'entries off, keep empty' 'set LAKE_USAGE_KEEP=off too' LAKE_USAGE_KEEP= LAKE_KEEP_ENTRIES=off
+for v in on 0 OFF 'off '; do
+  refused "entries '$v'" "'LAKE_KEEP_ENTRIES' must be off" LAKE_USAGE_KEEP=off LAKE_KEEP_ENTRIES="$v"
+done
+
+## With both off, a local compile leaves no entry: the next build that keeps modules compiles each of them once, and keeps
+## them after that. Control: with an empty `LAKE_KEEP_ENTRIES`, the same builds keep them at once.
+main=$ws
+for row in entries: bare:off; do
+  n=${row%%:*} ws=$work/ws-${row%%:*}
+  mkdir -p "$ws"
+  cp "$main"/lakefile.toml "$main"/[ABCD].lean "$ws/"
+  build "$n" LAKE_CACHE_DIR="$work/cache-$n" LAKE_USAGE_KEEP=off LAKE_KEEP_ENTRIES="${row#*:}" || fail "$n: $(cat "$work/$n.out")"
+  compiled "$n" no-entry A B C D
+  edit_a v1
+  build "$n-next" LAKE_CACHE_DIR="$work/cache-$n" || fail "$n-next: $(cat "$work/$n-next.out")"
+  edit_a v2
+  build "$n-again" LAKE_CACHE_DIR="$work/cache-$n" || fail "$n-again: $(cat "$work/$n-again.out")"
+  kept "$n-again" B C D
+done
+ws=$main
+kept entries-next B C D
+compiled bare-next no-entry A B C D
+if grep -q 'LAKE_KEEP_ENTRIES' "$work/entries.out"; then fail "entries: names the switch: $(cat "$work/entries.out")"; fi
+grep -q '^LAKE_KEEP_ENTRIES=off: ' "$work/bare.out" && ok "bare: the build says so" ||
+  fail "bare: the build does not name the switch: $(cat "$work/bare.out")"
 
 ## A decision file that cannot be opened: the same three modules compile, since no record could name their keep. The
 ## change `u4` is not built yet, so they are stale.

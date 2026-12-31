@@ -15,6 +15,8 @@
 #   named       `LAKE_LEAN_ENV` names `PATH`, which changed: T.A compiles and prints the new one
 #   named-same  the same `PATH`, and an edit of an import that T.A does not read: T.A is kept
 #   own         `PATH` is not named; the shell's changed, and the import: T.A is kept, its `PATH` being Lake's own
+# The row `switches`: with `LAKE_USAGE_KEEP=off` and `LAKE_KEEP_ENTRIES=off`, T.A prints that its compile has neither, and
+# the variable that `LAKE_LEAN_ENV` names (the control). The next build without them finds T.A up to date: no key has them.
 source ../common.sh
 ./clean.sh
 mkdir work
@@ -75,6 +77,16 @@ named PATH /w3/two none changed
 named-same PATH /w3/one edit kept
 own LAKE_TEST_ENV_VAR /w3/two edit kept
 ROWS
+d=work/switches
+tree $d 'IO.println s!"SWITCHES {← IO.getEnv "LAKE_USAGE_KEEP"} {← IO.getEnv "LAKE_KEEP_ENTRIES"} {← IO.getEnv "LAKE_TEST_ENV_VAR"}"'
+sed -i 's/^  discard <| /  /' $d/T/A.lean
+switches_build() { (cd $d && env LAKE_USAGE_DECISIONS="$PWD/../switches-$1.jsonl" "${@:2}" "$LAKE" build T.A) > "work/switches-$1.log" 2>&1; }
+if ! switches_build 1 LAKE_USAGE_KEEP=off LAKE_KEEP_ENTRIES=off || ! switches_build 2; then
+  results+=("switches: ERROR ($(cat work/switches-*.log))")
+elif ! grep -qF 'SWITCHES none none (some one)' work/switches-1.log; then
+  results+=("switches: GAP ($(grep -o 'SWITCHES .*' work/switches-1.log || echo 'nothing printed'))")
+elif [ -s work/switches-2.jsonl ]; then results+=("switches: GAP (the next build decided: $(cat work/switches-2.jsonl))")
+else results+=("switches: NO GAP"); fi
 echo "LAYER1-SUMMARY: [$(printf '"%s", ' "${results[@]}" | sed 's/, $//')]"
 ok=1
 for r in "${results[@]}"; do case "$r" in *"NO GAP") ;; *) ok=0 ;; esac; done
