@@ -234,7 +234,7 @@ The usage recorders' test-only switches that are set in Lake's environment, each
 gets them as they are, as a test hook (see `src/runtime/mimalloc.cpp`, `src/library/usage_digest.cpp`,
 `Lean.ModuleUsage.sealedDropTest`). All but one are in the module's key (`usageKeyedTestEnv`), since each turns on a
 behaviour that no production compile has: the recorder heap's `LEAN_USAGE_HEAP_SHARED_FALLBACK_TEST` (recording kept on
-in the compile's arenas after a failed reservation, as before LINUX-2693's heap fix, which can change a command's
+in the compile's arenas after a failed reservation, as before the heap fix, which can change a command's
 heartbeats) and `LEAN_USAGE_HEAP_COMPILE_HEAP_TEST` (the recorders as before the heartbeat fix), and the seal's
 `LEAN_USAGE_SEALED_DROP_TEST` (readers left out of the record). The heap's `LEAN_USAGE_HEAP_RESERVE_TEST` is not: a
 compile whose reservation fails can have other heartbeats, and so possibly other outputs, than one whose reservation

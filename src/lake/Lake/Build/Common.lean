@@ -2410,7 +2410,7 @@ cache entry and mapping that a build takes from the file, are written by one bui
 it made or checked, and a read under the lock sees all of them from one build. The wait runs on a dedicated task, as a
 module's does (`Module.lockPublication`).
 
-Lock order (LINUX-2693). An input lock (`withClaim`) and a module's publication lock (`Module.lockPublication`) come
+Lock order. An input lock (`withClaim`) and a module's publication lock (`Module.lockPublication`) come
 before this lock, and this lock before a build slot (`withBuildSlot`, which the tool's run takes). A holder of this lock
 waits for nothing but its own build, link or rename: no fetch, no module's lock, no other job. So what a build reads and
 what can need a module's lock (the fetch of a lazy input or of a module's C file, a lost output run again) is ready
@@ -2956,7 +2956,7 @@ public def Internal.holdsInputKey (file : FilePath) (key : Hash) : IO Bool := do
 /--
 **For internal use only.**
 Runs `link`, which reads the files `files`, so that it links the bytes whose hashes its trace names, with no copy of
-them, although another build that shares the build directory (LINUX-4202) can replace a file meanwhile. Before it hashes
+them, although another build that shares the build directory can replace a file meanwhile. Before it hashes
 the files, it takes the identity and state of each (`fileObj?`: device, inode, size, modification and status-change
 times); it then checks each file whose hash `keys` gives (`Internal.addInputKeys`) against that hash, links, and takes
 the identity and state of each again. A file that holds other bytes than its key names, or that changed between the two

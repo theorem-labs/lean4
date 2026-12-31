@@ -20,7 +20,7 @@ public def registerOrderedTagAttribute (name : Name) (descr : String)
     (validate : Name → AttrM Unit := fun _ => pure ()) (ref : Name := by exact decl_name%) : IO OrderedTagAttribute := do
   -- Its only callers are Lake's own attributes, registered by its `builtin_initialize`: in `lake`, during the
   -- toolchain's startup, which keeps the relaxed flags (`fixPersistentRegistration`); in a `lean` that loads Lake's
-  -- library, as a plugin or for one, after it, so that they get the strict policy (LINUX-2693)
+  -- library, as a plugin or for one, after it, so that they get the strict policy
   let ext ← registerPersistentEnvExtensionWithPolicy
       (usagePolicy := { declKeyed := true, stateImports := false, pureImport := some true })
       (entryKey? := some id) {
