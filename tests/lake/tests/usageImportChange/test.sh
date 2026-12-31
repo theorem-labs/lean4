@@ -2,8 +2,8 @@
 # What the decision costs when a module's change brings many modules below its importers. `T.A`; four modules `T.B1` to
 # `T.B4` that import it, whose text never changes; `T.Small`, which nothing imports at first. An earlier build has stored a
 # compile of each. A decision compares the imports of a stored compile with today's, and for each module that joined, left
-# or moved it reads that module's whole record, once more for each module it decides: `import Lean` in A brings some 2,000
-# records of 246 MB below each B. Over `Lake.Usage.displacedBytes` the module compiles, with the rule `large-import-change`.
+# or moved it reads that module's whole record, once more for each module it decides: `import Lean` in A brings 1,775
+# records of 190 MB below each B. Over `Lake.Usage.displacedBytes` the module compiles, with the rule `large-import-change`.
 # - small: A imports T.Small. The control: the four are kept, over one module that joined.
 # - large: A imports Lean. The four compile with that rule, which names the number of modules, and Lake holds under
 #   $MAX_MIB MiB of its own (not the files it maps) and ends within $MAX_SECONDS s. A Lake without the limit passes 1,000

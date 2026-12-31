@@ -687,7 +687,7 @@ def Memo.conflict? (m : Memo) (c : Closure) : ExceptT Reason IO (Option (Name ×
 /--
 The most bytes that the records of the modules which left a closure, joined it or moved in it can hold together for a
 decision to compare them (`planDelta`). For each module that it decides, a comparison makes a map of all items of these
-records, where of a module that stays it takes only the items that differ. When a module gains `import Lean`, 246 MB of
+records, where of a module that stays it takes only the items that differ. When a module gains `import Lean`, 190 MB of
 records join the closure of each of its importers. Over the limit the module compiles, which is always right; a
 comparison must not cost more than the compile that it can save.
 -/
