@@ -262,13 +262,20 @@ public structure PendingPublication where
 The store entries that run behind their modules' jobs (`Lake.Module.writeEntryBehind`): `queue` holds those not
 started, each with what it holds by Lake's count (`Lake.Module.entryWeight`; `waiting` of them, `bytes` in all;
 `longest` and `mostBytes`, the most they were in the build), which `running` workers take in order
-(`EntryWork.worker`), no more than `limit` at once: two while the build's jobs run, so that they take little from the
-compiles, and one per build slot at the build's end (`Lake.settleBuild`), which waits for every task in `workers`. A
-worker runs on a thread of its own (`EntryWork.start`). The queue holds about `maxBytes` at most: the job that adds an
-entry above it runs the oldest entries itself until the queue is below it again (`EntryWork.submit`; `byJobs` counts
-them). Jobs that add their entries at once can each take it above `maxBytes` by one entry before they take the oldest
-ones, and the entries that a job took and has not yet run count neither in `waiting` nor in `bytes`: about one entry
-more per running job. `log` holds the messages of the entries done, which the build's end logs.
+(`EntryWork.worker`), no more than `limit` at once, `mostRunning` the most in the build. While the build's jobs run,
+`limit` starts at two, so that the workers take little from the compiles. When a job adds an entry and the queue holds
+more than `maxBytes`, the limit rises by one and one more worker takes the oldest entry, again and again until the
+queue holds no more or the limit is `writers` (half the build's slots, at least four): so one entry can raise it by
+more than one, and an entry that alone holds more than `maxBytes` raises it until a worker takes that entry, up to
+`writers`. The limit never falls while the jobs run: after one such burst, up to that many workers run beside the
+compiles until the build's end, where it is one per build slot (`Lake.settleBuild`), which waits for every task in
+`workers`. A worker runs on a thread of its own (`EntryWork.start`). No job runs another module's entry: a job that adds
+an entry while `writers` workers run and the queue holds more than `maxBytes` waits on `room`, which a worker signals
+each time it takes an entry, until the queue holds no more (`EntryWork.submit`; `waits` counts those waits); while
+fewer workers run, no job waits. So the queue holds about `maxBytes` at most: jobs that add their entries at once can
+each take it above `maxBytes` by one entry, and the entries that the workers run count neither in `waiting` nor in
+`bytes`.
+`log` holds the messages of the entries done, which the build's end logs.
 -/
 public structure EntryWork where
   queue : Std.Queue (BaseIO Unit × Nat) := .empty
@@ -277,11 +284,18 @@ public structure EntryWork where
   longest : Nat := 0
   mostBytes : Nat := 0
   running : Nat := 0
+  mostRunning : Nat := 0
   limit : Nat := 2
+  writers : Nat := 4
   maxBytes : Nat := 64 * 1024 * 1024
-  byJobs : Nat := 0
+  waits : Nat := 0
+  room : Std.Condvar
   workers : Array (Task Unit) := #[]
   log : Log := {}
+
+/-- The most workers that the entries take while the build's jobs run, in a build of `slots` slots
+(`Lake.buildSlotCount`): half of them, and at least four. -/
+public def EntryWork.writersFor (slots : Nat) : Nat := max 4 (slots / 2)
 
 /-- Puts the entry `act`, which holds `weight` bytes by Lake's count, at the end of the queue. -/
 public def EntryWork.push (w : EntryWork) (act : BaseIO Unit) (weight : Nat) : EntryWork :=
@@ -294,9 +308,9 @@ public def EntryWork.pop? (w : EntryWork) : Option (BaseIO Unit × EntryWork) :=
 
 /--
 Runs the entry `first`, then each next entry of `work`, which it takes in one locked step, until none is left: that
-step counts the worker out of `EntryWork.running`.
+step counts the worker out of `EntryWork.running`. Each step signals `room`, for the jobs that wait for the queue.
 -/
-public def EntryWork.worker (work : Std.Mutex EntryWork) (first : BaseIO Unit) : BaseIO Unit := do
+public def EntryWork.worker (work : Std.Mutex EntryWork) (room : Std.Condvar) (first : BaseIO Unit) : BaseIO Unit := do
   let mut act := first
   repeat
     act
@@ -304,6 +318,7 @@ public def EntryWork.worker (work : Std.Mutex EntryWork) (first : BaseIO Unit) :
       match w.pop? with
       | some (next, w) => (some next, w)
       | none => (none, {w with running := w.running - 1})
+    room.notifyAll
     let some next := next? | break
     act := next
 
@@ -320,30 +335,34 @@ public def EntryWork.start (work : Std.Mutex EntryWork) (n : Nat := 1) : BaseIO 
       let w ← get
       unless w.running < w.limit do return
       let some (act, w) := w.pop? | return
-      let t ← BaseIO.asTask (prio := .dedicated) (EntryWork.worker work act)
+      let t ← BaseIO.asTask (prio := .dedicated) (EntryWork.worker work w.room act)
       let live ← w.workers.filterM fun t => return !(← IO.hasFinished t)
-      set {w with running := w.running + 1, workers := live.push t}
+      set {w with running := w.running + 1, mostRunning := max w.mostRunning (w.running + 1), workers := live.push t}
 
 /--
 Puts the entry `act`, which holds `weight` bytes by Lake's count, at the end of the queue of `work`, and starts a worker
-if fewer than `EntryWork.limit` run. If the queue then holds more than `EntryWork.maxBytes`, the caller takes the oldest
-entries from it until it holds no more, and runs them itself, in order: the queue stays bounded when the workers fall
-behind the jobs, whatever the number of modules and of jobs that end at once.
+if fewer than `EntryWork.limit` run. Then, while the queue holds more than `EntryWork.maxBytes` and the limit is below
+`EntryWork.writers`, the limit rises by one and one more worker starts, which takes the oldest entry; each rise and
+each start is a locked step of its own. The caller runs no entry: it returns at once, so that its module's importers
+go on, unless `writers` workers run and the queue still holds more than `maxBytes`; then it waits until the workers
+have taken enough. So the queue stays bounded when the workers fall behind the jobs, whatever the number of modules
+and of jobs that end at once.
 -/
 public def EntryWork.submit (work : Std.Mutex EntryWork) (act : BaseIO Unit) (weight : Nat) : BaseIO Unit := do
-  work.atomically (m := BaseIO) (modify (·.push act weight))
+  let room ← work.atomically (m := BaseIO) <| modifyGet fun w =>
+    let w := w.push act weight
+    (w.room, {w with longest := max w.longest w.waiting, mostBytes := max w.mostBytes w.bytes})
   EntryWork.start work
-  let oldest ← work.atomically (m := BaseIO) <| modifyGet fun w => Id.run do
-    let mut w := w
-    let mut oldest : Array (BaseIO Unit) := #[]
-    while w.bytes > w.maxBytes do
-      let some (old, w') := w.pop? | break
-      oldest := oldest.push old
-      w := w'
-    return (oldest, {w with
-      byJobs := w.byJobs + oldest.size, longest := max w.longest w.waiting, mostBytes := max w.mostBytes w.bytes})
-  for old in oldest do
-    old
+  repeat
+    let raised ← work.atomically (m := BaseIO) <| modifyGet fun w =>
+      if w.bytes > w.maxBytes && w.limit < w.writers then (true, {w with limit := w.limit + 1}) else (false, w)
+    unless raised do break
+    EntryWork.start work
+  let full ← work.atomically (m := BaseIO) <| modifyGet fun w =>
+    let full := w.bytes > w.maxBytes && w.running ≥ w.writers
+    (full, if full then {w with waits := w.waits + 1} else w)
+  if full then
+    work.atomicallyOnce (m := BaseIO) room (do let w ← get; return decide (w.bytes ≤ w.maxBytes)) (pure ())
 
 /--
 A Lean runtime that the build's keys bind (`Lake.localRuntimeDigest`): the `lean` and compile environment it was

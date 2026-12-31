@@ -524,10 +524,12 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
       discard <| (primeListedFiles lean.sysroot stamp m).toBaseIO
   if let .ok m := manifest then store.memo.toolchain.set (some (lean.sysroot.toString, m.exact?))
   let delta := Lake.Usage.DeltaOpts.ofPlants plants
+  let room ← Std.Condvar.new
+  let entryWork ← Std.Mutex.new ({ room, writers := EntryWork.writersFor (← buildSlotCount) } : EntryWork)
   return {
     store, start, pin := ← first?.elim (IO.mkRef (start.bind (·.toOption))) (pure ·.pin), toolchain := ← Std.Mutex.new none, verifiedFallback
     contribs := ← Std.Mutex.new {}, entries := ← Std.Mutex.new #[], pending := ← Std.Mutex.new #[]
-    entryWork := ← Std.Mutex.new ({ running := 0 } : EntryWork)
+    entryWork
     storeUnwritable := ← Std.Mutex.new none, checkFailed := ← Std.Mutex.new none
     stopCheckpoints := ← IO.mkRef false, checkpointWarnings := ← Std.Mutex.new #[], runtimes := ← Std.Mutex.new {}
     checkpointNow := ← IO.mkRef (pure ()), manifest, runtimeDigest, runtimeDigestKey, runtimeStamps?
@@ -803,12 +805,12 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   -- writes no entry (its checkpoint commits nothing): it drops the entries not started and waits for the running ones
   let slots ← buildSlotCount
   let start ← IO.monoMsNow
-  let (left, dropped, longest, mostBytes, byJobs) ← bctx.usage.entryWork.atomically (m := BaseIO) do
+  let (left, dropped, longest, mostBytes, mostRunning, waits) ← bctx.usage.entryWork.atomically (m := BaseIO) do
     let w ← get
     let dropped := if discard?.isSome then w.waiting else 0
     let w := if discard?.isSome then {w with queue := .empty, waiting := 0, bytes := 0} else w
     set {w with limit := max w.limit slots}
-    return (w.running + w.waiting, dropped, w.longest, w.mostBytes, w.byJobs)
+    return (w.running + w.waiting, dropped, w.longest, w.mostBytes, w.mostRunning, w.waits)
   EntryWork.start bctx.usage.entryWork slots
   repeat
     let workers ← bctx.usage.entryWork.atomically (m := BaseIO) (modifyGet fun w => (w.workers, {w with workers := #[]}))
@@ -821,8 +823,9 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
     logger.logEntry e
   unless longest == 0 && left == 0 do
     logger.logEntry (.trace s!"usage: the build's end waited {waited} ms for {left} store entries, {slots} at a time; \
-      the longest queue of entries held {longest}, at most {mostBytes / 1024} KiB by Lake's count\
-      {if byJobs == 0 then "" else s!"; {byJobs} run by modules' jobs"}\
+      the longest queue of entries held {longest}, at most {mostBytes / 1024} KiB by Lake's count; \
+      {mostRunning} workers at most while the jobs ran\
+      {if waits == 0 then "" else s!"; {waits} jobs waited for the queue"}\
       {if dropped == 0 then "" else s!"; {dropped} not started dropped"}")
   let compared ← bctx.usage.store.memo.compared.get
   if bctx.usage.delta.check then logger.logEntry (.info compared.text)

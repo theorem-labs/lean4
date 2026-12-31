@@ -5309,26 +5309,32 @@ def entryWeight (spec : Lake.Usage.CompileSpec) (keys : ByteArray) (trace? times
 /--
 Runs `act`, the store entry of `mod`'s compile (`Module.recordEntry`), behind the module's job, so that no importer waits
 for it: the build's entry workers (`UsageContext.entryWork`) take it in turn, each on a thread of its own, two at once
-while the build's jobs run and one per build slot at its end, each with the bytes of one output at a time. `weight` is
-what the entry holds while it waits (`entryWeight`): when the waiting entries hold more than `EntryWork.maxBytes`, this
-job runs the oldest ones itself before it returns (`EntryWork.submit`), so that their memory stays bounded; those
-entries are of other modules, or this one, and take no lock that this job holds. A job hands its entry over only once it
-gave back the module's publication lock and saved its trace, and only if its build action succeeded (`Module.buildLean`,
-`Module.withPublicationLockThen`, `Module.fetchRemote`): the entries it runs then are not part of its module's build
-time (but for a promotion that an importer's request runs, which is inside that importer's build action), and a kill
-while it runs them loses no compile of its own. A checkpoint
-writes the entries done by then; the build's end waits for every entry and logs their messages, but for a discarded
-pass, which drops the entries not started (`Lake.settleBuild`). A
+while the build's jobs run, more while the waiting ones hold more than `EntryWork.maxBytes` (one more for each oldest
+entry taken so, up to `EntryWork.writers`, so that one entry can add more than one; none stops before the build's end),
+and one per build slot at its end, each with the bytes of one output at a time. `weight` is what the entry holds while
+it waits (`entryWeight`). This job runs no entry: it waits only when `EntryWork.writers` workers run and the waiting
+entries still hold more than `EntryWork.maxBytes`, until the workers have taken enough (`EntryWork.submit`), so that
+their memory stays bounded. A job hands its entry over only once it gave back the
+module's publication lock and saved its trace, and only if its build action succeeded (`Module.buildLean`,
+`Module.withPublicationLockThen`, `Module.fetchRemote`), and a kill while it waits loses no compile of its own. A
+checkpoint writes the entries done by then; the build's end waits for every entry and logs their messages, but for a
+discarded pass, which drops the entries not started (`Lake.settleBuild`). A
 build killed before an entry is done loses that entry and no more: an entry goes into the store only from the build's
 list, by a checkpoint. `act` takes only bytes its job read, and files that it checks against the digests its job took,
 since another build can replace the module's outputs before it runs. An entry fails no build: an error it logs, or
 throws, is logged as a warning that the module has no store entry.
-Test hook, which only waits: with `LAKE_TEST_HOLD_ENTRY`, the entry of a module whose `<dir>/<module>.hold` exists writes
-`<dir>/<module>.held` and waits for `<dir>/<module>.go` before it reads anything.
+Test hooks, which only wait or weigh: with `LAKE_TEST_HOLD_ENTRY`, the entry of a module whose `<dir>/<module>.hold`
+exists writes `<dir>/<module>.held` and waits for `<dir>/<module>.go` before it reads anything, and the entry of a
+module whose `<dir>/<module>.weight` exists holds the number in that file by Lake's count, in place of `weight`.
 -/
 def Module.writeEntryBehind (mod : Module) (weight : Nat) (act : JobM Unit) : JobM Unit := do
   let work := (← getBuildContext).usage.entryWork
   let hold? := (← IO.getEnv "LAKE_TEST_HOLD_ENTRY").map FilePath.mk
+  let weight ← match hold? with
+    | some dir => do
+      let f := dir / s!"{mod.name}.weight"
+      if ← f.pathExists then pure (((← IO.FS.readFile f).trimAscii.toNat?).getD weight) else pure weight
+    | none => pure weight
   let act : JobM Unit := do
     if let some dir := hold? then
       if ← (dir / s!"{mod.name}.hold").pathExists then

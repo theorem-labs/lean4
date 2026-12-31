@@ -14,3 +14,7 @@ name = "Top"
 
 [[lean_lib]]
 name = "Check"
+
+[[lean_lib]]
+name = "W"
+globs = ["W.+"]

@@ -3,27 +3,38 @@ source ../common.sh
 
 ./clean.sh
 
-# The store entries that run behind their modules' jobs (`Module.writeEntryBehind`) wait in a queue that two workers take
-# (`EntryWork`). Each waiting entry holds its compile's setup, with a map entry for each module of the closure, so a queue
+# The store entries that run behind their modules' jobs (`Module.writeEntryBehind`) wait in a queue that the build's
+# entry workers take (`EntryWork`): two, and more while the queue holds more than 64 MiB, up to half the build slots (at
+# least four). Each waiting entry holds its compile's setup, with a map entry for each module of the closure, so a queue
 # that grows with the modules of a build takes memory without bound. Each row has a store (`LAKE_CACHE_DIR`) and a build
 # directory of its own. With `LAKE_TEST_HOLD_ENTRY`, the entry of a module whose `hold/<module>.hold` exists writes
-# `hold/<module>.held` and waits for `hold/<module>.go`.
+# `hold/<module>.held` and waits for `hold/<module>.go`, and one whose `hold/<module>.weight` exists holds that many
+# bytes by Lake's count.
 #   compiles  Two build slots (`LEAN_NUM_THREADS=2`). Q.A is a `prelude` file whose compile writes an entry; Q.B1, Q.B2
 #             and Q.B3 import it, and Q.C imports nothing of the workspace; each of these four runs until
 #             `hold/release` exists. Once two of them run, A's entry starts while they still run. Red where a worker
 #             is a task of the pool, which the running compiles hold, and Lake's jobs go first.
 #   memory    3,002 `prelude` modules in 60 layers of 50 behind M.R1 and M.R2, each module importing every module of the
 #             layer before (a closure of up to 3,000 modules), and Top importing the last layer. The entries of R1 and R2
-#             are held until Top is built, so the two workers take no other entry. Lake's peak memory (`peak.py`) may
-#             exceed that of the same build without entries (`LAKE_KEEP_ENTRIES=off`) by no more than 128 MiB, and the
-#             modules' jobs ran some of the entries (the build's end says how many). Red where the queue grows with the
-#             modules (about 3,000 entries), and where no job runs an entry.
+#             are held until Top is built, so the first two workers take no other entry. Lake's peak memory (`peak.py`)
+#             may exceed that of the same build without entries (`LAKE_KEEP_ENTRIES=off`) by no more than 128 MiB, and
+#             more than two workers ran while the jobs ran (the build's end says how many), which took the other
+#             entries. Red where the queue grows with the modules (about 3,000 entries), and where no further worker
+#             starts when the queue passes its limit.
 #   kill      As `memory`, killed in layer 30, with the entries of R1 and R2 held: the next build, after R2 gives `dflt`
 #             another type, which each module of layer 0 takes, builds Top and Check, which needs the new type of each
 #             of them, and says nothing of the store. Red where a lost or half-written entry keeps a module of layer 0.
 #             Three rows: `kill` (SIGKILL), `int` (SIGINT to Lake's process group, as a terminal's Ctrl-C) and `term`
 #             (SIGTERM to Lake alone, as a supervisor stops it). Lake starts in a process group of its own with SIGINT
 #             at its default action (a shell's background job ignores it). Lake must end within 60 s of the signal.
+#   full      Eight build slots, so four workers at most while the jobs run. W.H0 and W.H1, whose entries are held and
+#             take the first two workers; W.L (held, 1 KiB by its `.weight` file) behind them; then W.A (held), W.B and
+#             W.C, one behind the other, of 40 MiB each. B's entry finds the queue above 64 MiB with two workers: the
+#             limit rises to four, two more workers take L and A, and B's job goes on. C's entry then finds the queue
+#             above 64 MiB with all four workers held: C's job waits. The entries are released one second after C's
+#             `.olean` appears, or after 30 s. The build ends with exit 0, one wait, four workers at most, and every
+#             entry. Red where a job waits while fewer than four workers run (B waits with three, C is built only after
+#             the release, and at most three workers ran), and where a wait does not end when the workers take entries.
 copy_to_work lakefile.toml peak.py
 W=$PWD
 export LAKE_TEST_HOLD_ENTRY="$W/hold"
@@ -167,8 +178,8 @@ check memory-rc "$memory_rc" 0
 check memory-R2 "$(entry_of M.R2)" entry
 check memory-top "$(entry_of Top)" entry
 grep -E 'the longest queue of entries held' memory.out || echo "the build said nothing of its queue of entries"
-by_jobs=$(grep -oE "[0-9]+ run by modules' jobs" memory.out | head -n 1 | cut -d' ' -f1 || :)
-check memory-by-jobs "$([ "${by_jobs:-0}" -gt 0 ] && echo some || echo "none (${by_jobs:-0})")" some
+workers=$(grep -oE "[0-9]+ workers at most while the jobs ran" memory.out | head -n 1 | cut -d' ' -f1 || :)
+check memory-workers "$([ "${workers:-0}" -gt 2 ] && echo more || echo "not more than two (${workers:-UNKNOWN})")" more
 extra=UNKNOWN
 if [[ "$off_kib" =~ ^[0-9]+$ && "$memory_kib" =~ ^[0-9]+$ ]]; then
   extra=$(( (memory_kib - off_kib) / 1024 ))
@@ -176,6 +187,36 @@ if [[ "$off_kib" =~ ^[0-9]+$ && "$memory_kib" =~ ^[0-9]+$ ]]; then
 fi
 echo "peak: ${off_kib} KiB without entries, ${memory_kib} KiB with them: $extra"
 check memory-peak "${extra%% *}" bounded
+
+# The modules of `full`
+mkdir -p W
+printf 'prelude\ninductive WH0 where\n  | a\n' > W/H0.lean
+printf 'prelude\ninductive WH1 where\n  | a\n' > W/H1.lean
+printf 'prelude\nimport W.H0\nimport W.H1\ninductive WL where\n  | a\n' > W/L.lean
+printf 'prelude\nimport W.L\ninductive WA where\n  | a\n' > W/A.lean
+printf 'prelude\nimport W.A\ninductive WB where\n  | a\n' > W/B.lean
+printf 'prelude\nimport W.B\ninductive WC where\n  | a\n' > W/C.lean
+
+fresh full
+for m in H0 H1 L A; do touch "hold/W.$m.hold"; done
+echo 1024 > hold/W.L.weight
+for m in A B C; do echo $((40 * 1024 * 1024)) > "hold/W.$m.weight"; done
+(
+  if await_file .lake/build/lib/lean/W/C.olean 300 > /dev/null; then sleep 1; echo C-built > hold/why; else echo timeout > hold/why; fi
+  for m in H0 H1 L A; do touch "hold/W.$m.go"; done
+) &
+releaser=$!
+full_rc=0
+LEAN_NUM_THREADS=8 LAKE_USAGE_KEEP=off "$LAKE" build -v W > full.out 2>&1 || full_rc=$?
+wait "$releaser" 2> /dev/null || :
+cat full.out >&2
+check full-rc "$full_rc" 0
+check full-release "$(cat hold/why 2> /dev/null || echo UNKNOWN)" C-built
+grep -E 'the longest queue of entries held' full.out || echo "the build said nothing of its queue of entries"
+check full-workers "$(grep -oE '[0-9]+ workers at most while the jobs ran' full.out | head -n 1 | cut -d' ' -f1)" 4
+check full-waits "$(grep -oE '[0-9]+ jobs waited for the queue' full.out | head -n 1 | cut -d' ' -f1)" 1
+check full-C "$(entry_of W.C)" entry
+check full-H0 "$(entry_of W.H0)" entry
 
 kill_row() {  # kill_row ROW SIGNAL TARGET EXIT: the build signalled in layer 30 with SIGNAL sent to TARGET (pid or group)
   local row=$1 sig=$2 target=$3 want=$4 rc=0 kill_start i kept
