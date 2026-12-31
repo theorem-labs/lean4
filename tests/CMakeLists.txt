@@ -295,10 +295,12 @@ if(LAKE_CI)
 endif()
 file(GLOB_RECURSE LEANLAKETESTS ${LAKE_TEST_GLOBS})
 foreach(T ${LEANLAKETESTS})
-  if(NOT T MATCHES ".*(lake-packages|bootstrap|toolchain|online).*")
+  cmake_path(RELATIVE_PATH T BASE_DIRECTORY ${LEAN_SOURCE_DIR}/.. OUTPUT_VARIABLE T_PATH)
+  # Whole directory names below the checkout: a test whose name only starts with one of them (`toolchainTrace`) runs,
+  # and so does every test of a checkout below a directory with such a name
+  if(NOT "/${T_PATH}" MATCHES "/(lake-packages|bootstrap|toolchain|online)/")
     get_filename_component(T_DIR ${T} DIRECTORY)
     get_filename_component(DIR_NAME ${T_DIR} NAME)
-    cmake_path(RELATIVE_PATH T BASE_DIRECTORY ${LEAN_SOURCE_DIR}/.. OUTPUT_VARIABLE T_PATH)
     add_test(
       NAME "${T_PATH}"
       WORKING_DIRECTORY "${T_DIR}"

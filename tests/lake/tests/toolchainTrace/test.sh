@@ -18,8 +18,9 @@
 #   library links again. Only `bin/llvm-ar` grown: the static library is archived again (the bundle's digest is in every
 #   native trace, so each change also compiles the objects again). Only `include/lean/lean.h`
 #   changed: the object compiles again. Only a program of `libexec/` changed, which no `-###` output names (a `gcc`'s
-#   `lto1`, which `lto-wrapper` runs): the object compiles again. Only Lake's own library of a release archive's `lib/`
-#   changed (`lib/libLake_shared.so`): every output is reused;
+#   `lto1`, which `lto-wrapper` runs): the object compiles again. Only Lake's own library grown, the `libLake_shared` that
+#   the copied `lake` loads: in `lib/` of a release archive every output is reused; in `lib/lean/` of a build tree, which
+#   a link with Lean's flags can read, every link runs again and no object compiles again;
 # - the effective arguments of what the driver runs (`Lake.normalizeProbeArgs`): the library Tc links with the bundled
 #   clang and a configuration file (`--config=`), whose text changes only a linker flag (`-z noexecstack` to
 #   `-z execstack`): the library links again, and its objects do not compile again. A copy of the workspace at another
@@ -219,11 +220,39 @@ cd work/nws
 
 nbuild native2
 no_match_pat 'Built Tn|Built tnexe' native2.out
-# A release archive holds Lake's library in `lib/` too: no native step reads that one
-if [ -e "$TC/lib/libLake_shared.so" ]; then grown lib/libLake_shared.so
-else python3 "$SETFILE" "$TC" lib/libLake_shared.so "Lake's library, which no native step reads"; fi
-nbuild nativelake
-no_match_pat 'Built Tn|Built tnexe' nativelake.out
+# Lake's own library as the copied `lake` (or `lean`) loads it: the first `libLake_shared` of the loader's search, which
+# is `lib/` in a release archive, `lib/lean/` in a build tree. Grown, so that the tool still starts. No compile reads
+# either: in `lib/` no native step reads it, so every output is reused; in `lib/lean/` a link with Lean's flags can
+# read it (`Lake.nativeLinkFile`), so every link runs again, and no object compiles again
+lakelib=
+for prog in bin/lake bin/lean; do
+  lakelib=$({ LD_TRACE_LOADED_OBJECTS=1 "$TC/$prog" 2> /dev/null || :; } |
+    awk '$1 ~ /^libLake_shared/ && $3 ~ /^\// {print $3; exit}')
+  [ -z "$lakelib" ] || break
+done
+if [ -z "$lakelib" ]; then
+  echo "SKIPPED row lakelib: neither the copied lake nor its lean loads a libLake_shared"
+else
+  lakelib=$(realpath "$lakelib")
+  tcroot=$(realpath "$TC")
+  case $lakelib in
+    "$tcroot"/*) ;;
+    *) echo "FAILURE: the copied lake loads Lake's library from outside the copy: $lakelib"; exit 1 ;;
+  esac
+  lakelib=${lakelib#"$tcroot"/}
+  echo "row lakelib: $lakelib"
+  grown "$lakelib"
+  "$TC/bin/lake" --version > /dev/null || { echo "FAILURE: the copied lake does not start with its library grown"; exit 1; }
+  nbuild nativelake
+  case $lakelib in
+    lib/lean/*)
+      match_pat 'Built Tn\.A:dynlib' nativelake.out
+      match_pat 'Built Tn:shared' nativelake.out
+      match_pat 'Built tnexe' nativelake.out
+      no_match_pat 'Built [^ ]*:c\.o' nativelake.out ;;
+    *) no_match_pat 'Built Tn|Built tnexe' nativelake.out ;;
+  esac
+fi
 grown bin/clang
 nbuild nativecc
 match_pat 'Built Tn\.A:c\.o' nativecc.out
@@ -285,9 +314,27 @@ sed -i 's/-fbracket-depth=500/-fbracket-depth=600/' lakefile.toml
 mbuild leancflag
 match_pat 'Built Tm\.A:c\.o' leancflag.out
 
-# A C compiler outside the toolchain: a wrapper that runs its child, a script that runs this machine's `cc`
-CC=$(command -v cc)
+# A C compiler outside the toolchain that is machine code: a small program, built here with this machine's `cc`, that
+# runs the toolchain's `leanc` (the bundled clang with its own headers and libraries; Lake gives a compiler of
+# `LEAN_CC` none of those). It clears `LEAN_CC` first, as `leanc` would otherwise run that compiler, which can be this
+# program. Not this machine's `cc`, which can be a script (Nix's is) and can lack the `libc++` that the bundled
+# toolchain's link flags name (`-lc++ -lc++abi`)
 CDRV=$LOGS/cdrv; mkdir -p "$CDRV"
+cat > "$CDRV/outcc.c" <<'EOF'
+#include <stdlib.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  (void)argc;
+  unsetenv("LEAN_CC");
+  argv[0] = (char *)TARGET;
+  execv(TARGET, argv);
+  return 127;
+}
+EOF
+cc -O1 -DTARGET="\"$TC/bin/leanc\"" -o "$CDRV/outcc" "$CDRV/outcc.c" ||
+  { echo "FAILURE: UNKNOWN: this machine's cc cannot build the outside compiler"; exit 1; }
+CC=$CDRV/outcc
+# and a wrapper that runs its child, a script that runs that compiler
 printf '#!/bin/sh\nexec "%s/child" "$@"\n' "$CDRV" > "$CDRV/cc"; chmod +x "$CDRV/cc"
 # child VERSION [APPEND]: the wrapper's child, VERSION only changing its bytes; with APPEND, the child adds a byte to
 # each object it writes, which no `-###` output shows
@@ -310,8 +357,8 @@ child two
 nbuild customchild LEAN_CC="$CDRV/cc"
 match_pat 'Built Tn\.A:c\.o' customchild.out
 match_pat 'Built Tn\.A:dynlib' customchild.out
-# A compiler outside the toolchain that is machine code, this machine's `cc` itself, reuses on a build with nothing changed
-[ "$(head -c 2 "$CC")" != '#!' ] || { echo "FAILURE: UNKNOWN: this machine's cc is a script"; exit 1; }
+# The compiler outside the toolchain that is machine code (`outcc`) reuses on a build with nothing changed
+[ "$(head -c 2 "$CC")" != '#!' ] || { echo "FAILURE: UNKNOWN: the outside compiler is a script"; exit 1; }
 nbuild customplain1 LEAN_CC="$CC"
 match_pat 'Built Tn\.A:c\.o' customplain1.out
 no_match_pat 'always built' customplain1.out
@@ -548,8 +595,9 @@ if [ "$UNAME" = Linux ]; then
   hbuild retractafter
 fi
 
-# helper: a program beside the bundled clang that the manifest does not list, run as `LEAN_CC`, never reuses
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$TC/bin/clang" > "$TC/bin/clang-helper"; chmod +x "$TC/bin/clang-helper"
+# helper: a program beside the bundled clang that the manifest does not list, run as `LEAN_CC`, never reuses (it runs
+# the outside compiler, as the bundled clang alone has no headers when Lake runs it as `LEAN_CC`)
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$CC" > "$TC/bin/clang-helper"; chmod +x "$TC/bin/clang-helper"
 out helper1 env -u LEAN_AR LEAN_CC="$TC/bin/clang-helper" "$TC/bin/lake" build -v Th
 out helper2 env -u LEAN_AR LEAN_CC="$TC/bin/clang-helper" "$TC/bin/lake" build -v Th
 match_pat 'Built Th\.A:c\.o' helper2.out
