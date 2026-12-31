@@ -346,20 +346,21 @@ case_push_scale() {
   # A long queue costs a push work in proportion to its lines. The push's workers share what it
   # did with each line's claim (2 updates per line), so a map that copies itself on each update
   # makes a queue of n lines cost n^2 (32,000 lines about 60 s more than an empty queue). Here
-  # pushes of 0, 16,000 and 32,000 lines that are not JSON (each dropped as invalid) are timed in
+  # pushes of 0, 8,000 and 32,000 lines that are not JSON (each dropped as invalid) are timed in
   # CPU (user and system, of Lake and its children): what 32,000 lines add to the empty queue's
-  # must be less than 3 times what 16,000 lines add (linear work gives 2, the copying map 4).
-  # Other processes must not move that ratio. Each push runs on one CPU (`push_check cpu`), so its
-  # CPU time is the work it does, not the time its threads spend waiting for one another, which
-  # depends on what else the machine runs. Load can still slow the CPU from one push to the next,
-  # so each size is pushed in 3 rounds, in alternating order, and counts the least CPU it took:
-  # load only adds to it. If 16,000 lines add under 50 ms, the ratio is noise, and 32,000 lines
+  # must be less than 8 times what 8,000 lines add (linear work gives 4, the copying map 16).
+  # Each push runs on one CPU (`push_check cpu`), so its CPU time is the work it does, not the
+  # time its threads spend waiting for one another, which depends on what else the machine runs.
+  # The CPU time of one push still moves with the load, up and down (beside 32 busy loops one
+  # 16,000-line push took 0.179 s where two others took 0.269 s and 0.264 s), so each size is
+  # pushed in 5 rounds, in rotating order, and the median of each size counts: one push out of
+  # line moves no median. If 8,000 lines add under 50 ms, the ratio is noise, and 32,000 lines
   # must instead add less than 10 s.
   push_fresh
   test_cmd mkdir -p "$PUSH_CACHE"
   local n cpu="$WORK_DIR/push-cpu"
   rm -f "$cpu".*
-  for n in 0 16000 32000 32000 16000 0 0 16000 32000; do
+  for n in 0 8000 32000 32000 0 8000 8000 32000 0 0 32000 8000 8000 0 32000; do
     rm -f "$PUSH_QUEUE" "$PUSH_DROPPED"
     : > "$PUSH_QUEUE"
     [ "$n" = 0 ] || seq -f 'not json %.0f' 1 "$n" > "$PUSH_QUEUE"
@@ -368,19 +369,20 @@ case_push_scale() {
     [ "$n" = 0 ] || test_cmd_eq "$n" push_check dropped "$PUSH_DROPPED" invalid
   done
   "$PYTHON" -c '
-import sys
-runs = [[float(line) for line in open(f"{sys.argv[1]}.{n}")] for n in (0, 16000, 32000)]
-assert [len(r) for r in runs] == [3, 3, 3], runs
-for n, r in zip(("empty", "16,000 lines", "32,000 lines"), runs):
+import statistics, sys
+runs = [[float(line) for line in open(f"{sys.argv[1]}.{n}")] for n in (0, 8000, 32000)]
+assert [len(r) for r in runs] == [5, 5, 5], runs
+for n, r in zip(("empty", "8,000 lines", "32,000 lines"), runs):
     print("push CPU seconds, %s: %s" % (n, " ".join("%.3f" % t for t in r)))
-empty, half, full = cpu = [min(r) for r in runs]
-if half - empty < 0.05:
-    print("16,000 lines add under 50 ms of CPU; 32,000 lines must add under 10 s")
+empty, part, full = cpu = [statistics.median(r) for r in runs]
+print("push CPU seconds, medians: %s" % " ".join("%.3f" % t for t in cpu))
+if part - empty < 0.05:
+    print("8,000 lines add under 50 ms of CPU; 32,000 lines must add under 10 s")
     assert full - empty < 10, cpu
 else:
-    ratio = (full - empty) / (half - empty)
-    print("32,000 lines add %.2f times the CPU that 16,000 lines add" % ratio)
-    assert ratio < 3, (ratio, cpu)
+    ratio = (full - empty) / (part - empty)
+    print("32,000 lines add %.2f times the CPU that 8,000 lines add (fails at 8)" % ratio)
+    assert ratio < 8, (ratio, cpu)
 ' "$cpu"
 }
 
