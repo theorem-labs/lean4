@@ -431,7 +431,7 @@ else fail "l17: exit $rc: $(cat "$work/l17.out")"; fi
 # modules would be replayed, not compiled, so nothing would show their sources. Refused, naming the package.
 dep4=$work/dep4
 mkdir -p "$dep4" && printf 'name = "dep4"\n\n[[lean_lib]]\nname = "Gen"\n' > "$dep4/lakefile.toml"
-printf '/.lake\nGen.lean\n' > "$dep4/.gitignore"
+printf '/.lake\nGen.lean\nlake-manifest.json\n' > "$dep4/.gitignore"
 git -C "$dep4" init -q && gcommit "$dep4" > /dev/null
 printf 'prelude\ninductive TG where\n  | g\n' > "$dep4/Gen.lean"
 (cd "$dep4" && "$LAKE" build Gen) > "$work/dep4-build.out" 2>&1 || fail "dep4: its build failed: $(cat "$work/dep4-build.out")"
@@ -448,7 +448,7 @@ else fail "l16: exit $rc: $(cat "$work/l16.out")"; fi
 # An ignored lakefile.lean beside the tracked lakefile.toml, which Lake loads instead: refused, naming the file.
 l18=$work/l18
 lake_tree "$l18" > /dev/null
-printf 'lakefile.lean\n' > "$l18/.gitignore"
+printf '/.lake\nlakefile.lean\n' > "$l18/.gitignore"
 l18commit=$(gcommit "$l18")
 printf 'import Lake\nopen Lake DSL\npackage audit\nlean_lib A\nlean_lib B\nlean_lib C\n@[default_target] lean_lib D\n' \
   > "$l18/lakefile.lean"
@@ -458,24 +458,36 @@ if [ $rc != 0 ] && has l18 "lakefile.lean is not tracked by git there" && [ ! -e
 then ok "l18: an ignored lakefile.lean that Lake loads instead of the tracked lakefile.toml is refused"
 else fail "l18: exit $rc: $(cat "$work/l18.out")"; fi
 # Package overrides, which put another package where the manifest names one: `.lake/package-overrides.json` (ignored
-# with /.lake), and `--packages`, which the clean build does not get. Both refused.
+# with /.lake), and `--packages`, which the clean build does not get. Each puts a copy of the required package dep3 (a
+# clean checkout of its own) in its place, in a tree of its own. Both refused.
+dep3b=$work/dep3b
+cp -r "$dep3" "$dep3b"
+over() {
+  printf '{"version": "1.1.0", "packages": [{"type": "path", "name": "dep3", "inherited": false, "dir": "%s"}]}\n' \
+    "$dep3b" > "$1"
+}
+over_tree() {
+  lake_tree "$1" > /dev/null
+  printf '/.lake\n' > "$1/.gitignore"
+  printf '\n[[require]]\nname = "dep3"\npath = "%s"\n' "$dep3" >> "$1/lakefile.toml"
+  gcommit "$1"
+}
 l19=$work/l19
-lake_tree "$l19" > /dev/null
-printf '/.lake\n' > "$l19/.gitignore"
-l19commit=$(gcommit "$l19")
-mkdir -p "$l19/.lake" && printf '{"version": "1.1.0", "packages": []}\n' > "$l19/.lake/package-overrides.json"
+l19commit=$(over_tree "$l19")
+mkdir -p "$l19/.lake" && over "$l19/.lake/package-overrides.json"
 act manifest "$store" "$work/b2.dec" "$l19commit" lake "$work/l19-cut.json" || fail "the l19 manifest"
 LAKE_CACHE_DIR=$work/l19.cache run l19 "$l19" usage audit clean --commit "$l19commit" --manifest "$work/l19-cut.json"
 if [ $rc != 0 ] && has l19 "package-overrides.json" && [ ! -e "$l19/.lake/build" ]
-then ok "l19: a package-overrides.json is refused, and nothing is built"
+then ok "l19: a package-overrides.json that puts another dep3 in place is refused, and nothing is built"
 else fail "l19: exit $rc: $(cat "$work/l19.out")"; fi
-rm "$l19/.lake/package-overrides.json"
-printf '{"version": "1.1.0", "packages": [{"type": "path", "name": "dep3", "inherited": false, "dir": "%s"}]}\n' \
-  "$dep3" > "$work/overrides.json"
-LAKE_CACHE_DIR=$work/l20.cache run l20 "$l19" usage audit clean --commit "$l19commit" --manifest "$work/l19-cut.json" \
+l20=$work/l20
+l20commit=$(over_tree "$l20")
+over "$work/overrides.json"
+act manifest "$store" "$work/b2.dec" "$l20commit" lake "$work/l20-cut.json" || fail "the l20 manifest"
+LAKE_CACHE_DIR=$work/l20.cache run l20 "$l20" usage audit clean --commit "$l20commit" --manifest "$work/l20-cut.json" \
   --packages "$work/overrides.json"
-if [ $rc != 0 ] && has l20 "--packages" && [ ! -e "$l19/.lake/build" ]
-then ok "l20: --packages is refused, and nothing is built"
+if [ $rc != 0 ] && has l20 "--packages" && [ ! -e "$l20/.lake/build" ]
+then ok "l20: --packages that puts another dep3 in place is refused, and nothing is built"
 else fail "l20: exit $rc: $(cat "$work/l20.out")"; fi
 # A package from git at a branch, whose commit the root's manifest gives: when git ignores that manifest, the commit
 # does not fix the package's commit (with no manifest, Lake takes the branch as it is today, as a fresh clone does).
