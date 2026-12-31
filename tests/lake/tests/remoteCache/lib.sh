@@ -17,11 +17,11 @@ PYTHON="${PYTHON:-python3}"
 # The mock server, and the uploads that fill it, have requirements CI may not satisfy
 if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2> /dev/null; then
   echo "SKIPPED: $PYTHON 3.11 or later not found"
-  exit 0
+  exit 77
 fi
 if ! grep -q -- '--aws-sigv4' <<< "$(curl --help all 2> /dev/null)"; then
   echo "SKIPPED: curl does not support '--aws-sigv4'"
-  exit 0
+  exit 77
 fi
 
 # This file's directory, and that of the test that sources it

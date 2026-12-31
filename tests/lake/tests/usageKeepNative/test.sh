@@ -478,7 +478,8 @@ for r in ${CASES:-archive promotion rest independent output kept old}; do
   (set -e; "${r}_row")
   status=$?
   set -e
-  [ "$status" = 0 ] || row "$r" "exit $status" "exit 0" "the row stopped"
+  # 77: this machine has not what the row needs, and the row said so
+  [ "$status" = 0 ] || [ "$status" = 77 ] || row "$r" "exit $status" "exit 0" "the row stopped"
 done
 grep -q '^PASS' "$ROWS" || { echo "FAILURE: UNKNOWN: no row was judged"; exit 1; }
 if grep '^FAIL' "$ROWS"; then exit 1; fi

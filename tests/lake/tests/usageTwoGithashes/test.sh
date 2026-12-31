@@ -210,8 +210,8 @@ for n in rec-incomplete-other rec-incomplete-unnamed; do
 done
 [ "$fails" = 0 ] || { echo "$fails failures before the row remote"; exit 1; }
 
-# The setup of the shared remote cache's tests: a mock server, its address in `LAKE_CONFIG`, and a token. It leaves with
-# success where the machine has not what it needs, so it comes last. It works in `work`, and changes to it
+# The setup of the shared remote cache's tests: a mock server, its address in `LAKE_CONFIG`, and a token. It ends the test
+# with 77 where the machine has not what it needs, so it comes last. It works in `work`, and changes to it
 source ../remoteCache/lib.sh
 echo "# ROW remote"
 remote() {  # remote TOOLCHAIN DIR CACHE NAME [ENV...]: a build that reads the shared remote cache, and queues what it makes

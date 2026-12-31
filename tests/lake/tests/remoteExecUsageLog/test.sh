@@ -4,7 +4,8 @@ source ../common.sh
 source ../remoteExec/usage-cutoff.sh
 source ../remoteExec/usage-keep.sh
 
-inventory=(executed cached local-cache stamp bucket timeout import-failed error kept)
+inventory=(executed cached local-cache stamp timeout import-failed error kept)
+logs=()
 
 check_lines() {
   local label=$1
@@ -14,7 +15,9 @@ check_lines() {
 
 # The bucket result: seed the mock remote cache from a service build, whose keys a service build restores by, then restore
 # by input hash with no request for a module. Start the remoteCache fixture before other builds populate work/.
+set +e
 (
+  set -e
   source ../remoteCache/lib.sh
   export LAKE_ARTIFACT_CACHE=true LAKE_RESTORE_ARTIFACTS=true
   make_chain "$W/bucket-seed"
@@ -29,6 +32,14 @@ check_lines() {
   hello_only bucket
   check_lines bucket --modules T.A --expect 'T.A:result=bucket,rest=null'
 )
+status=$?
+set -e
+case $status in
+  0) inventory+=(bucket) logs+=(bucket) ;;
+  # This machine has not what the mock remote cache needs, and `lib.sh` said so; no row below needs it
+  77) ;;
+  *) exit "$status" ;;
+esac
 
 # Mix a stamp, a keep, a cache hit, an executed job and a failed job.
 make_log_tree() {
@@ -206,7 +217,7 @@ LAKE_CACHE_DIR="$W/local-error.cache" build_at local-error "$W/local-error" T.A 
 test_exp "$status" = 1
 match_text 'noSuchLocalConstant' "$W/local-error.out"
 
-logs=(bucket mixed restored healthy quiet outage mismatch error oom disk-limit timeout)
+logs+=(mixed restored healthy quiet outage mismatch error oom disk-limit timeout)
 
 # Check the inventory in both directions, including any unexpected new result.
 actual=$(for label in "${logs[@]}"; do remote_results "$label"; done | cut -d ' ' -f 1 | sort -u)

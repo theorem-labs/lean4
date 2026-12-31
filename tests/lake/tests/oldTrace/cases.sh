@@ -110,7 +110,7 @@ done
 
 if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: ending Lake at each step of a module's build requires LD_PRELOAD"
-  exit 0
+  exit 77
 fi
 test_cmd cc -shared -fPIC -o "$W/die-at-step.so" "$OLD_TRACE_DIR/DieAtStep.c" -ldl
 LAKE_REMOTE_EXEC_SYSROOT=$(lean --print-prefix)

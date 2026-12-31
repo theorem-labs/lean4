@@ -129,7 +129,7 @@ check_parts() {
 trap ./clean.sh EXIT
 if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: the cases run shell programs (Linux only)"
-  exit 0
+  exit 77
 fi
 
 # before any build, so that a part that lost a row fails in a second
