@@ -46,4 +46,28 @@ else
   check .lake/build/c/wp.d "one-word spelling, second build"
 fi
 
+# The long spelling of `-MD` (`--write-dependencies`): a probe must drop it as well, else it writes a list named after
+# its own input in Lake's working directory (this one), beside the step's file. The check compares every file outside
+# `.lake` with its size and time, not only the names, so that a probe that writes again a file that is already there
+# (a `-.d` that an earlier run left) still shows.
+if ! "$CC" --write-dependencies -MF long-probe.d -I native/inc -c native/probe.c -o long-probe.o > /dev/null 2>&1; then
+  rm -f long-probe.d long-probe.o
+  echo "left out: '$CC' does not take '--write-dependencies'"
+else
+  rm -f long-probe.d long-probe.o
+  files() { find . -path ./.lake -prune -o -type f ! -name lake-manifest.json -printf '%P\t%s\t%T@\n' | sort; }
+  before=$(files)
+  test_run build long.o
+  check .lake/build/c/long.d "long spelling, first build"
+  test_run build long.o
+  check .lake/build/c/long.d "long spelling, second build"
+  after=$(files)
+  new=$(comm -13 <(echo "$before") <(echo "$after") | cut -f1 | tr '\n' ' ')
+  if [ -n "$new" ]; then
+    echo "FAILURE: long spelling: a probe wrote in the working directory: $new"
+    exit 1
+  fi
+  echo "long spelling: no file written in the working directory"
+fi
+
 ./clean.sh

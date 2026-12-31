@@ -29,3 +29,14 @@ target wp.o pkg : FilePath := do
   let mine := (pkg.buildDir / "c" / "wp.d").toString
   buildO (pkg.buildDir / "c" / "wp.o") srcJob #[]
     #["-O2", "-fPIC", "-I", (pkg.dir / "native" / "inc").toString, "-Wp,-MD," ++ mine] cc
+
+/--
+The same step with the long spelling of `-MD` that gcc's and clang's drivers take (`--write-dependencies`). A probe must
+drop it as well: left in, it makes the probe write a list named after the probe's input in Lake's working directory.
+-/
+target long.o pkg : FilePath := do
+  let srcJob ← inputTextFile <| pkg.dir / "native" / "probe.c"
+  let cc := (← IO.getEnv "LEAN_CC").getD "cc"
+  let mine := (pkg.buildDir / "c" / "long.d").toString
+  buildO (pkg.buildDir / "c" / "long.o") srcJob #[]
+    #["-O2", "-fPIC", "-I", (pkg.dir / "native" / "inc").toString, "--write-dependencies", "-MF", mine] cc

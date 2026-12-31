@@ -645,6 +645,17 @@ def heldDirs (dirs : Array FilePath) (sysroot : FilePath) : BaseIO (Array FilePa
 public def depFlags : Array String :=
   #["-M", "-MM", "-MD", "-MMD", "-MF", "-MG", "-MP", "-MT", "-MQ", "-MJ"]
 
+/-- The long spellings of `-M`, `-MM`, `-MD`, `-MMD` and `-MG` that gcc's and clang's drivers take. -/
+def longDepFlags : Array String :=
+  #["--dependencies", "--user-dependencies", "--write-dependencies", "--write-user-dependencies",
+    "--print-missing-file-dependencies"]
+
+/-- Whether `a` is one of `longDepFlags`, or the start of one after `--`, as gcc's driver takes an abbreviation of a long
+option (`--write-dep`). An abbreviation that gcc finds ambiguous, or that clang does not know, fails the step's own
+compile, so to drop it from a probe changes nothing. -/
+def isLongDepFlag (a : String) : Bool :=
+  a.length > 2 && a.startsWith "--" && longDepFlags.any (·.startsWith a)
+
 /-- The flags that take the next argument as their value where the preprocessor reads them itself, handed on by
 `-Wp,` or `-Xpreprocessor` (where `-MD file` and `-MMD file` name the list's file), or by `-Xclang` to clang's own front
 end (`-dependency-file file`). -/
@@ -656,7 +667,10 @@ def handedDepValueFlags : Array String :=
 
 A probe of the compiler's identity runs with the step's own arguments (`cc <args> -E -v -x c -` for the search order).
 With the step's `-MD -MF path` among them, the PROBE writes its own list to that path, over the one the real compile
-wrote: the user's file then names `<stdin>` and nothing else. A probe must leave the step's files alone.
+wrote: the user's file then names `<stdin>` and nothing else. A probe must leave the step's files alone. The long
+spellings count too (`isLongDepFlag`): with `--write-dependencies` left in, a probe writes a list named after its input
+(`-.d`, or the source's name) in Lake's working directory, and the probe that reads the list from its standard output
+(`leanCodeInC?`) gets none.
 
 `-MF`, `-MT`, `-MQ` and `-MJ` take a value in the next argument or in the same one (`-MQtarget`), and the value is
 dropped with the flag: a value left behind is an input to the probe, and `gcc dep.json -dM -E -x c -` fails, as do
@@ -668,7 +682,7 @@ header that the list names.
 -/
 public def withoutDepFlags (args : Array String) : Array String := Id.run do
   let takesValue := #["-MF", "-MT", "-MQ", "-MJ"]
-  let isDep (a : String) := depFlags.contains a || takesValue.any (a.startsWith ·)
+  let isDep (a : String) := depFlags.contains a || takesValue.any (a.startsWith ·) || isLongDepFlag a
   -- the parts of a `-Wp,` list without the dependency flags and their values
   let keptParts (parts : List String) : List String := Id.run do
     let mut kept := #[]
