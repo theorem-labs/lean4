@@ -453,10 +453,15 @@ audit clean
            audit: <N> kept modules recompiled, <D> differ`. With --audit-run,
            each --manifest is the builder whose manifest of <SHA> the --staging
            store holds, and the audit records its result as `ctl/audits/<ID>`
-           in the --target store, once. Exits 0, 1 (confirmed, and the cutoff
-           is off now), 2 (`UNKNOWN`: nothing could be compared), 3 (mismatches
-           wait for --confirm-manifest: `usage audit: needs confirmation:
-           <module>`), 4 (a record of the run is there), 5 (confirmed, but the
+           in the --target store, once. Exits 0 (every kept module compared),
+           1 (confirmed, and the cutoff is off now), 2 (`UNKNOWN`: nothing
+           could be compared, or a kept module was not comparable and nothing
+           graver was found: `usage audit: UNKNOWN: compared <N> of <K> kept
+           modules`), 3 (mismatches wait for confirmation: `usage audit:
+           needs confirmation: <module>`, then `: <why>` when fresh compiles
+           were tried and could not confirm it; in manifest mode give two
+           --confirm-manifest that have its rows, in Lake mode run again),
+           4 (a record of the run is there), 5 (confirmed, but the
            disable was not written: the control moved, could not be read, or
            the store refused) or 6 (nothing confirmed and a module
            nondeterministic, which is no pass; or --audit-run wrote no record:

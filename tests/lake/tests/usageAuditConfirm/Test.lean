@@ -9,7 +9,7 @@ open Lean Lake Lake.Usage
 def kindOf : CleanOutcome → String
   | .same => "same"
   | .notComparable _ => "notComparable"
-  | .needsConfirmation _ => "needsConfirmation"
+  | .needsConfirmation .. => "needsConfirmation"
   | .confirmed .. => "confirmed"
   | .nondeterministic _ => "nondeterministic"
 
@@ -70,3 +70,21 @@ def unstableAlone : CleanOutcome := confirmMismatch kept2 #["ilean"]
   among2
 #guard audited unstableAlone == (#["usage audit: nondeterministic: B: ilean",
   "usage audit: 1 kept modules recompiled, 0 differ"], 6)
+-- a mismatch that the fresh compiles given cannot confirm waits for confirmation (exit 3) and says why; with none given,
+-- it says nothing more
+#guard audited (.needsConfirmation #["olean"] "a confirmation manifest has no row of it") ==
+  (#["usage audit: needs confirmation: B: a confirmation manifest has no row of it",
+    "usage audit: 1 kept modules recompiled, 0 differ"], 3)
+#guard audited (.needsConfirmation #["olean"]) ==
+  (#["usage audit: needs confirmation: B", "usage audit: 1 kept modules recompiled, 0 differ"], 3)
+
+-- a kept module that could not be compared, beside one that is the same: UNKNOWN, exit 2, no pass (it may be a wrong
+-- keep the audit did not see); beside a confirmed one, the confirmed one decides (exit 1)
+def auditedTwo (b c : CleanOutcome) : Array String × UInt32 :=
+  let ms : Array CleanModule := #[{module := `B, source := "m", outcome := b}, {module := `C, source := "m", outcome := c}]
+  (CleanCounts.lines (CleanCounts.of ms) ms, (CleanCounts.of ms).exitCode)
+#guard auditedTwo .same (.notComparable "it has no clean compile") == (#["usage audit: not comparable: C: it has no \
+  clean compile", "usage audit: UNKNOWN: compared 1 of 2 kept modules (1 not comparable)"], 2)
+#guard (auditedTwo wrongBesideUnstable (.notComparable "it has no clean compile")).2 == 1
+-- the control: both the same, exit 0
+#guard auditedTwo .same .same == (#["usage audit: 2 kept modules recompiled, 0 differ"], 0)

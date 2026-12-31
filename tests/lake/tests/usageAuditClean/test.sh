@@ -125,8 +125,23 @@ run m5 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-none.j
 
 st=$(fresh_store m6)
 run m6 "$work" usage audit clean --commit "$commit" --manifest "$work/cut.json" --clean-manifest "$work/clean-id.json" --store "$st"
-[ $rc = 0 ] && has m6 "usage audit: not comparable: B: identity 0000" && has m6 "2 kept modules recompiled, 0 differ" &&
-  ok "m6: a clean compile of another identity is not comparable" || fail "m6: exit $rc: $(cat "$work/m6.out")"
+# Exit 2, not 0: B, not compared, may be a wrong keep that the audit did not see.
+[ $rc = 2 ] && has m6 "usage audit: not comparable: B: identity 0000" &&
+  has m6 "usage audit: UNKNOWN: compared 2 of 3 kept modules (1 not comparable)" &&
+  ok "m6: a clean compile of another identity is not comparable: UNKNOWN, exit 2" || fail "m6: exit $rc: $(cat "$work/m6.out")"
+
+# A mismatch whose fresh compiles cannot be had (a confirmation manifest has no row of B) stays a mismatch that waits
+# for confirmation: exit 3, nothing written, and the line says why; it is never set aside as not comparable, which would
+# pass C and D alone.
+st=$(fresh_store m10)
+before=$(digest "$st/ctl/cutoff")
+run m10 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean-nob.json" --store "$st"
+if [ $rc = 3 ] && has m10 "usage audit: needs confirmation: B: a confirmation manifest has no row of it" &&
+    ! has m10 "not comparable" &&
+    [ "$(digest "$st/ctl/cutoff")" = "$before" ]
+then ok "m10: a mismatch a confirmation manifest has no row of waits for confirmation: exit 3, nothing written"
+else fail "m10: exit $rc: $(cat "$work/m10.out")"; fi
 
 run m7 "$work" usage audit clean --commit 1111111111111111111111111111111111111111 --manifest "$work/cut.json" \
   --clean-manifest "$work/clean.json" --store "$(fresh_store m7)"
@@ -411,9 +426,11 @@ ingest i7 --evidence "$work/ev-tc.json" --commit "$commit" --run 77 --attempt 1
 b_v1=$(act v1entry "$st" "$(act field "$work/ev.json" modules B entry)")
 act edit "$work/ev.json" "$work/ev-v1.json" "m['modules']['B']['entry'] = '$b_v1'"
 ingest i8 --evidence "$work/ev-v1.json" --commit "$commit" --run 77 --attempt 1
-[ $rc = 0 ] && has i8 "usage audit: not comparable: B: its entry $b_v1 has version 1" &&
-  has i8 "2 kept modules recompiled, 0 differ" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
-  ok "i8: a version-1 entry is refused: B not comparable, nothing written" || fail "i8: exit $rc: $(cat "$work/i8.out")"
+[ $rc = 2 ] && has i8 "usage audit: not comparable: B: its entry $b_v1 has version 1" &&
+  has i8 "usage audit: UNKNOWN: compared 2 of 3 kept modules (1 not comparable)" &&
+  [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i8: a version-1 entry is refused: B not comparable, UNKNOWN, exit 2, nothing written" ||
+  fail "i8: exit $rc: $(cat "$work/i8.out")"
 for bad in "--run 78 --attempt 1 --commit $commit" "--run 77 --attempt 2 --commit $commit" \
     "--run 77 --attempt 1 --commit 1111111111111111111111111111111111111111"; do
   # shellcheck disable=SC2086

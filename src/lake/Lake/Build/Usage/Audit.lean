@@ -363,8 +363,9 @@ public inductive CleanOutcome where
   | same
   /-- Its clean compile is of another identity, or there is none, as `why` says: nothing to compare. -/
   | notComparable (why : String)
-  /-- Its clean compile differs on `parts`; no fresh compiles were given to confirm it. -/
-  | needsConfirmation (parts : Array String)
+  /-- Its clean compile differs on `parts`; no fresh compiles were given to confirm it, or those given could not, as `why`
+  says. -/
+  | needsConfirmation (parts : Array String) (why : String := "")
   /-- Two more fresh compiles agree with each other and differ from the kept outputs on `parts`: a wrong keep. They differ
   from each other on `unstable`, which hides none of `parts`. -/
   | confirmed (parts : Array String) (unstable : Array String := #[])
@@ -445,7 +446,8 @@ public def judgeIngested (kept f1 f2 : Array (String × Option Sha256)) : CleanO
 /--
 The clean audit's comparison: each kept module (`kept`, with the name of the manifest that says so) against
 its clean compile (`clean`), over the parts `among`; each mismatch against two more fresh compiles (`confirm`, which
-gives `.error why` when they cannot be had for the module), or, without `confirm`, left for confirmation.
+gives `.error why` when they cannot be had for the module), or, without `confirm` or when it cannot give them, left for
+confirmation: a difference that was found is never set aside as not comparable.
 -/
 public def auditKept (kept : Array (String × Name × CompileParts)) (clean : Name → IO (Option CompileParts))
     (confirm? : Option (Name → IO (Except String (CompileParts × CompileParts)))) (among : Array String) :
@@ -460,7 +462,7 @@ public def auditKept (kept : Array (String × Name × CompileParts)) (clean : Na
           | some confirm =>
             match ← confirm module with
             | .ok (f1, f2) => pure (confirmMismatch k differs f1 f2 among)
-            | .error why => pure (.notComparable s!"its fresh compiles: {why}")
+            | .error why => pure (.needsConfirmation differs why)
     return {module, source, outcome}
 
 /-- An audit's counts: kept modules, those compared (identity equal), not comparable, confirmed mismatches and
@@ -480,7 +482,7 @@ public def CleanCounts.of (ms : Array CleanModule) : CleanCounts :=
     match m.outcome with
     | .same => {c with compared := c.compared + 1}
     | .notComparable _ => {c with notComparable := c.notComparable + 1}
-    | .needsConfirmation _ => {c with compared := c.compared + 1, confirm := c.confirm.push m.module}
+    | .needsConfirmation .. => {c with compared := c.compared + 1, confirm := c.confirm.push m.module}
     | .confirmed .. => {c with compared := c.compared + 1, differ := c.differ + 1}
     | .nondeterministic _ => {c with compared := c.compared + 1, nondeterministic := c.nondeterministic + 1}
 
@@ -488,35 +490,49 @@ public def CleanCounts.of (ms : Array CleanModule) : CleanCounts :=
 public def unstableSuffix (unstable : Array String) : String :=
   if unstable.isEmpty then "" else s!"; nondeterministic: {", ".intercalate unstable.toList}"
 
+/-- The exit code of an audit: 2 when it compared nothing, 1 on a confirmed mismatch, 3 when mismatches wait for
+confirmation, 6 when a module is nondeterministic (its keep is neither confirmed nor cleared, so the audit does not
+pass), 2 when a kept module was not comparable (it may be a wrong keep that the audit did not see), else 0. -/
+public def CleanCounts.exitCode (c : CleanCounts) : UInt32 :=
+  if c.compared == 0 then 2 else if c.differ > 0 then 1 else if !c.confirm.isEmpty then 3
+  else if c.nondeterministic > 0 then 6 else if c.notComparable > 0 then 2 else 0
+
 /-- The lines an audit prints: one per kept module that is not the same (`usage audit: differs: <Module>: <parts>
 (confirmed)`, followed by `; nondeterministic: <parts>` when its fresh compiles differ from each other on other parts,
-`nondeterministic: <Module>: <parts>`, `not comparable: <Module>: <why>`, `needs confirmation: <Module>`), then `usage
-audit: <N> kept modules recompiled, <D> differ`, or `UNKNOWN` when it compared nothing. The JSON (`CleanCounts.json`)
-names the manifest each module came from. -/
+`nondeterministic: <Module>: <parts>`, `not comparable: <Module>: <why>`, `needs confirmation: <Module>`, followed by
+`: <why>` when the fresh compiles given could not confirm it), then `usage
+audit: <N> kept modules recompiled, <D> differ`, or `UNKNOWN` when it compared nothing, or when a module was not
+comparable and nothing graver was found (`usage audit: UNKNOWN: compared <N> of <K> kept modules (<X> not
+comparable)`). The JSON (`CleanCounts.json`) names the manifest each module came from. -/
 public def CleanCounts.lines (c : CleanCounts) (ms : Array CleanModule) : Array String := Id.run do
   let mut out := #[]
   for m in ms do
     match m.outcome with
     | .same => pure ()
     | .notComparable why => out := out.push s!"usage audit: not comparable: {m.module}: {why}"
-    | .needsConfirmation _ => out := out.push s!"usage audit: needs confirmation: {m.module}"
+    | .needsConfirmation _ why =>
+      out := out.push (s!"usage audit: needs confirmation: {m.module}" ++ (if why.isEmpty then "" else s!": {why}"))
     | .confirmed ps us =>
       out := out.push s!"usage audit: differs: {m.module}: {", ".intercalate ps.toList} (confirmed){unstableSuffix us}"
     | .nondeterministic ps => out := out.push s!"usage audit: nondeterministic: {m.module}: {", ".intercalate ps.toList}"
   if c.compared == 0 then
     out := out.push s!"usage audit: UNKNOWN: no kept module could be compared ({c.kept} kept, {c.notComparable} not \
       comparable)"
+  else if c.exitCode == 2 then
+    out := out.push s!"usage audit: UNKNOWN: compared {c.compared} of {c.kept} kept modules ({c.notComparable} not \
+      comparable)"
   else
     out := out.push s!"usage audit: {c.compared} kept modules recompiled, {c.differ} differ"
   return out
 
 /-- The audit as one JSON object (`--json`). A confirmed module whose fresh compiles differ from each other on other
-parts names them as `unstable`. -/
+parts names them as `unstable`; a module that waits for confirmation because the fresh compiles given could not confirm
+it names why as `why`. -/
 public def CleanCounts.json (c : CleanCounts) (ms : Array CleanModule) : Json :=
   let outcomeJson (o : CleanOutcome) : String × Json × Array String := match o with
     | .same => ("same", .null, #[])
     | .notComparable why => ("notComparable", .str why, #[])
-    | .needsConfirmation ps => ("needsConfirmation", Lean.toJson ps, #[])
+    | .needsConfirmation ps _ => ("needsConfirmation", Lean.toJson ps, #[])
     | .confirmed ps us => ("confirmed", Lean.toJson ps, us)
     | .nondeterministic ps => ("nondeterministic", Lean.toJson ps, #[])
   Json.mkObj [("kept", Lean.toJson c.kept), ("compared", Lean.toJson c.compared),
@@ -525,14 +541,10 @@ public def CleanCounts.json (c : CleanCounts) (ms : Array CleanModule) : Json :=
     ("modules", Lean.toJson <| ms.map fun m =>
       let (o, detail, unstable) := outcomeJson m.outcome
       Json.mkObj <| [("module", Json.str m.module.toString), ("source", Json.str m.source), ("outcome", Json.str o),
-        ("detail", detail)] ++ (if unstable.isEmpty then [] else [("unstable", Lean.toJson unstable)]))]
-
-/-- The exit code of an audit: 2 when it compared nothing, 1 on a confirmed mismatch, 3 when mismatches wait for
-confirmation, 6 when a module is nondeterministic (its keep is neither confirmed nor cleared, so the audit does not
-pass), else 0. -/
-public def CleanCounts.exitCode (c : CleanCounts) : UInt32 :=
-  if c.compared == 0 then 2 else if c.differ > 0 then 1 else if !c.confirm.isEmpty then 3
-  else if c.nondeterministic > 0 then 6 else 0
+        ("detail", detail)] ++ (if unstable.isEmpty then [] else [("unstable", Lean.toJson unstable)]) ++
+        (match m.outcome with
+          | .needsConfirmation _ why => if why.isEmpty then [] else [("why", Json.str why)]
+          | _ => []))]
 
 /-- The reason a disable gives for the confirmed mismatches of `ms`, found by `what` (an audit of a commit, or an
 ingested sample). -/
