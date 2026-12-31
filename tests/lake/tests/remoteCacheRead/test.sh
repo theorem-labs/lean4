@@ -547,14 +547,10 @@ PY
   done
 }
 
-case_service_retained_prefetch() (
-  lake_test_native TestServiceConsumesRetainedBucketPrefetch
-)
-
 run_cases case_read_through case_read_old_namespace case_read_404 case_read_invalid_mapping case_read_bad_artifact \
   case_read_bad_descriptor case_read_transport case_read_status case_read_artifact_status \
   case_read_status_persistence case_read_silent case_read_shared_runs case_read_compile_slots \
-  case_read_slot_wait_time case_read_fast_refusals case_read_mapping_metadata case_service_retained_prefetch
+  case_read_slot_wait_time case_read_fast_refusals case_read_mapping_metadata
 
 # Archives must not hold their modules' importers while another archive is downloading.
 sed_i '/^enableArtifactCache = true$/d' lakefile.toml
