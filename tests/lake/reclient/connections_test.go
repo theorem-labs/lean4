@@ -152,7 +152,10 @@ done
 %sexec "$(dirname -- "$0")/rewrapper.real" "${args[@]}"
 `, drop, each), 0755)
 	c.tools = dir
-	return &connectionCase{c, []string{"LAKE_REMOTE_EXEC=grpc://" + proxy}, filepath.Join(dir, "calls"), proxyConns, toolConns}
+	// The eager tree's parts include each module's question trace, which a compile returns only under
+	// LAKE_USAGE_FULL_TRACE=1: the shell suites set it (tests/lake/tests/common.sh), run.sh does not, so the case sets it
+	return &connectionCase{c, []string{"LAKE_REMOTE_EXEC=grpc://" + proxy, "LAKE_USAGE_FULL_TRACE=1"}, filepath.Join(dir, "calls"),
+		proxyConns, toolConns}
 }
 
 func (k *connectionCase) build(t *testing.T, root string, lazy string, args ...string) {

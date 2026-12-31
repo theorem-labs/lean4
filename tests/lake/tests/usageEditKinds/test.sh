@@ -126,9 +126,11 @@ compiled move no-entry T.A
 for i in 1 2 3 4; do
   v=$(verdict move T.B$i)
   case $v in
-    compile:question) ok "move: T.B$i $v" ;;
+    compile:question)
+      if grep -qE "Compiling T\.B$i: .*changed places" "$work/move.out"; then ok "move: T.B$i $v, on modules that changed places"
+      else fail "move: T.B$i $v names no change of places: $(grep -m1 "Compiling T\.B$i" "$work/move.out")"; fi ;;
     compile:large-import-change)
-      if grep -qE "Compiling T\.B$i: large-import-change: [0-9]+ modules joined its imports, [0-9]+ left and [1-9][0-9]* moved" \
+      if grep -qE "Compiling T\.B$i: large-import-change: ([0-9]+ modules joined its imports, [0-9]+ left and [1-9][0-9]* moved|.* moved in its imports)" \
         "$work/move.out"; then ok "move: T.B$i $v, and modules moved"
       else fail "move: T.B$i $v names no module that moved: $(grep -m1 "Compiling T\.B$i" "$work/move.out")"; fi ;;
     *) fail "move: T.B$i $v: nothing shows that the decision saw a module move" ;;

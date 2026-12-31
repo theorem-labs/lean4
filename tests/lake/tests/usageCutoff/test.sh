@@ -303,7 +303,9 @@ compiled PP ineligible
 no_match_text "Built PQ" produced.out
 kept PQ
 # toolchain modules in the closure: KS drops `import Std.Data.HashMap`, which MS reaches only through KS.
-# MS must rebuild and fail as it does from scratch, not be kept and leave the error to a new importer PS.
+# MS must rebuild and fail as it does from scratch, not be kept and leave the error to a new importer PS. The HashMap's
+# modules that leave MS's closure have more records than a decision compares (`Lake.Usage.displacedBytes`), so MS
+# compiles by the rule `large-import-change`, whose reason names the counts: none joined, some left, none moved.
 printf 'import Std.Data.HashMap\ndef k := 1\n' > Test/KS.lean
 printf 'import Test.KS\ndef m : Std.HashMap Nat Nat := {}\n' > Test/MS.lean
 printf 'import Test.MS\ndef n := m\n' > Test/NS.lean
@@ -311,23 +313,25 @@ test_run build Test.NS
 printf 'def k := 2\n' > Test/KS.lean
 newdec
 test_err "error: ./Test/MS.lean" build -v Test.NS
-compiled Test.MS
+compiled Test.MS large-import-change
+match_pat 'Compiling Test\.MS: large-import-change: 0 modules joined its imports, [1-9][0-9]* left and 0 moved since its stored compile' produced.out
 printf 'import Test.MS\ntheorem t : m.size = 0 := rfl\n' > Test/PS.lean
 test_err "error: ./Test/MS.lean" build Test.PS
-# two levels: KK -> J -> MM, MM uses Std.HashMap, which only KK imports
-printf 'import Std.Data.HashMap\ndef kk := 1\n' > Test/KK.lean
+# two levels: KK -> J -> MM, MM uses Lean.Json, which only KK imports. Lean.Data.Json's modules have fewer records than a
+# decision compares (usageImportChange, row `many`), so a decision of J below compares them
+printf 'import Lean.Data.Json\ndef kk := 1\n' > Test/KK.lean
 printf 'import Test.KK\ndef j := 1\n' > Test/J.lean
-printf 'import Test.J\ndef mm : Std.HashMap Nat Nat := {}\n' > Test/MM.lean
+printf 'import Test.J\ndef mm : Lean.Json := .null\n' > Test/MM.lean
 test_run build Test.MM
 # an edit that keeps KK's imports: KK rebuilds, J and MM are kept
-printf 'import Std.Data.HashMap\ndef kk := 1\ndef kk2 := 2\n' > Test/KK.lean
+printf 'import Lean.Data.Json\ndef kk := 1\ndef kk2 := 2\n' > Test/KK.lean
 newdec
 lake_out build -v Test.MM
 match_text "Built Test.KK" produced.out
 kept Test.J
 kept Test.MM
-# J also imports the HashMap directly, before KK: KK drops it, MM's closure keeps its modules, and MM is kept
-printf 'import Std.Data.HashMap\nimport Test.KK\ndef j := 1\n' > Test/J.lean
+# J also imports Lean.Data.Json directly, before KK: KK drops it, MM's closure keeps its modules, and MM is kept
+printf 'import Lean.Data.Json\nimport Test.KK\ndef j := 1\n' > Test/J.lean
 test_run build Test.MM
 printf 'def kk := 1\n' > Test/KK.lean
 newdec
@@ -337,9 +341,10 @@ kept Test.MM
 # J drops it too: MM must rebuild and fail as from scratch
 printf 'import Test.KK\ndef j := 2\n' > Test/J.lean
 test_err "error: ./Test/MM.lean" build -v Test.MM
-# J's source unchanged and KK drops the import: the HashMap's modules leave J's closure, which changes the closure's
-# compiler tables that J's compile asked about, so J compiles in the same run; MM, decided after J, rebuilds and fails
-printf 'import Std.Data.HashMap\ndef kk := 1\n' > Test/KK.lean
+# J's source unchanged and KK drops the import: Lean.Data.Json's modules leave J's closure, and with them what J's compile
+# asked about of the closure (the first answer that changes is a constant of Std.TreeSet, which Json's closure holds), so
+# J compiles in the same run on that question, not by the size of the change; MM, decided after J, rebuilds and fails
+printf 'import Lean.Data.Json\ndef kk := 1\n' > Test/KK.lean
 printf 'import Test.KK\ndef j := 1\n' > Test/J.lean
 test_run build Test.MM
 printf 'def kk := 1\n' > Test/KK.lean
