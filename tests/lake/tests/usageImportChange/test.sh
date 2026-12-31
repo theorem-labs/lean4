@@ -20,6 +20,11 @@
 # - many: in a fifth tree A has 40 importers and gains `Lean.Data.Json`, whose records stay below the limit. Every one of the
 #   40 is compared, but not all at the same time (`Lake.Usage.comparedAtOnce`): Lake holds under $MANY_MIB MiB of its own,
 #   where 40 comparisons at once hold some 2,000.
+# - one: a sixth tree as the fifth, its change built with one thread (`LEAN_NUM_THREADS=1`). Who has room for a
+#   comparison waits for no other task (`Lake.Usage.Memo.enterComparison`), so the build ends, and all 40 are compared.
+# - meta: in a seventh tree of `module` files, A's `public import Lean` becomes `public meta import Lean`. Lean's
+#   modules come with other flags, so each left and joined: the four compile with that rule, within the bounds. A Lake
+#   without the limit took 49.9 s and 1,341 MiB for one importer.
 source ../common.sh
 here=$(pwd)
 work=$here/work
@@ -55,18 +60,27 @@ own_mib() {
     awk 'FNR == 1 {name = $2} /^RssAnon:/ && name == "lake" {print int($2 / 1024)}' "/proc/$p/status" 2> /dev/null || true
   done | sort -n | tail -n 1
 }
-# build DIR NAME [VAR=VALUE...]: `lake build -v` in DIR, its decisions in work/NAME.dec; sets PEAK (MiB) and SECS. A Lake
-# that passes $STOP_MIB or 4 times $MAX_SECONDS is stopped.
+# own_threads PID: the threads of the Lake process PID, or of the `lake` that PID started
+own_threads() {
+  local p
+  for p in "$1" $(ps -o pid= --ppid "$1" 2> /dev/null); do
+    awk 'FNR == 1 {name = $2} /^Threads:/ && name == "lake" {print $2}' "/proc/$p/status" 2> /dev/null || true
+  done | sort -n | tail -n 1
+}
+# build DIR NAME [VAR=VALUE...]: `lake build -v` in DIR, its decisions in work/NAME.dec; sets PEAK (MiB), THREADS (the
+# most threads Lake ran with) and SECS. A Lake that passes $STOP_MIB or 4 times $MAX_SECONDS is stopped.
 build() {
   local dir=$1 name=$2 pid now t0=$SECONDS samples=0
   shift 2
   : > "$work/$name.dec"
   (cd "$dir" && exec env LAKE_USAGE_DECISIONS="$work/$name.dec" "$@" "$LAKE" build -v) > "$work/$name.out" 2>&1 &
   pid=$!
-  PEAK=0 STOPPED=
+  PEAK=0 THREADS=0 STOPPED=
   while kill -0 "$pid" 2> /dev/null; do
     now=$(own_mib "$pid")
     if [ -n "$now" ]; then samples=$((samples + 1)); [ "$now" -le "$PEAK" ] || PEAK=$now; fi
+    now=$(own_threads "$pid")
+    [ -z "$now" ] || [ "$now" -le "$THREADS" ] || THREADS=$now
     if [ "$PEAK" -gt "$STOP_MIB" ] || [ $((SECONDS - t0)) -gt $((4 * MAX_SECONDS)) ]; then
       STOPPED="stopped at $PEAK MiB after $((SECONDS - t0)) s"
       pkill -9 -P "$pid" 2> /dev/null || true
@@ -78,7 +92,8 @@ build() {
   RC=0
   wait "$pid" 2> /dev/null || RC=$?
   SECS=$((SECONDS - t0))
-  echo "build $name: exit $RC, $SECS s, $PEAK MiB of its own in $samples samples${STOPPED:+; $STOPPED}"
+  echo "build $name: exit $RC, $SECS s, $PEAK MiB of its own in $samples samples," \
+    "at most $THREADS threads${STOPPED:+; $STOPPED}"
   [ $RC = 0 ] || fail "$name: ${STOPPED:-$(tail -n 5 "$work/$name.out")}"
   SAMPLES=$samples
 }
@@ -168,8 +183,50 @@ for i in $(seq 5 40); do printf 'import T.A\ndef b%s : Nat := a + %s\n' $i $i > 
 build "$five" five
 a "$five" Lean.Data.Json
 MAX_MIB=$MANY_MIB STOP_MIB=4000 build "$five" many
+many_threads=$THREADS
 MAX_MIB=$MANY_MIB bounded many
 n=$(grep -c '"module":"T\.B[0-9]*".*"rule":"question"' "$work/many.dec" || true)
 [ "$n" = 40 ] && ok "many: all 40 were compared" || fail "many: $n of 40 compared: $(head -c 600 "$work/many.dec")"
+
+six=$work/six
+export LAKE_CACHE_DIR=$work/cache6
+tree "$six" ""
+for i in $(seq 5 40); do printf 'import T.A\ndef b%s : Nat := a + %s\n' $i $i > "$six/T/B$i.lean"; done
+build "$six" six
+a "$six" Lean.Data.Json
+MAX_SECONDS=600 MAX_MIB=$MANY_MIB STOP_MIB=4000 build "$six" one LEAN_NUM_THREADS=1
+MAX_SECONDS=600 MAX_MIB=$MANY_MIB bounded one
+n=$(grep -c '"module":"T\.B[0-9]*".*"rule":"question"' "$work/one.dec" || true)
+[ "$n" = 40 ] && ok "one: on one thread the build ends, and all 40 were compared" ||
+  fail "one: $n of 40 compared: $(head -c 600 "$work/one.dec")"
+if [ ! -r /proc/self/status ]; then
+  echo "SKIP: one: no /proc: Lake's threads are not counted"
+elif [ "$THREADS" = 0 ] || [ "$many_threads" = 0 ]; then
+  fail "one: UNKNOWN: Lake's threads were never read (one $THREADS, many $many_threads)"
+elif [ "$many_threads" -gt "$THREADS" ]; then
+  ok "one: Lake ran with at most $THREADS threads, where many ran with $many_threads"
+elif [ "$many_threads" -le 4 ]; then
+  echo "SKIP: one: many ran with $many_threads threads, so the count cannot show the setting"
+else
+  fail "one: UNKNOWN: Lake ran with $THREADS threads, as many as without LEAN_NUM_THREADS ($many_threads)"
+fi
+
+mtree() {  # DIR LINE: `module` files; A imports Lean by LINE, and the four import A and read `a`
+  mkdir -p "$1/T"
+  printf '%s\n' 'name = "t"' 'defaultTargets = ["T"]' '[[lean_lib]]' 'name = "T"' 'globs = ["T.+"]' > "$1/lakefile.toml"
+  printf 'module\n%s\npublic def a : Nat := 1\n' "$2" > "$1/T/A.lean"
+  local i
+  for i in 1 2 3 4; do printf 'module\nimport T.A\npublic def b%s : Nat := a + %s\n' $i $i > "$1/T/B$i.lean"; done
+}
+seven=$work/seven
+export LAKE_CACHE_DIR=$work/cache7
+mtree "$seven" 'public import Lean'
+build "$seven" seven
+compiled seven no-entry
+printf 'module\npublic meta import Lean\npublic def a : Nat := 1\n' > "$seven/T/A.lean"
+build "$seven" meta
+bounded meta
+compiled meta large-import-change
+names meta '[0-9]+ modules joined its imports, [0-9]+ left and [0-9]+ moved'
 
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

@@ -825,6 +825,9 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
   -- a closure that lost, gained and moved no module, as after most edits, needs no room and never waits
   if size > 0 then
     if let some room := room? then
+      -- Who has room waits for no other task. From here until `compareClosure` gives the room back, neither this plan
+      -- nor `DeltaPlan.moves` waits for a task of the pool or takes a lock that a task may hold while it waits for
+      -- room: those that wait for room keep their workers, so with few threads the task waited for would never run.
       memo.enterComparison size
       room.set size
   for was in gone do

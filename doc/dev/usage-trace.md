@@ -1031,10 +1031,16 @@ the argument) takes the entry's list of the old closure and today's:
   together. All their items go into maps that each decision makes for itself, while a module that stays gives only the
   items that differ. `import Lean` below a module brings 246 MB of records: without the limit, one decision took more
   than 20 s and 1.7 GiB, and a build made those of all importers at once. Over the limit the module compiles with the
-  rule `large-import-change`. The sizes are the files', so nothing is read before the limit is checked but the headers of
-  the records that left. Under the limit, the records and their items stay in memory only as long as the comparison
-  (`Memo.wholeOnce`), and a build compares at most `comparedAtOnce`, 64 MiB of them, at once: a build decides all modules
-  whose imports are done at the same time, a thousand importers of the module that changed as well.
+  rule `large-import-change`. The sizes are the files', so of the modules that joined or moved nothing is read before
+  the limit is checked; of a project module that left or changed, each decision reads the whole old record first (about
+  180 bytes for each theorem; the largest found is 2.3 MB). Under the limit, the records and their items stay in memory
+  only as long as the comparison (`Memo.wholeOnce`), and a build compares at most `comparedAtOnce`, 64 MiB of them, at
+  once: a build decides all modules whose imports are done at the same time, a thousand importers of the module that
+  changed as well. Who has room waits for no other task (`Memo.enterComparison`), or a build with few threads hangs.
+  The records that the question `inits` reads stay for the whole build (`Memo.whole`), as those of modules that stay
+  do: when a module moved, those of the modules with `initialize` declarations that it passed and of every closure
+  module with such declarations; else those of the modules with an initializer whose name a changed question looks up.
+  In one try these were 33 records, and Lake held 108 MiB in all.
 - A module that moved can be small and still have passed thousands of others. The comparison looks for holders of its keys
   among those, reads the keys of each once for the build (`Memo.keysOf`), and stops with the same rule when their records
   hold more than `passedBytes`, 64 MiB.

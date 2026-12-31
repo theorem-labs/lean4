@@ -826,11 +826,12 @@ public def retiredHeldEntryReason (name : EntryName) : Reason :=
   {rule := .heldRecords, detail := s!"the service outputs of usage entry {name.hex} were lost"}
 
 /--
-Why a keep of the entry `name` that the decision gave (`decide`) does not stand, whatever the compile: `LAKE_USAGE_KEEP`
-is off (`keepOff`), or the build service lost an output of the entry. `lake build` and `lake explain`
-(`Module.usageDecision`) and `lake decide` (`decideCli`) all ask it here.
+Why a keep of the entry `name` that the decision gave (`decide`) does not stand, whatever the compile: the build service
+lost an output of the entry, which `lake build` and `lake explain` (`Module.usageDecision`) and `lake decide`
+(`decideCli`) all ask here; or `LAKE_USAGE_KEEP` is off (`keepOff`), which only `lake decide` passes: it compares first,
+where `lake build` and `lake explain` end the decision at the lookup with that setting.
 -/
-public def refuseKeep? (store : Store) (name : EntryName) (keepOff : Bool) : BaseIO (Option Reason) := do
+public def refuseKeep? (store : Store) (name : EntryName) (keepOff : Bool := false) : BaseIO (Option Reason) := do
   if keepOff then
     return some {rule := .keepOff, detail := s!"usage entry {name.hex} would be kept, but LAKE_USAGE_KEEP is off"}
   if ← (retiredHeldEntryFile store name).pathExists then return some (retiredHeldEntryReason name)
