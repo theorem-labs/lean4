@@ -43,13 +43,17 @@ a build's admission of its toolchain recompute from the files.
 
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import mmap
 import os
+import platform
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 
@@ -257,7 +261,8 @@ ELF_DT = {"NULL": 0, "NEEDED": 1, "STRTAB": 5, "RPATH": 15, "RUNPATH": 29}
 
 
 def elf_dynamic(path):
-    """The `DT_NEEDED` names and the `DT_RPATH` and `DT_RUNPATH` lists of an ELF object; `None` if it is no ELF."""
+    """The `DT_NEEDED` names, the `DT_RPATH` and `DT_RUNPATH` lists and the interpreter (`PT_INTERP`, or `None`) of an ELF
+    object; `None` if it is no ELF."""
     data = read_map(path)
     try:
         if len(data) < 64 or bytes(data[:4]) != b"\x7fELF":
@@ -272,7 +277,7 @@ def elf_dynamic(path):
         else:
             phoff, = struct.unpack_from(e + "I", data, 28)
             phentsize, phnum = struct.unpack_from(e + "HH", data, 42)
-        loads, dynamic = [], None
+        loads, dynamic, interp = [], None, None
         for i in range(phnum):
             o = phoff + i * phentsize
             if cls == 2:
@@ -283,8 +288,10 @@ def elf_dynamic(path):
                 loads.append((p_vaddr, p_offset, p_filesz))
             elif p_type == 2:
                 dynamic = (p_offset, p_filesz)
+            elif p_type == 3:
+                interp = bytes(data[p_offset:p_offset + p_filesz]).split(b"\0")[0].decode()
         if dynamic is None:
-            return [], [], []
+            return [], [], [], interp
         entry = struct.Struct(e + ("qQ" if cls == 2 else "iI"))
         tags = []
         off, end = dynamic[0], dynamic[0] + dynamic[1]
@@ -296,7 +303,7 @@ def elf_dynamic(path):
             off += entry.size
         strtab = next((v for t, v in tags if t == ELF_DT["STRTAB"]), None)
         if strtab is None:
-            return [], [], []
+            return [], [], [], interp
         base = next((o + (strtab - va) for va, o, sz in loads if va <= strtab < va + sz), None)
         if base is None:
             raise DigestError(f"{path}: DT_STRTAB outside every PT_LOAD segment")
@@ -309,7 +316,7 @@ def elf_dynamic(path):
         needed = [string(v) for t, v in tags if t == ELF_DT["NEEDED"]]
         rpath = [d for t, v in tags if t == ELF_DT["RPATH"] for d in string(v).split(":") if d]
         runpath = [d for t, v in tags if t == ELF_DT["RUNPATH"] for d in string(v).split(":") if d]
-        return needed, rpath, runpath
+        return needed, rpath, runpath, interp
     finally:
         if data:
             data.close()
@@ -320,10 +327,44 @@ def within(root, path):
     return os.path.realpath(path).startswith(r + os.sep)
 
 
+# The loader's default directories, where it looks after its cache, as glibc builds them on Linux, with the multiarch
+# ones of Debian and Ubuntu (this Python's, and the usual name for this machine, which a Python of Nix may not know)
+DEFAULT_LIB_DIRS = ["/lib", "/usr/lib", "/lib64", "/usr/lib64"] + [
+    f"{p}/{m}" for m in dict.fromkeys([sysconfig.get_config_var("MULTIARCH"), f"{platform.machine()}-linux-gnu"]) if m
+    for p in ("/lib", "/usr/lib")]
+
+
+@functools.lru_cache(maxsize=None)
+def ldconfig_names():
+    """The library names in the loader's cache, as each `ldconfig -p` found lists them (the one on `PATH`, which may be
+    another C library's, and the system's); none where no `ldconfig` runs."""
+    names = set()
+    for tool in dict.fromkeys(t for t in (shutil.which("ldconfig"), "/sbin/ldconfig", "/usr/sbin/ldconfig") if t):
+        try:
+            out = subprocess.run([tool, "-p"], capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        names |= {line.split()[0] for line in out.splitlines()[1:] if "=>" in line}
+    return frozenset(names)
+
+
+def found_by_system(name, interp):
+    """Whether the loader finds the library `name` outside the `DT_RPATH` and `DT_RUNPATH` directories: in
+    `LD_LIBRARY_PATH`, in its cache, in its default directories, or beside the program's interpreter `interp`, whose own
+    default directory holds its C library (a loader outside `/lib`, as Nix installs one)."""
+    dirs = [d for d in os.environ.get("LD_LIBRARY_PATH", "").split(":") if d] + DEFAULT_LIB_DIRS
+    if interp:
+        dirs.append(os.path.dirname(os.path.realpath(interp)))
+    return any(os.path.isfile(os.path.join(d, name)) for d in dirs) or name in ldconfig_names()
+
+
 def loaded_libraries(root, exe):
-    """The shared libraries inside `root` that the loader resolves for `exe` (relative paths), in no order."""
+    """The shared libraries inside `root` that the loader resolves for `exe` (relative paths), in no order. A needed library
+    named by a path, or found in none of its object's search directories and not by the system's loader, is an error:
+    the digest cannot tell whether the loader would take a file of the toolchain."""
     found = set()
     queue = [(exe, [])]
+    exe_interp = None
     while queue:
         rel, inherited_rpath = queue.pop()
         path = os.path.join(root, rel)
@@ -332,7 +373,9 @@ def loaded_libraries(root, exe):
             if rel == exe:
                 return None
             raise DigestError(f"{rel}: bin/lean loads it, and it is no ELF object")
-        needed, rpath, runpath = dyn
+        needed, rpath, runpath, interp = dyn
+        if rel == exe:
+            exe_interp = interp
         origin = os.path.dirname(os.path.abspath(path))
 
         def expand(d):
@@ -346,7 +389,9 @@ def loaded_libraries(root, exe):
         dirs = [x for x in map(expand, dirs) if x]
         for name in needed:
             if "/" in name:
-                continue
+                raise DigestError(f"{rel}: it needs the library {name!r}, a path, which the loader opens as it is; the "
+                                  "digest resolves library names alone")
+            member = False
             for d in dirs:
                 cand = os.path.join(d, name)
                 if os.path.isfile(cand) and within(root, cand):
@@ -354,7 +399,12 @@ def loaded_libraries(root, exe):
                     if lib not in found:
                         found.add(lib)
                         queue.append((lib, [x for x in map(expand, chain) if x]))
+                    member = True
                     break
+            if not member and not any(os.path.isfile(os.path.join(d, name)) for d in dirs) and \
+                    not found_by_system(name, exe_interp):
+                raise DigestError(f"{rel}: it needs the library {name}, which is in none of its search directories "
+                                  f"({', '.join(dirs) or 'none'}) and which the system's loader does not find either")
     return found
 
 
@@ -603,6 +653,7 @@ def build_inputs(root, args):
     and the stamp (device, inode, size, modification and status-change times in nanoseconds) of every toolchain file but
     the `.verified` file, which admission writes, of the `--readback-lean` program, and of the source the readback takes
     for each toolchain module with every place it looks before it (`readback`)."""
+    # No isRacy guard: what this build writes last is a new inode (write_atomic); all else predates step 5's rehash.
     def stamp(path):
         try:
             st = os.stat(path)

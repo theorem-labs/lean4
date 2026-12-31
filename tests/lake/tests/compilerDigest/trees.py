@@ -84,6 +84,9 @@ SPEC = {
     # the identifier the linker derives from the bytes it wrote, githash included
     "build_id": hashlib.sha1(b"build id of the first build").digest(),
     "note_name": b"GNU\0",
+    # what `bin/lean` needs, and where it looks first: `libc.so.6` is in none of these, and the system's loader finds it
+    "lean_needed": ["libInit_shared.so", "libleanshared.so", "libc.so.6"],
+    "lean_runpath": "$ORIGIN/../lib/lean",
 }
 
 
@@ -111,7 +114,7 @@ def tree(name, runnable=False, **over):
         write(root, "bin/lean", RUNNABLE_LEAN)
         os.chmod(os.path.join(root, "bin/lean"), 0o755)
     else:
-        write(root, "bin/lean", mkelf(["libInit_shared.so", "libleanshared.so", "libc.so.6"], "$ORIGIN/../lib/lean",
+        write(root, "bin/lean", mkelf(s["lean_needed"], s["lean_runpath"],
                                       s["desc"] + b"\0" + g + b"\0", s["build_id"], s["note_name"]))
     write(root, "lib/lean/libleanshared.so", mkelf(["libInit_shared.so"], "$ORIGIN", s["leanshared"] + g + stamp,
                                                    s["build_id"], s["note_name"]))
@@ -439,6 +442,19 @@ def main():
     os.makedirs(empty, exist_ok=True)
     r = run("digest", empty, "--githash", G1)
     case("empty-tree-unknown", r.returncode != 0 and "UNKNOWN" in r.stderr, r.stderr.strip())
+
+    # A library that `bin/lean` needs and that the loader would find nowhere, or that it names by a path, fails the
+    # digest: the digest cannot tell whether the loader would take a file of the toolchain. Controls: `libc.so.6`, which
+    # the system's loader finds (every tree above needs it), and a library in a search directory outside the toolchain
+    outside = os.path.join(WORK, "outside-lib")
+    write(outside, "libout.so", mkelf([], None, b"outside"))
+    for name, needed, says in (("needs-nowhere", "libnowhere-digest-test.so.7", "the system's loader does not find either"),
+                               ("needs-path", "/opt/lean-digest-test/libpath.so", "a path")):
+        r = run("digest", tree(name, lean_needed=SPEC["lean_needed"] + [needed]), "--githash", G1)
+        case(f"a needed library {needed} fails the digest", r.returncode != 0 and says in r.stderr, r.stderr.strip())
+    r = run("digest", tree("needs-outside", lean_needed=SPEC["lean_needed"] + ["libout.so"],
+                           lean_runpath=f"$ORIGIN/../lib/lean:{outside}"), "--githash", G1)
+    case("control: a needed library in a search directory outside the toolchain", r.returncode == 0, r.stderr.strip())
 
     print(f"{failures} of the cases failed")
     return 1 if failures else 0
