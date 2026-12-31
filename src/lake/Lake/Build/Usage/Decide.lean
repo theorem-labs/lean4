@@ -868,9 +868,9 @@ The decision for one candidate compile (C5), in this order, each failure a `comp
 6. the newest that holds is kept: no flag of its key record refuses it, the closure its compile was built against
    compares with today's (`planDelta`), nothing its compile asked reads what changed (`DeltaPlan.moves`), and its file
    checks, observed again under `Store.readRoots`, hold. With none, the newest entry's first failure is the reason: step
-   5's, `uncacheable`, what kept the comparison from being made (`store-unreadable`, `binding`), `question` or `io`. An
-   entry older than a kept one is not read, so nothing is said of it. No question is answered from the records, but with
-   `DeltaOpts.off`, which decides as `decidePure` says, and with `DeltaOpts.check`, which compares.
+   5's, `uncacheable`, what kept the comparison from being made (`store-unreadable`, `binding`, `large-import-change`),
+   `question` or `io`. An entry older than a kept one is not read, so nothing is said of it. No question is answered from
+   the records, but with `DeltaOpts.off`, which decides as `decidePure` says, and with `DeltaOpts.check`, which compares.
 
 `files` gives the parts' digests and the file checks' observations (`DecideFiles.disk` for a build). `delta?` says how
 the decision uses the delta: a build gives what its environment sets (`UsageContext.delta`). `plant` rewrites each
@@ -988,16 +988,16 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
         else
           let compared ← match ← store.readList cand.entry.closure with
             | .ok was =>
-              planDelta store adm was closure list cand.entry.toolchain spec.toolchainGithash opts.plant
+              compareClosure store adm was closure list cand.entry.toolchain spec.toolchainGithash opts.plant cand.asked
             | .error e =>
               pure (.error {rule := .storeUnreadable, detail := s!"the closure's list of entry {cand.name}: {e}"})
           match compared with
           | .error r =>
             out := {out with judged := out.judged.push (cand.name, r.rule.toString)}
             refused? := some r
-          | .ok plan =>
-            out := {out with judged := out.judged.push (cand.name, plan.text)}
-            match ← (plan.moves store.memo cand.asked).run with
+          | .ok (text, moves) =>
+            out := {out with judged := out.judged.push (cand.name, text)}
+            match moves with
             | .ok moves =>
               refused? := firstMove? moves
               if opts.check then plans := plans.push (cand, moves)

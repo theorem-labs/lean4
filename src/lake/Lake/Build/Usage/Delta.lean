@@ -48,8 +48,10 @@ where it changed, joined, left or moved, or where the headers do not settle a na
 modules declare come from the headers too, in one table for the build (`NameTable`), made when a comparison first finds
 a change.
 
-The differences of two records are taken once per immutable pair and effective view (`Memo.viewDiff`) and shared by
-every reader of that module in the build.
+The differences of the two records of a module that stays are taken once per immutable pair and effective view
+(`Memo.viewDiff`) and shared by every reader of that module in the build. A module that left, joined or moved gives all
+its items, and the build keeps neither its record nor these (`Memo.wholeOnce`): a decision has a limit for them
+(`displacedBytes`), and so have the decisions that a build makes at once (`comparedAtOnce`).
 
 Everything the comparison cannot see compiles: an entry without a readable list, an old record that is not in the store
 (or, for a toolchain module, not in the admitted toolchain), another shape, an item that no digest vouches for in a
@@ -263,8 +265,10 @@ public def Store.putRecords (s : Store) (c : Closure) : IO Unit := do
 
 /-! ## Whole records -/
 
-def Memo.readWhole (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib := do
-  if let some c := (← m.contribs.get).find? l.sha256.hex then return c
+/-- The whole record whose header is `l`'s, read from its file. Its bytes must have the SHA-256 that `l` stands for: a
+workspace module's header was read from such bytes, and a toolchain module's from a file that the manifest lists with
+that SHA-256. -/
+def LoadedContrib.readWhole (l : LoadedContrib) : ExceptT Reason IO Contrib := do
   let fail {α : Type} (why : String) : ExceptT Reason IO α :=
     throw {rule := .binding, provider? := l.head.module, detail := s!"{l.path}: {why}"}
   match ← (IO.FS.readBinFile l.path).toBaseIO with
@@ -273,16 +277,25 @@ def Memo.readWhole (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib :=
     unless sha256Bytes bytes == l.sha256 do fail "its bytes are no longer those the decision took it for"
     match Contrib.decode? bytes with
     | .error e => fail e
-    | .ok c =>
-      m.contribs.modify (·.insert l.sha256.hex c)
-      return c
+    | .ok c => return c
 
-/-- The whole record whose header is `l`'s, read from its file and decoded once per build (`Memo.contribs`). Its bytes
-must have the SHA-256 that `l` stands for: a workspace module's header was read from such bytes, and a toolchain
-module's from a file that the manifest lists with that SHA-256. -/
+def Memo.readWhole (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib := do
+  if let some c := (← m.contribs.get).find? l.sha256.hex then return c
+  let c ← l.readWhole
+  m.contribs.modify (·.insert l.sha256.hex c)
+  return c
+
+/-- `LoadedContrib.readWhole`, once per build (`Memo.contribs`). -/
 public def Memo.whole (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib := do
   if let some c := (← m.contribs.get).find? l.sha256.hex then return c
   m.contribLock.atomically (m := ExceptT Reason IO) (m.readWhole l)
+
+/-- `Memo.whole` for a module that left a closure, joined it or moved in it: the build does not keep the record. When a
+module changes its imports, the closure of every module above it changes, and what each of their decisions may compare
+(`displacedBytes`) would add up over the build. -/
+def Memo.wholeOnce (m : Memo) (l : LoadedContrib) : ExceptT Reason IO Contrib := do
+  if let some c := (← m.contribs.get).find? l.sha256.hex then return c
+  l.readWhole
 
 /-- The whole record of each module of closure `c`, in its order: for an `Answerer`. -/
 public def Memo.wholeClosure (m : Memo) (c : Closure) : ExceptT Reason IO (Array Contrib) :=
@@ -302,12 +315,8 @@ def itemsByKey (c : Contrib) (v : View) (isExported : Bool) : Std.HashMap Questi
 
 /-- The keys under which records `old` and `new` of one module give different items in view `v`, for an import that is
 exported or not. An item on one side only counts, and so does another order, another number of items or another kinds
-byte, and an item that no digest vouches for, whatever stands on the other side. Taken once per immutable pair and view
-and shared by every reader of that module in the build (`Memo.diffs`). -/
-public def Memo.viewDiff (m : Memo) (oldSha newSha : String) (old new : Contrib) (v : View) (isExported : Bool)
-    (plant : DeltaPlant) : BaseIO RecordDiff := do
-  let key := s!"v\t{oldSha}\t{newSha}\t{v.tag}\t{isExported}\t{repr plant}"
-  if let some d := (← m.diffs.get).find? key then return d
+byte, and an item that no digest vouches for, whatever stands on the other side. -/
+def recordDiff (old new : Contrib) (v : View) (isExported : Bool) (plant : DeltaPlant) : RecordDiff := Id.run do
   let o := itemsByKey old v isExported
   let n := itemsByKey new v isExported
   let item (xs : Array (Digest × UInt8)) : Digest := (xs[0]?.map (·.1)).getD Digest.absent
@@ -319,19 +328,17 @@ public def Memo.viewDiff (m : Memo) (oldSha newSha : String) (old new : Contrib)
   unless plant == .droppedAbsent do
     for (q, ys) in n do
       unless o.contains q do keys := keys.insert q (Digest.absent, item ys)
-  let d : RecordDiff := {keys}
+  return {keys}
+
+/-- `recordDiff` of the two records of a module that stays in a closure, taken once per immutable pair and view and
+shared by every reader of that module in the build (`Memo.diffs`). -/
+public def Memo.viewDiff (m : Memo) (oldSha newSha : String) (old new : Contrib) (v : View) (isExported : Bool)
+    (plant : DeltaPlant) : BaseIO RecordDiff := do
+  let key := s!"v\t{oldSha}\t{newSha}\t{v.tag}\t{isExported}\t{repr plant}"
+  if let some d := (← m.diffs.get).find? key then return d
+  let d := recordDiff old new v isExported plant
   m.diffs.modify (·.insert key d)
   return d
-
-/-- The keys under which record `c`, of SHA-256 `sha`, gives an item in view `v`, for an import that is exported or not;
-taken once per record and view in the build (`Memo.keySets`). -/
-def Memo.keySet (m : Memo) (sha : String) (c : Contrib) (v : View) (isExported : Bool) :
-    BaseIO (Std.HashSet Question) := do
-  let slot := s!"{sha}:{itemsKey v isExported}"
-  if let some s := (← m.keySets.get).find? slot then return s
-  let s := (c.items v isExported).foldl (init := {}) fun s (q, _) => s.insert q
-  m.keySets.modify (·.insert slot s)
-  return s
 
 /-- The keys under which record `c`, of SHA-256 `sha`, holds an item that no digest vouches for in view `v`, for an import
 that is exported or not; taken once per record and view in the build (`Memo.unvouchedSets`). -/
@@ -417,6 +424,8 @@ public structure ChangedItem where
   view : View
   old : Digest
   new : Digest
+  /-- Its record today; an empty one where it left. -/
+  record : Contrib
 
 /-- A module of both lists, with the same flags, that is not one of those that stay (`stayingModules`). -/
 public structure MovedModule where
@@ -473,9 +482,50 @@ where its own selector chooses, for the changed module, the view the key changed
 def DeltaPlan.touched? (p : DeltaPlan) (k : Question) : Option ChangedItem :=
   (p.changed.getD k.itemKey #[]).find? fun x => x.module.serves k.kind k.selector x.view
 
+/-- The keys under which closure module `cm` gives an item in view `v`, one of `cm.views`: taken once per record and view
+in the build (`Memo.keySets`), by one job. The build does not keep the record. -/
+def Memo.keysOf (m : Memo) (cm : ClosureModule) (v : View) : ExceptT Reason IO (Std.HashSet Question) := do
+  let slot (v : View) := s!"{cm.loaded.sha256.hex}:{itemsKey v cm.isExported}"
+  if let some s := (← m.keySets.get).find? (slot v) then return s
+  m.contribLock.atomically (m := ExceptT Reason IO) do
+    if let some s := (← m.keySets.get).find? (slot v) then return s
+    let c ← m.wholeOnce cm.loaded
+    let mut out : Std.HashSet Question := {}
+    for w in cm.views do
+      let s : Std.HashSet Question := (c.items w cm.isExported).foldl (init := {}) fun s (q, _) => s.insert q
+      m.keySets.modify (·.insert (slot w) s)
+      if w == v then out := s
+    return out
+
+/-- The size of the file of record `l`; 0 where it cannot be had: such a file cannot be read whole either, and that read
+says why. -/
+def recordBytes (l : LoadedContrib) : BaseIO Nat := do
+  match ← (l.path.metadata : IO _).toBaseIO with
+  | .ok m => return m.byteSize.toNat
+  | .error _ => return 0
+
+/-- The refusal to compare a closure that changed too much, with why. -/
+def largeImportChange (why : String) : Reason where
+  rule := .largeImportChange
+  detail := why
+  old? := some {digest := unvouchedDigest, textThunk := Thunk.mk fun _ => "as compiled"}
+  new? := some {digest := unvouchedDigest, textThunk := Thunk.mk fun _ => why}
+
+/-- The most bytes that the records of the modules which moved ones passed can hold together for a decision to look for
+holders among them (`DeltaPlan.crossed?`). It is more than `displacedBytes`: the build takes the keys of each of these
+records once, and not once for each decision. -/
+public def passedBytes : Nat := 64 <<< 20
+
+/-- The modules that a decision looked at because a moved one passed them, by their place in today's closure, and how
+many bytes their records hold. -/
+structure Passed where
+  modules : Std.HashSet Nat := {}
+  bytes : Nat := 0
+
 /-- The first moved module that gives an item under one of `keys` and has passed another module that gives one under one
-of them, with that one: the holders of these keys no longer stand in the order they stood in. -/
-def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (keys : Array Question) :
+of them, with that one: the holders of these keys no longer stand in the order they stood in. `seen` holds what the
+decision looked at so far; over `passedBytes` it ends here. -/
+def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (seen : IO.Ref Passed) (keys : Array Question) :
     ExceptT Reason IO (Option (Name × Name)) := do
   for k in keys do
     for (i, view) in p.movedKeys.getD k.itemKey #[] do
@@ -483,11 +533,16 @@ def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (keys : Array Question) :
       unless m.module.serves k.kind k.selector view do continue
       for j in m.passed.get do
         let some cm := p.modules[j]? | continue
+        unless (← seen.get).modules.contains j do
+          let bytes := (← seen.get).bytes + (← recordBytes cm.loaded)
+          if bytes > passedBytes then
+            throw <| largeImportChange s!"{m.module.name} moved in its imports since its stored compile, over modules \
+              whose records hold more than the {passedBytes >>> 20} MiB that a decision looks at"
+          seen.modify fun s => {modules := s.modules.insert j, bytes}
         for k in keys do
           for v in cm.views do
             unless cm.serves k.kind k.selector v do continue
-            let held ← memo.keySet cm.loaded.sha256.hex (← memo.whole cm.loaded) v cm.isExported
-            if held.contains k.itemKey then
+            if (← memo.keysOf cm v).contains k.itemKey then
               return some (m.module.name, cm.name)
   return none
 
@@ -630,14 +685,80 @@ def Memo.conflict? (m : Memo) (c : Closure) : ExceptT Reason IO (Option (Name ×
   return (conflicts.find? fun (n, _) => !c.skips all covered n).map found
 
 /--
+The most bytes that the records of the modules which left a closure, joined it or moved in it can hold together for a
+decision to compare them (`planDelta`). For each module that it decides, a comparison makes a map of all items of these
+records, where of a module that stays it takes only the items that differ. When a module gains `import Lean`, 246 MB of
+records join the closure of each of its importers. Over the limit the module compiles, which is always right; a
+comparison must not cost more than the compile that it can save.
+-/
+public def displacedBytes : Nat := 8 <<< 20
+
+/-- The most bytes of such records that the comparisons of a build hold at once, all together. A build decides every module
+whose imports are done at the same time, however many CPUs it has, and each MB of records takes about 7 MiB of memory
+while it is compared. -/
+public def comparedAtOnce : Nat := 64 <<< 20
+
+/-- Whether `size` bytes more fit beside the `used` ones. A size over the whole room fits when nothing else is there. -/
+def fitsComparison (used size : Nat) : Bool :=
+  used == 0 || used + size ≤ comparedAtOnce
+
+/-- Takes room for a comparison that reads `size` bytes of records of modules that left, joined or moved, and waits while
+the build has none. Those that wait get it in the order in which they asked. A comparison takes its room once, holding no
+lock, and then waits for no other task: so each that has it ends, on the thread it has, and gives it back. The wait keeps
+the job's worker (`IO.waitAny` adds none to the task pool), as a longer comparison would: a thousand importers of one
+module do not take a thousand threads for it. -/
+public def Memo.enterComparison (m : Memo) (size : Nat) : BaseIO Unit := do
+  let turn? ← m.comparing.atomically do
+    let room ← get
+    if room.waiting.isEmpty && fitsComparison room.used size then
+      set {room with used := room.used + size}
+      return none
+    let turn ← IO.Promise.new
+    set {room with waiting := room.waiting.push (size, turn)}
+    return some turn
+  if let some turn := turn? then
+    discard <| IO.waitAny [turn.result?]
+
+/-- Gives back the room for `size` bytes that a comparison took (`Memo.enterComparison`). -/
+public def Memo.endComparison (m : Memo) (size : Nat) : BaseIO Unit := do
+  let turns ← m.comparing.atomically do
+    let {used, waiting} ← get
+    let mut used := used - size
+    let mut turns := #[]
+    for (size, turn) in waiting do
+      unless fitsComparison used size do break
+      used := used + size
+      turns := turns.push turn
+    set {used, waiting := waiting.extract turns.size : ComparisonRoom}
+    return turns
+  for turn in turns do
+    turn.resolve ()
+
+/-- Why a decision does not compare a closure that `joined` joined, `left` modules left and `moved` moved in, if their
+records hold more than `displacedBytes` together. It asks the file system for sizes, up to the limit, and reads no
+record of `joined` or `moved`; `goneAt i` gives the one that left as number `i`. Else their size. -/
+def displacedSize (joined moved : Array ClosureModule) (left : Nat)
+    (goneAt : Nat → ExceptT Reason IO LoadedContrib) : ExceptT Reason IO Nat := do
+  let mut size := 0
+  for i in [0:joined.size + moved.size + left] do
+    let record ← if let some cm := joined[i]? then pure cm.loaded
+      else if let some cm := moved[i - joined.size]? then pure cm.loaded
+      else goneAt (i - joined.size - moved.size)
+    size := size + (← recordBytes record)
+    if size > displacedBytes then
+      throw <| largeImportChange s!"{joined.size} modules joined its imports, {left} left and {moved.size} moved \
+        since its stored compile; their records hold more than the {displacedBytes >>> 20} MiB that a decision compares"
+  return size
+
+/--
 The comparison of the list `was`, which an entry names, with closure `c`, whose list is `now`, for a compile of build
 githash `githash`, where the entry's ran under `githashThen`; or why the two cannot be compared, and then the module
-compiles: another shape, an old record that cannot be read (`oldRecord`), or one that is not a module's with the flags
-the list has.
+compiles: another shape, an old record that cannot be read (`oldRecord`), one that is not a module's with the flags
+the list has, or a larger change of the list than a decision compares (`displacedBytes`).
 -/
 public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : Closure) (now : ClosureList)
-    (githashThen githash : String) (plant : DeltaPlant := .none) : IO (Except Reason DeltaPlan) :=
-    ExceptT.run do
+    (githashThen githash : String) (plant : DeltaPlant := .none) (room? : Option (IO.Ref Nat) := none) :
+    IO (Except Reason DeltaPlan) := ExceptT.run do
   unless was.shape == now.shape do
     throw {rule := .binding, detail := "the entry's compile ran with other toolchain modules outside the compiler, \
       or in the server"}
@@ -657,17 +778,21 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
         | some d => d != unvouchedDigest && y.head.moduleDigest? v == some d
         | none => false
       if x.head.provenance == y.head.provenance && views.all same then return p
+    let stays := old?.isSome && new?.isSome
     let record : Option LoadedContrib → ExceptT Reason IO (String × Contrib)
-      | some l => return (l.sha256.hex, ← memo.whole l)
+      | some l => return (l.sha256.hex, ← if stays then memo.whole l else memo.wholeOnce l)
       | none => return (noRecordSha, noRecord cm.name)
     let x ← record old?
     let y ← record new?
-    let mut p := p
+    -- the map leaves `p` while it grows, and each array leaves the map: one that both hold is copied whole at each step
+    let mut changed := p.changed
+    let mut p := {p with changed := {}}
     for view in views do
-      let d ← memo.viewDiff x.1 y.1 x.2 y.2 view cm.isExported plant
-      let changed := d.keys.fold (init := p.changed) fun changed key (old, new) =>
-        changed.insert key ((changed.getD key #[]).push {module := cm, view, old, new})
-      p := {p with changed}
+      let d ← if stays then memo.viewDiff x.1 y.1 x.2 y.2 view cm.isExported plant
+        else pure (recordDiff x.2 y.2 view cm.isExported plant)
+      changed := d.keys.fold (init := changed) fun changed key (old, new) =>
+        changed.alter key fun items? => some ((items?.getD #[]).push {module := cm, view, old, new, record := y.2})
+    p := {p with changed}
     if p.inits?.isNone && initsOf cm x.2 != initsOf cm y.2 then p := {p with inits? := some cm.name}
     return p
   -- whether something that the import's check for conflicts reads is not as it was: the list, or of a module that stays
@@ -679,6 +804,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
   let mut both := stay
   let mut placed := Array.replicate now.modules.size false
   let mut stays := Array.replicate old.size false
+  let mut gone := #[]
   for (i, j) in stay do
     placed := placed.set! j true
     stays := stays.set! i true
@@ -690,16 +816,27 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
         both := both.push (i, j)
         placed := placed.set! j true
         continue
+    gone := gone.push was
+  let joined := (Array.range c.modules.size).filterMap fun j => if placed[j]?.getD true then none else c.modules[j]?
+  let moved := (both.extract stay.size both.size).filterMap fun (_, j) => c.modules[j]?
+  let size ← displacedSize joined moved gone.size fun i => do
+    let some was := gone[i]? | throw {rule := .binding, detail := "no such module"}
+    oldRecord store adm was.record was.flags
+  -- a closure that lost, gained and moved no module, as after most edits, needs no room and never waits
+  if size > 0 then
+    if let some room := room? then
+      memo.enterComparison size
+      room.set size
+  for was in gone do
     let record ← oldRecord store adm was.record was.flags
     let some cm := was.module? record c.inServer
       | throw {rule := .binding, provider? := was.name, detail := s!"the entry's list gives {was.name} flags that no \
           module of its record has"}
     let p' ← change p cm (some record) none
     p := {p' with left := p'.left + 1, displaced := p'.displaced.push was.name}
-  for h : j in [0:c.modules.size] do
-    if placed[j]?.getD true then continue
-    let p' ← change p c.modules[j] none (some c.modules[j].loaded)
-    p := {p' with joined := p'.joined + 1, displaced := p'.displaced.push c.modules[j].name}
+  for cm in joined do
+    let p' ← change p cm none (some cm.loaded)
+    p := {p' with joined := p'.joined + 1, displaced := p'.displaced.push cm.name}
   for (i, j) in both do
     let (some was, some cm) := (old[i]?, c.modules[j]?) | continue
     if was.record != cm.loaded.sha256 then
@@ -713,16 +850,18 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
     let pairs := both
     for (i, j) in both.extract stay.size both.size do
       let some cm := c.modules[j]? | continue
-      let record ← memo.whole cm.loaded
       let passed := Thunk.mk fun _ => pairs.filterMap fun (i', j') => if (i' < i) != (j' < j) then some j' else none
       let place := p.moved.size
       p := {p with moved := p.moved.push {module := cm, passed}, displaced := p.displaced.push cm.name}
       for view in cm.views do
-        let held ← memo.keySet cm.loaded.sha256.hex record view cm.isExported
-        let movedKeys := held.fold (init := p.movedKeys) fun m k =>
-          m.insert k ((m.getD k #[]).push (place, view))
+        let held ← memo.keysOf cm view
+        let movedKeys := p.movedKeys
+        p := {p with movedKeys := {}}
+        let movedKeys := held.fold (init := movedKeys) fun m k =>
+          m.alter k fun places? => some ((places?.getD #[]).push (place, view))
         p := {p with movedKeys}
-      if p.inits?.isNone && !(initsOf cm record).isEmpty then
+      if p.inits?.isNone && cm.loaded.head.initialized.size != 0 &&
+          !(initsOf cm (← memo.wholeOnce cm.loaded)).isEmpty then
         for j in passed.get do
           let some x := c.modules[j]? | continue
           if x.loaded.head.initialized.size == 0 then continue
@@ -736,6 +875,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
   -- an initializer whose module the closure loads for `runtime` alone ran as the first declarer of its name says
   if p.inits?.isNone then
     let changed := p.changed
+    let seen ← IO.mkRef ({} : Passed)
     let resolved : Thunk (Std.HashSet UInt64) := Thunk.mk fun _ => changed.fold (init := {}) fun s q _ =>
       if q.kind == .resolve then q.names.foldl (init := s) fun s n => s.insert n.hash else s
     for cm in c.modules do
@@ -746,7 +886,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
         let declarers : Question := {kind := .resolve, names := #[n], selector := .provider}
         let by_? ← match p.touched? declarers with
           | some x => pure (some x.module.name)
-          | none => pure ((← p.crossed? memo #[declarers]).map (·.1))
+          | none => pure ((← p.crossed? memo seen #[declarers]).map (·.1))
         if by_?.isSome then
           p := {p with inits? := by_?}
           break
@@ -862,9 +1002,10 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) :
           let mut new := itemAnswer q x.new m
           -- the new declarer of a name, as a full answer prints it (`answerText`)
           if q.kind == .resolve && x.new != .absent then
-            if let some r := (← memo.whole x.module.loaded).constRow? x.view q.names[0]! then
+            if let some r := x.record.constRow? x.view q.names[0]! then
               new := {new with textThunk := Thunk.mk fun _ => s!"{m} ({kindsLabel r.kinds})"}
           out := out.push (q, {provider? := some m, old := itemAnswer q x.old m, new})
+  let passed ← IO.mkRef ({} : Passed)
   let mut seen : Std.HashSet Question := {}
   for (key, holders) in p.movedKeys do
     -- the strongest visibility of a namespace has no order
@@ -876,9 +1017,24 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) :
         for q in asked.readers key s do
           if seen.contains q then continue
           seen := seen.insert q
-          if let some (moved, other) ← p.crossed? memo (reads q).keys then
+          if let some (moved, other) ← p.crossed? memo passed (reads q).keys then
             out := out.push (q, .ofText (fun _ => "as compiled") (fun _ => s!"{moved} and {other} changed places") moved)
   return out
+
+/-- One comparison of a decision: `planDelta`, then the questions of `asked` that it moves (`DeltaPlan.moves`), with what
+the log says of the plan. The records of modules that left, joined or moved live as long as this call, and it waits
+until the build has room for them (`comparedAtOnce`). -/
+public def compareClosure (store : Store) (adm : Admission) (was : StoredList) (c : Closure) (now : ClosureList)
+    (githashThen githash : String) (plant : DeltaPlant) (asked : Asked) :
+    IO (Except Reason (String × Except Reason (Array (Question × Hit)))) := do
+  let room ← IO.mkRef 0
+  try
+    match ← planDelta store adm was c now githashThen githash plant (some room) with
+    | .error r => return .error r
+    | .ok plan => return .ok (plan.text, ← (plan.moves store.memo asked).run)
+  finally
+    let size ← room.get
+    if size > 0 then store.memo.endComparison size
 
 /-- The first of `moves` in the order of questions, as the reason to compile. -/
 public def firstMove? (moves : Array (Question × Hit)) : Option Reason :=
