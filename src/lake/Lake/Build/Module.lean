@@ -4072,7 +4072,8 @@ def Package.removeStaleStages (pkg : Package) : JobM Unit := do
   let .ok entries ← pkg.stageDir.readDir.toBaseIO | return
   for e in entries do
     unless isStageName e.fileName do continue
-    unless (← e.path.isDir) do continue
+    -- A link is no compile's directory: `isDir` would follow it, and the removal would empty the directory it names
+    unless (← e.path.symlinkMetadata.toBaseIO) matches .ok {type := .dir, ..} do continue
     match ← (IO.FS.Handle.mk (e.path / stageLockName) .read).toBaseIO with
     | .ok h =>
       if (← h.tryLock.toBaseIO) matches .ok true then

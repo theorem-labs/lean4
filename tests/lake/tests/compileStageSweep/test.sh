@@ -7,6 +7,9 @@
 #                empty, with no lock file, as a compile killed between creating it and creating its lock leaves it: a
 #                build that compiles only `T.A` removes all three. It leaves what no compile made: a directory and a file
 #                whose names are not a compile directory's, and a directory with files in it but no lock file
+#   linked       a link with the name of a compile directory, to a directory with a lock file that nobody holds: a build
+#                that compiles `T.A` leaves the link and the files that it names, and removes the stale directory beside
+#                it
 #   killed       `b`'s build is killed (SIGKILL) while it compiles `T.A.B`; the next build, of `T.A` in `a`, removes the
 #                directory
 #   once         a build that compiles both modules lists the stage directory once (`StallStage.c`, `opendir`)
@@ -29,7 +32,7 @@ if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: the compiles are scheduled with an LD_PRELOAD library (Linux only)"
   exit 0
 fi
-: "${CASES=planted killed once together live-held live-sub live-mkdir live-flock}"
+: "${CASES=planted linked killed once together live-held live-sub live-mkdir live-flock}"
 if [ -z "${CASES// /}" ]; then echo "SWEEP-SUMMARY: FAIL: no case to run"; exit 2; fi
 cc -shared -fPIC -O0 -o stall-stage.so StallStage.c -ldl
 GATE_LIB=$PWD/stall-stage.so
@@ -86,6 +89,24 @@ planted() {
   if [ "${#left[@]}" -gt 0 ]; then result "$c" "BAD: left ${left[*]}"
   elif [ "${#gone[@]}" -gt 0 ]; then result "$c" "BAD: removed ${gone[*]}"
   else result "$c" "OK: removed the three stale ones and nothing else"
+  fi
+}
+
+linked() {
+  local c=$1 root="$PWD/work/$1"
+  make "$root"
+  local stage="$root/dep/.lake/build/stage" names="$root/names"
+  local stale="$stage/T.A.4242.0.1f2e3d4c.tmp" link="$stage/T.A.4242.1.1f2e3d4c.tmp"
+  mkdir -p "$stale" "$names"
+  : > "$stale/.lock"
+  : > "$names/.lock"
+  : > "$names/file"
+  ln -s "$names" "$link"
+  build "$root" a "$c-A" T.A || { cat "work/$c-A.log"; result "$c" "BAD: the build of T.A failed"; return; }
+  if [ -e "$stale" ]; then result "$c" "BAD: left the stale directory"
+  elif [ ! -e "$names/file" ] || [ ! -e "$names/.lock" ]; then result "$c" "BAD: removed the files that the link names"
+  elif [ ! -L "$link" ]; then result "$c" "BAD: removed the link"
+  else result "$c" "OK: removed the stale directory, and left the link and its files"
   fi
 }
 
@@ -222,7 +243,7 @@ n=0
 for c in $CASES; do
   echo "=== $c"
   case $c in
-    planted|killed|once|together) "$c" "$c" ;;
+    planted|linked|killed|once|together) "$c" "$c" ;;
     live-*) live "$c" ;;
     *) result "$c" "BAD: no such case" ;;
   esac
