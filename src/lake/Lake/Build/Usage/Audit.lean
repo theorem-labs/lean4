@@ -860,7 +860,8 @@ public structure SampledModule where
   digests : Array (String × Option Sha256 × Array (Option Sha256))
   /-- Whether Lake retired the kept entry: the build service lost an output that only it held. -/
   retired : Bool := false
-  /-- Why its messages were not compared: what its keep replays cannot be read. Its files are compared all the same. -/
+  /-- Why its messages were not compared: what its keep replays cannot be read. Its files are compared all the same, and
+  the sample does not pass (`SampleCounts.verdict`). -/
   messagesNotCompared? : Option String := none
   /-- Whether its fresh compiles ran on the build service. -/
   onService : Bool := false
@@ -1358,8 +1359,8 @@ before and after the compile in the module's own place. Then (`SampleOutcome.ofT
 - one gives no result, or an input changed: the difference stays unconfirmed, and no other module takes this one's place.
 
 When what the keep replays cannot be read, its files alone are compared, and the module is named
-(`SampledModule.messagesNotCompared?`). A compile in the module's own place writes its outputs under `dir`; a module whose
-elaboration writes files writes them in its package's directory, as in a build.
+(`SampledModule.messagesNotCompared?`): the sample is `UNKNOWN` then. A compile in the module's own place writes its
+outputs under `dir`; a module whose elaboration writes files writes them in its package's directory, as in a build.
 -/
 def auditBound (store : Store) (p : SamplePick) (dir : FilePath) (yield? : BaseIO Bool) (retired : Bool) :
     IO SampledModule := do
@@ -1582,8 +1583,9 @@ public def SampleCounts.short (c : SampleCounts) : Bool := c.recompiled < c.targ
 
 /-- The audit's verdict: `confirmed`; `UNKNOWN` with a difference that no two more compiles confirmed or cleared;
 `interrupted`; `UNKNOWN` when it compared fewer than its full count (`short`), nothing at all (no kept module), or could not
-see every keep (`incomplete`); `messagesConfirmed`; `nondeterministic`; else `pass`: never a pass on fewer than the full
-count, or with a keep that is confirmed wrong on its messages alone. -/
+see every keep (`incomplete`); `messagesConfirmed`; `nondeterministic`; `UNKNOWN` when it could not compare the messages of
+a module (`messagesNotCompared`), whose files alone were compared; else `pass`: never a pass on fewer than the full count,
+with a keep that is confirmed wrong on its messages alone, or with a keep whose messages were not compared. -/
 public def SampleCounts.verdict (c : SampleCounts) : String :=
   if c.confirmed > 0 then "confirmed"
   else if !c.unconfirmed.isEmpty then "UNKNOWN"
@@ -1591,6 +1593,7 @@ public def SampleCounts.verdict (c : SampleCounts) : String :=
   else if c.short || !c.incomplete.isEmpty then "UNKNOWN"
   else if !c.messagesConfirmed.isEmpty then "messagesConfirmed"
   else if c.nondeterministic > 0 then "nondeterministic"
+  else if !c.messagesNotCompared.isEmpty then "UNKNOWN"
   else if c.same > 0 then "pass"
   else "UNKNOWN"
 

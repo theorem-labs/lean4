@@ -208,3 +208,20 @@ def leftOpen := counts [.same, .unconfirmed #["olean"] "why" false]
 #guard (counts [.stale "why", .same]).verdict == "UNKNOWN"
 -- the wrong olean beside an ilean that varies is a confirmed wrong keep: exit 1
 #guard ((counts [wrongBesideUnstable]).verdict, (counts [wrongBesideUnstable]).exitCode) == ("confirmed", 1)
+-- a keep whose messages could not be compared had its files alone compared: the sample is UNKNOWN (exit 2), never a
+-- pass, and names it
+def withUnread (os : List SampleOutcome) (unread : Nat) : SampleCounts :=
+  let sampled : List SampledModule := os.zipIdx.map fun (outcome, i) =>
+    {module := .mkSimple s!"M{i}", outcome, keep? := none, digests := #[],
+     messagesNotCompared? := if i == unread then some "its messages cannot be read" else none}
+  .of os.length os.length sampled.toArray
+def msgsUnread := withUnread [.same, .same] 1
+#guard (msgsUnread.verdict, msgsUnread.exitCode, msgsUnread.messagesNotCompared, msgsUnread.short) == ("UNKNOWN", 2, #[`M1], false)
+#guard msgsUnread.line == "usage audit: UNKNOWN: compared 2 of 2 kept modules (0 stale, 0 not comparable, 0 differ); messages not compared: 1 (M1)"
+-- the control: the same two keeps, with their messages compared, pass
+#guard ((withUnread [.same, .same] 2).verdict, (withUnread [.same, .same] 2).exitCode) == ("pass", 0)
+-- a graver finding beside it keeps its verdict: a confirmed wrong keep (exit 1), one confirmed on its messages alone
+-- (exit 7), a nondeterministic one (exit 6)
+#guard (withUnread [.confirmed #["olean"], .same] 1).exitCode == 1
+#guard (withUnread [.messagesConfirmed, .same] 1).exitCode == 7
+#guard (withUnread [.nondeterministic #["olean"], .same] 1).exitCode == 6
