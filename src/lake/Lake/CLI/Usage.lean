@@ -820,14 +820,23 @@ public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Opti
         let (m, _) ← loadManifestArg a
         ofCommit a m
         return m
+      -- a row that a build kept is no compile of that build: never a clean compile or a fresh one
       let pick (a b : Manifest) (n : Name) : IO (Except String (CompileParts × CompileParts)) :=
         pure <| match a.modules.find? n, b.modules.find? n with
-          | some x, some y => .ok (CompileParts.ofManifest x, CompileParts.ofManifest y)
+          | some x, some y =>
+            if x.kept || y.kept then .error "a confirmation manifest kept it, so it is no fresh compile"
+            else .ok (CompileParts.ofManifest x, CompileParts.ofManifest y)
           | _, _ => .error "a confirmation manifest has no row of it"
       let confirm? := match confirms[0]?, confirms[1]? with
         | some a, some b => some (pick a b)
         | _, _ => none
-      auditKept kept (fun n => return (clean.modules.find? n).map CompileParts.ofManifest) confirm? auditedParts
+      let cleanOf (n : Name) : IO (Except String CompileParts) :=
+        pure <| match clean.modules.find? n with
+          | none => .error "it has no clean compile"
+          | some row =>
+            if row.kept then .error "the clean build kept it, so it is no clean compile"
+            else .ok (CompileParts.ofManifest row)
+      auditKept kept cleanOf confirm? auditedParts
     | none, some lm =>
       let head ← gitHead lm.ws.root.dir
       unless head == commit do
@@ -836,9 +845,9 @@ public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Opti
       IO.FS.withTempDir fun dir => do
         let (identities, cleanStore) ←
           cleanBuild lm.lake lm.ws.root.dir (lm.ws.root.dir / lm.ws.root.buildDir) dir lm.changes
-        let clean (n : Name) : IO (Option CompileParts) := do
-          let some identity := identities.find? n | return none
-          entryCompile? cleanStore n identity
+        let clean (n : Name) : IO (Except String CompileParts) := do
+          let some identity := identities.find? n | return .error "it has no clean compile"
+          return (← entryCompile? cleanStore n identity).elim (.error "it has no clean compile") .ok
         -- each fresh compile in a build of its own: one that fails is a result too, which makes every compared part
         -- with one digest that is no part's (two failures agree, and differ from any compile that made its parts)
         let failed : Sha256 := sha256Bytes "a fresh compile that failed".toUTF8

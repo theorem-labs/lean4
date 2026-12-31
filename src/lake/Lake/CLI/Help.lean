@@ -438,9 +438,10 @@ audit clean
            count; commit or stash the changes, or use a clean checkout), with
            the cutoff and every cache off, whose store entries give the parts
            each compile made; or --clean-manifest, an external builder's clean
-           build (every manifest must be of <SHA>). A mismatch is compiled
-           twice more (in Lake mode by Lake; else the two --confirm-manifest
-           files), and only
+           build (every manifest must be of <SHA>; a row of it that says kept
+           is no clean compile, and the module is not comparable). A mismatch
+           is compiled twice more (in Lake mode by Lake; else the two
+           --confirm-manifest files, whose rows must not say kept), and only
            the parts those compiles made are compared: when the two agree with
            each other and differ from the kept outputs, it is confirmed and the
            cutoff is disabled (with the kept entry's toolchain, else

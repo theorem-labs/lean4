@@ -381,15 +381,15 @@ public structure CleanModule where
   outcome : CleanOutcome
 
 /--
-The first step for one kept module: its clean compile `clean?` against what the cutoff build in `source` kept (`kept`),
-over the parts `among`: `.error why` when there is nothing to compare (no clean compile, an unknown or another
-identity), else the parts that differ (none: the same).
+The first step for one kept module: its clean compile `clean` against what the cutoff build in `source` kept (`kept`),
+over the parts `among`: `.error why` when there is nothing to compare (no clean compile, one that is no fresh compile,
+an unknown or another identity), else the parts that differ (none: the same).
 -/
-public def compareClean (kept : CompileParts) (clean? : Option CompileParts) (among : Array String) (source : String) :
-    Except String (Array String) :=
-  match clean? with
-  | none => .error "it has no clean compile"
-  | some c =>
+public def compareClean (kept : CompileParts) (clean : Except String CompileParts) (among : Array String)
+    (source : String) : Except String (Array String) :=
+  match clean with
+  | .error why => .error why
+  | .ok c =>
     match c.identity, kept.identity with
     | some ci, some ki =>
       if ci != ki then .error s!"identity {ci} here, {ki} in {source}" else .ok (partsDiffering among kept.parts c.parts)
@@ -445,11 +445,12 @@ public def judgeIngested (kept f1 f2 : Array (String × Option Sha256)) : CleanO
 
 /--
 The clean audit's comparison: each kept module (`kept`, with the name of the manifest that says so) against
-its clean compile (`clean`), over the parts `among`; each mismatch against two more fresh compiles (`confirm`, which
-gives `.error why` when they cannot be had for the module), or, without `confirm` or when it cannot give them, left for
-confirmation: a difference that was found is never set aside as not comparable.
+its clean compile (`clean`, which gives `.error why` when the module has none, or none that is a fresh compile), over
+the parts `among`; each mismatch against two more fresh compiles (`confirm`, which gives `.error why` when they cannot
+be had for the module), or, without `confirm` or when it cannot give them, left for confirmation: a difference that was
+found is never set aside as not comparable.
 -/
-public def auditKept (kept : Array (String × Name × CompileParts)) (clean : Name → IO (Option CompileParts))
+public def auditKept (kept : Array (String × Name × CompileParts)) (clean : Name → IO (Except String CompileParts))
     (confirm? : Option (Name → IO (Except String (CompileParts × CompileParts)))) (among : Array String) :
     IO (Array CleanModule) :=
   kept.mapM fun (source, module, k) => do

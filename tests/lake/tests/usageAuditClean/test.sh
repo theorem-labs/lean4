@@ -64,6 +64,8 @@ act edit "$work/clean.json" "$work/fresh-b2.json" 'm["modules"]["B"]["parts"]["o
 act edit "$work/cut.json" "$work/cut-none.json" 'for r in m["modules"].values(): r["kept"] = False'
 act edit "$work/clean.json" "$work/clean-id.json" 'm["modules"]["B"]["identity"] = "0" * 64'
 act edit "$work/clean.json" "$work/clean-nob.json" 'del m["modules"]["B"]'
+# cut-b's rows as an external builder's clean build would give them (none kept)
+act edit "$work/cut-b.json" "$work/clean-b.json" 'for r in m["modules"].values(): r["kept"] = False'
 # A wrong .olean beside an .ilean that is another one in every compile: the clean compile's B and two more fresh compiles
 # of B each give another .ilean, and all three B's own .olean, where the cutoff build kept C's (cut-b).
 act edit "$work/clean.json" "$work/clean-il.json" 'm["modules"]["B"]["parts"]["ilean"] = "0" * 63 + "a:1"'
@@ -142,6 +144,27 @@ if [ $rc = 3 ] && has m10 "usage audit: needs confirmation: B: a confirmation ma
     [ "$(digest "$st/ctl/cutoff")" = "$before" ]
 then ok "m10: a mismatch a confirmation manifest has no row of waits for confirmation: exit 3, nothing written"
 else fail "m10: exit $rc: $(cat "$work/m10.out")"; fi
+
+# A row that a build kept is no compile of that build. The cutoff manifest given as the clean build's: every kept
+# module, the planted wrong keep B among them, would be compared with itself; none is comparable (exit 2).
+st=$(fresh_store m11)
+run m11 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/cut-b.json" \
+  --store "$st"
+[ $rc = 2 ] && has m11 "usage audit: not comparable: B: the clean build kept it" &&
+  has m11 "usage audit: UNKNOWN: no kept module could be compared (3 kept, 3 not comparable)" &&
+  ok "m11: a clean manifest whose rows say kept is no clean build: UNKNOWN, exit 2" ||
+  fail "m11: exit $rc: $(cat "$work/m11.out")"
+# A confirmation manifest whose row of B says kept gives no fresh compile of B: B waits for confirmation (exit 3), not
+# nondeterministic against its own kept bytes, and the line says why.
+st=$(fresh_store m12)
+before=$(digest "$st/ctl/cutoff")
+run m12 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+  --confirm-manifest "$work/cut-b.json" --confirm-manifest "$work/clean.json" --store "$st"
+if [ $rc = 3 ] && has m12 "usage audit: needs confirmation: B: a confirmation manifest kept it, so it is no fresh compile" &&
+    ! has m12 "nondeterministic" &&
+    [ "$(digest "$st/ctl/cutoff")" = "$before" ]
+then ok "m12: a confirmation manifest that kept the module gives no fresh compile: exit 3, nothing written"
+else fail "m12: exit $rc: $(cat "$work/m12.out")"; fi
 
 run m7 "$work" usage audit clean --commit 1111111111111111111111111111111111111111 --manifest "$work/cut.json" \
   --clean-manifest "$work/clean.json" --store "$(fresh_store m7)"
@@ -287,6 +310,11 @@ audit_run r1b r1 --clean-manifest "$work/clean.json"
 audit_run r3 r3 --clean-manifest "$work/clean-nob.json"
 [ "$(act field "$T/ctl/audits/r3" verdict)" = unknown ] && [ "$(act field "$T/ctl/audits/r3" notComparable)" = 1 ] &&
   ok "r3: a kept module the clean build lacks: verdict unknown" || fail "r3: record: $(cat "$T/ctl/audits/r3" 2> /dev/null)"
+# The audited manifest itself given as the clean build's: no record that `control enable` could take for a pass.
+audit_run r9 r9 --clean-manifest "$work/cut.json"
+[ $rc = 2 ] && [ "$(act field "$T/ctl/audits/r9" verdict)" = unknown ] && [ "$(act field "$T/ctl/audits/r9" compared)" = 0 ] &&
+  ok "r9: a clean manifest whose rows say kept: verdict unknown, exit 2" ||
+  fail "r9: exit $rc: $(cat "$work/r9.out"); record: $(cat "$T/ctl/audits/r9" 2> /dev/null)"
 # The audit workflow calls a run twice when a mismatch needs confirming: the first call (exit 3) is not finished and
 # writes no record, which would otherwise pass by its counts; the second, with the two fresh compiles, writes the one.
 # The audited manifest binds its entries (a record needs that); the clean build and the fresh compiles of B differ
@@ -302,12 +330,12 @@ run r4 "$work" usage audit clean --commit "$commit" --manifest buck --audit-run 
   ok "r4: the same run, confirmed: one record, verdict fail" ||
   fail "r4: exit $rc: $(cat "$work/r4.out"); $(cat "$T/ctl/audits/r4" 2> /dev/null)"
 # An audited manifest whose kept rows do not bind their entries gets no record: one whose row parts are not its entry's
-# (cut-b, audited against a clean build that made those parts, so that nothing waits for confirmation), and one whose
+# (cut-b, audited against a clean build that made those parts, clean-b, so that nothing waits for confirmation), and one whose
 # entries are version 1, as a Lake before entry version 2 wrote them (a version-1 entry is refused). The
 # control is r1: the same manifest at the current version records.
 cp "$work/cut-b.json" "$S/manifests/$commit/unbound.json"
 act v1manifest "$work/cut.json" "$S/manifests/$commit/v1.json"
-for b in unbound:cut-b v1:clean; do
+for b in unbound:clean-b v1:clean; do
   run "r7-${b%%:*}" "$work" usage audit clean --commit "$commit" --manifest "${b%%:*}" --audit-run "r7-${b%%:*}" \
     --target "$T" --staging "$S" --clean-manifest "$work/${b#*:}.json"
   has "r7-${b%%:*}" "no record: the audited manifest does not bind its entries" && [ ! -e "$T/ctl/audits/r7-${b%%:*}" ] &&
