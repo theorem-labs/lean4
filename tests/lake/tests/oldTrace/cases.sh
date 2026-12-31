@@ -411,14 +411,22 @@ if selected longname; then
   echo "ROW longname ok"
 fi
 
-# Every case this part names ran: a part that names a case this file does not hold fails, which the check of the
-# parts above cannot see (it compares the parts with ALL_CASES, a list in this file).
+# Every case this part names ran, and every case that this file holds is in ALL_CASES: `check_parts` can see neither (it
+# compares the parts with ALL_CASES, a list in this file). A case that ALL_CASES lacks would be in no part.
 not_run=
 for case_name in "${CASES[@]}"; do
   case " ${OFFERED[*]} " in *" $case_name "*) ;; *) not_run+=" $case_name" ;; esac
 done
 if [ -n "$not_run" ]; then
   echo "FAILURE: this part names cases that the suite does not run:$not_run"
+  exit 1
+fi
+unlisted=
+for case_name in "${OFFERED[@]}"; do
+  case " $(echo $ALL_CASES) " in *" $case_name "*) ;; *) unlisted+=" $case_name" ;; esac
+done
+if [ -n "$unlisted" ]; then
+  echo "FAILURE: ALL_CASES lacks cases of this file, so that no part runs them:$unlisted"
   exit 1
 fi
 echo "all checks passed"
