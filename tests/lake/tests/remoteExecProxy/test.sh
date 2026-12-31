@@ -8,6 +8,8 @@ source ../remoteExec/lazy.sh
 #   reuse: the next builds take the proxy of the first, also in another checkout.
 #   two-starts: two builds that need the first proxy at once start one.
 #   killed-between: a proxy that was killed between two builds, whose files stay, is replaced.
+#   linked: a link to a directory lies beside the files of a killed proxy: the next start removes those, and leaves the
+#     files that the link names.
 #   killed-during: a proxy that dies during a compile costs a second call of that compile, and the result is the same.
 #   call-killed: `rewrapper` itself is killed during a compile, as for lack of memory. The compile goes out once more
 #     through the same proxy, and nothing is said against the proxy.
@@ -147,6 +149,23 @@ killed_between() {
   # No call went to the dead one, which `rewrapper` finds out after 10 s only
   test_cmd_eq '' proxies lost "$STARTS" "$P"
   test_exp ! -e "$proxy"
+}
+
+linked() {
+  local proxy link
+  build linked-1 linked
+  proxy=$(proxies current "$P")
+  link=$(dirname "$proxy")/link
+  kill -9 "$(proxies pid "$proxy")"
+  mkdir "$W/linked-names"
+  echo kept > "$W/linked-names/file"
+  ln -s "$W/linked-names" "$link"
+  edit linked 1
+  build linked-2 linked
+  test_cmd_eq '2 started, 0 shut down, 1 alive' count
+  test_exp ! -e "$proxy"
+  test_exp -L "$link"
+  test_cmd_eq kept cat "$W/linked-names/file"
 }
 
 killed_during() {
@@ -634,6 +653,7 @@ worker_wait() {
 row reuse reuse
 row two-starts two_starts
 row killed-between killed_between
+row linked linked
 row killed-during killed_during
 row call-killed call_killed
 row stale-pid stale_pid

@@ -19,6 +19,8 @@ source ../remoteExec/lazy.sh
 #   retry:      the fetch of a part fails once with no code of its own: Lake fetches it once more and the build ends.
 #   retry-fails: it always fails: the error names the module, after two tries.
 #   killed:     Lake is killed between the run and the placement: its directory stays, and the next session removes it.
+#   link:       a link with the name of a session's directory: the next session leaves the files of the directory that it
+#               names.
 #   same-action: the action of a module is the same with LAZY=0 and LAZY=1, so a stored result of either is the
 #               other's. (`fetchOutputs` becomes `--download_regex`, a flag of the client.) The file
 #               `work/actions.txt` holds them for a comparison between two builds of Lake.
@@ -235,6 +237,22 @@ killed_row() {
   test_cmd_eq '0 0' fwr dirs "$W/tmp"
 }
 row killed killed_row
+
+# Control: the directory of a session that ended, beside the link, goes, so the sweep did run.
+link_row() {
+  local dead="$W/tmp/lake-re-run-files.1.1.dead.tmp" link="$W/tmp/lake-re-run-files.1.2.link.tmp"
+  copy_tree chain link
+  mkdir "$W/link-names" "$dead"
+  echo kept > "$W/link-names/file"
+  echo planted > "$dead/999"
+  ln -s "$W/link-names" "$link"
+  LAKE_CACHE_DIR="$W/link-cache" remote_build link "$W/link" "T.M$chain_n"
+  test_exp ! -e "$dead"
+  test_exp -L "$link"
+  rm "$link"
+  test_cmd_eq kept cat "$W/link-names/file"
+}
+row link link_row
 
 # A stale cached failure with files: they go before the module asks again (its second run waits at the barrier)
 stale_row() {

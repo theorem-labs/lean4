@@ -310,7 +310,8 @@ def withStartLock (home : FilePath) (act : IO α) : IO α := do
 before `current` named it, which no command can have taken. -/
 def sweepProxies (home : FilePath) : IO Unit := do
   for entry in ← home.readDir do
-    unless ← entry.path.isDir do continue
+    -- (not `isDir`, which follows a link: see `sweepRunFiles`)
+    unless (← entry.path.symlinkMetadata.toBaseIO) matches .ok {type := .dir, ..} do continue
     if (← proxyPid? entry.path).isNone then
       discard <| (removeDirAllIfExists entry.path).toBaseIO
     else unless ← (entry.path / "published").pathExists do
@@ -422,7 +423,8 @@ def sweepRunFiles (base : FilePath) : BaseIO Unit := do
   let .ok entries ← base.readDir.toBaseIO | return
   for entry in entries do
     unless entry.fileName.startsWith runFilesPrefix do continue
-    unless ← entry.path.isDir do continue
+    -- A link is no session's directory: `isDir` would follow it, and the removal would empty the directory it names
+    unless (← entry.path.symlinkMetadata.toBaseIO) matches .ok {type := .dir, ..} do continue
     let lock := runFilesLockPath entry.path
     let .ok h ← (IO.FS.Handle.mk lock .append).toBaseIO | continue
     unless (← h.tryLock.toBaseIO) matches .ok true do continue
