@@ -281,8 +281,8 @@ def Memo.loadContrib (m : Memo) (path : FilePath) : DecideM LoadedContrib := do
 /--
 What a decision or a self-check reads of the memo for each closure module's record (`Memo.loadContrib`), read once at
 its start rather than once for each module. Many jobs read the two maps at once, and a read of a reference that threads
-share takes the value out and puts it back, so readers spin on one another (`lean_st_ref_get`): in a cached layered build
-of 3,421 modules on 16 threads, 13 ms of Lake's CPU for each module. An entry of the view answers only for a file whose
+share takes the value out and puts it back, so readers spin on one another (`lean_st_ref_get`), at a cost in Lake's CPU
+time for each module of a closure. An entry of the view answers only for a file whose
 stamp now is the one it was read under (`FileMemo.findIn?`), so a record changed since it was read is read again, as
 without a view; one first read after the view was taken is looked up in the memo itself (`Memo.loadContrib`).
 -/

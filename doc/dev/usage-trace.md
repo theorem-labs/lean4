@@ -1029,7 +1029,7 @@ the argument) takes the entry's list of the old closure and today's:
   damaged, an item that no digest vouches for in a record that changed, and a question without a rule.
 - The comparison has a limit, `displacedBytes`: the records of the modules that joined, left or moved, 8 MiB of files
   together. All their items go into maps that each decision makes for itself, while a module that stays gives only the
-  items that differ. `import Lean` below a module brings 246 MB of records: without the limit, one decision took more
+  items that differ. `import Lean` below a module brings 190 MB of records: without the limit, one decision took more
   than 20 s and 1.7 GiB, and a build made those of all importers at once. Over the limit the module compiles with the
   rule `large-import-change`. The sizes are the files', so of the modules that joined or moved nothing is read before
   the limit is checked; of a project module that left or changed, the build reads the whole old record once
