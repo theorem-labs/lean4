@@ -1462,6 +1462,10 @@ protected def usage : CliM PUnit := do
     | "clean" =>
       let .ok sel ← selection | exit (← unknown "the store selection failed")
       let lakeMode? : Option Lake.Usage.CleanLakeMode ← if opts.usage.cleanManifest?.isSome then pure none else do
+        -- the clean build gets no `--packages`: a workspace loaded with them is not the one it builds
+        unless opts.packageOverrides.isEmpty do
+          exit (← unknown "--packages puts other packages in place of those the manifest names, and a clean build \
+            is of the commit alone: run the audit without --packages")
         -- the tree's changes, read before the workspace is loaded: loading writes a `lake-manifest.json` it lacks
         let changes ← match ← (Lake.Usage.gitChanges opts.rootDir).toBaseIO with
           | .ok cs => pure cs

@@ -432,49 +432,57 @@ audit sample
 audit clean
            compares each module a cutoff build of <SHA> kept (each --manifest:
            a manifest file or a shared store's manifest URL) with a clean
-           compile of the same identity: a clean `lake build` of the workspace,
-           which must be at <SHA> and have no build directory and no
-           uncommitted change or untracked file in the git repository of the
-           workspace or of any package it requires (the whole repository, also
-           outside the package's directory; an ignored file does not count,
-           whatever git's settings say of untracked files and submodules;
-           commit or stash the changes, or use a clean checkout; a file marked
-           skip-worktree or assume-unchanged, also in a submodule, is refused,
-           edited or not, and so is a sparse checkout, which marks each file
-           outside its cone: run `git sparse-checkout disable`, or
-           `git update-index --no-skip-worktree --no-assume-unchanged <file>`),
-           and whose
-           build compiles no source that git does not track (a source in a
-           submodule is tracked), with
-           the cutoff and every cache off, whose store entries give the parts
-           each compile made; or --clean-manifest, an external builder's clean
-           build (every manifest must be of <SHA>; a row of it that says kept
-           is no clean compile, and the module is not comparable). A mismatch
-           is compiled twice more (in Lake mode by Lake, where a compile that
-           fails is no result and the mismatch waits for confirmation; else
-           the two --confirm-manifest files, two files whose rows must not say
-           kept; one file given for both is refused, exit 2), and only
-           the parts those compiles made are compared: when the two agree with
-           each other and differ from the kept outputs, it is confirmed and the
-           cutoff is disabled (with the kept entry's toolchain, else
-           --toolchain, else this Lake's). The parts on which the two agree
-           decide first: one on which they differ from each other is named
-           beside a confirmed mismatch (`; nondeterministic: <parts>`) and
-           hides no wrong part. When they differ from each other and confirm
-           nothing, the module is nondeterministic. Prints one line per
-           mismatch, nondeterministic or not comparable module, then `usage
-           audit: <N> kept modules recompiled, <D> differ`. With --audit-run,
-           each --manifest is the builder whose manifest of <SHA> the --staging
-           store holds, and the audit records its result as `ctl/audits/<ID>`
-           in the --target store, once. Exits 0 (every kept module compared),
-           1 (confirmed, and the cutoff is off now), 2 (`UNKNOWN`: nothing
-           could be compared, or a kept module was not comparable and nothing
-           graver was found: `usage audit: UNKNOWN: compared <N> of <K> kept
-           modules`), 3 (mismatches wait for confirmation: `usage audit:
-           needs confirmation: <module>`, then `: <why>` when fresh compiles
-           were tried and could not confirm it; in manifest mode give two
-           --confirm-manifest that have its rows, in Lake mode run again),
-           4 (a record of the run is there), 5 (confirmed, but the
+           compile of the same identity: a clean `lake build` of the
+           workspace, with the cutoff and every cache off, whose store entries
+           give the parts each compile made; or --clean-manifest, an external
+           builder's clean build (every manifest must be of <SHA>; a row of it
+           that says kept is no clean compile, and the module is not
+           comparable). In Lake mode the workspace must be at <SHA> and hold
+           the commit alone, or the audit refuses it (`UNKNOWN`, exit 2)
+           before it builds: no build directory, in the workspace or in any
+           package it requires; no uncommitted change or untracked file in the
+           git repository of the workspace or of any package it requires (the
+           whole repository, also outside the package's directory, and its
+           submodules, whatever git's settings say; an ignored file does not
+           count; commit or stash the changes, or use a clean checkout); each
+           package's configuration file tracked by git (an ignored
+           `lakefile.lean` beside a tracked `lakefile.toml` is refused, since
+           Lake loads it); no file marked skip-worktree or assume-unchanged,
+           edited or not, and so no sparse checkout, which marks each file
+           outside its cone (run `git sparse-checkout disable`, or clear the
+           marks with `git update-index --no-skip-worktree` and
+           `--no-assume-unchanged`); and no `.lake/package-overrides.json` and
+           no --packages. After the build, a compiled source that git does not
+           track is refused too (a source in a submodule is tracked). The
+           check does not cover a file that a source reads (`include_str`) and
+           git ignores, nor which commit a path dependency outside the
+           repository is at. A mismatch is compiled twice more (in Lake mode
+           by Lake, where a compile that fails is no result and the mismatch
+           waits for confirmation; else the two --confirm-manifest files, two
+           files whose rows must not say kept; one file given for both is
+           refused, exit 2), and only the parts those compiles made are
+           compared: when the two agree with each other and differ from the
+           kept outputs, it is confirmed and the cutoff is disabled (with the
+           kept entry's toolchain, else --toolchain, else this Lake's). The
+           parts on which the two agree decide first: one on which they differ
+           from each other is named beside a confirmed mismatch
+           (`; nondeterministic: <parts>`) and hides no wrong part. When they
+           differ from each other and confirm nothing, the module is
+           nondeterministic. Prints one line per mismatch, nondeterministic or
+           not comparable module, then
+           `usage audit: <N> kept modules recompiled, <D> differ`. With
+           --audit-run, each --manifest is the builder whose manifest of <SHA>
+           the --staging store holds, and the audit records its result as
+           `ctl/audits/<ID>` in the --target store, once. Exits 0 (every kept
+           module compared), 1 (confirmed, and the cutoff is off now), 2
+           (`UNKNOWN`: nothing could be compared, or a kept module was not
+           comparable and nothing graver was found:
+           `usage audit: UNKNOWN: compared <N> of <K> kept modules`), 3
+           (mismatches wait for confirmation:
+           `usage audit: needs confirmation: <module>`, then `: <why>` when
+           fresh compiles were tried and could not confirm it; in manifest
+           mode give two --confirm-manifest that have its rows, in Lake mode
+           run again), 4 (a record of the run is there), 5 (confirmed, but the
            disable was not written: the control moved, could not be read, or
            the store refused) or 6 (nothing confirmed and a module
            nondeterministic, which is no pass; or --audit-run wrote no record:

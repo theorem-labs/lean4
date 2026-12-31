@@ -731,14 +731,16 @@ public def gitChanges (dir : FilePath) : IO (Array String) := do
 /-- The changes (`gitChanges`) of the repository of each package of `ws` but the root, each line after the package's
 name: a dependency in `.lake/packages`, which the root's repository ignores, or at a path outside it, is a repository of
 its own. Each repository is read once, and the root's not again: the caller read it before Lake loaded the workspace.
-A package whose configuration file git does not track there (a directory inside an ignored one of another repository)
-gets a line too: nothing shows that its files are those of a commit. A package whose directory git cannot read as a
-checkout at all is refused by name. -/
+More lines, since nothing then shows that the build is of the commit alone: a package whose configuration file git does
+not track there, the root among them (an ignored `lakefile.lean`, which Lake loads in place of a tracked
+`lakefile.toml`, or a directory inside an ignored one of another repository); a package but the root with a build
+directory, whose modules a build would take from it, not compile (the root's is refused by `cleanBuild`); and the
+workspace's `package-overrides.json`, which puts other packages in place of those the manifest names. A package whose
+directory git cannot read as a checkout at all is refused by name. -/
 public def packageChanges (ws : Workspace) : IO (Array String) := do
   let mut out := #[]
   let mut read : Array FilePath := #[← gitTop ws.root.dir]
   for pkg in ws.packages do
-    if pkg.wsIdx == ws.root.wsIdx then continue
     let readPkg : IO (FilePath × String) := do
       return (← gitTop pkg.dir, ← gitOutput pkg.dir #["ls-files", "--", pkg.relConfigFile.toString])
     let (top, config) ← match ← readPkg.toBaseIO with
@@ -750,6 +752,12 @@ public def packageChanges (ws : Workspace) : IO (Array String) := do
       read := read.push top
     if config.trimAscii.copy.isEmpty then
       out := out.push s!"{pkg.prettyName}: {pkg.relConfigFile} is not tracked by git there"
+    if pkg.wsIdx != ws.root.wsIdx && (← pkg.buildDir.pathExists) then
+      out := out.push s!"{pkg.prettyName}: its build directory {pkg.buildDir} is there, from an earlier build (a \
+        clean build starts from nothing): remove it"
+  if ← ws.packageOverridesFile.pathExists then
+    out := out.push s!"{ws.packageOverridesFile}: package overrides put other packages in place of those the \
+      manifest names: remove it"
   return out
 
 /-- The source files of `modules` (modules of `ws` that a clean build compiled) that git does not track in the
