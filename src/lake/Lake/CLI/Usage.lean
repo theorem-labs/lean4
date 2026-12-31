@@ -702,6 +702,9 @@ def gitOutput (dir : FilePath) (args : Array String) : IO String := do
     throw <| IO.userError s!"{dir}: git {" ".intercalate args.toList} failed: {out.stderr.trimAscii.copy}"
   return out.stdout
 
+/-- The end of the line that `gitChanges` gives for a file that git does not look at. -/
+def unlookedMark : String := "git does not look at its edits (marked skip-worktree or assume-unchanged)"
+
 /-- The top of the git work tree that holds `dir` (`git rev-parse --show-toplevel`), as a real path. -/
 def gitTop (dir : FilePath) : IO FilePath := do
   let top := (← gitOutput dir #["rev-parse", "--show-toplevel"]).trimAscii.copy
@@ -711,11 +714,19 @@ def gitTop (dir : FilePath) : IO FilePath := do
 package's sources may lie outside its directory (`srcDir = "../src"`): one line for each changed, staged or untracked
 path, as `git status --porcelain` prints them, and for each submodule with changes. The untracked files and the
 submodules are shown whatever the repository's settings say (`--untracked-files=normal --ignore-submodules=none`:
-`status.showUntrackedFiles=no` or a submodule's `ignore = dirty` would hide them). A file that git ignores is no
-change. -/
+`status.showUntrackedFiles=no` or a submodule's `ignore = dirty` would hide them). A tracked file that git is told not
+to look at, here or in a submodule (`git update-index --skip-worktree` or `--assume-unchanged`, and each file outside
+the cone of a sparse checkout, which `git ls-files -v --recurse-submodules` shows by its tag), gets a line too, edited
+or not, since `git status` shows none of its edits (`unlookedMark`). A file that git ignores is no change. -/
 public def gitChanges (dir : FilePath) : IO (Array String) := do
-  let out ← gitOutput (← gitTop dir) #["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
-  return ((out.splitOn "\n").filter (!·.isEmpty)).toArray
+  let top ← gitTop dir
+  let out ← gitOutput top #["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
+  -- the tags of `ls-files -v` for skip-worktree (`S`) and assume-unchanged (a lower-case tag)
+  let unlooked := #["S ", "s ", "h ", "m ", "r ", "c ", "k "]
+  let tags ← gitOutput top #["ls-files", "-v", "-z", "--recurse-submodules"]
+  let hidden := ((tags.splitOn "\x00").filter fun e => unlooked.any (e.startsWith ·)).map fun e =>
+    s!"{" ".intercalate ((e.splitOn " ").drop 1)}: {unlookedMark}"
+  return ((out.splitOn "\n").filter (!·.isEmpty)).toArray ++ hidden.toArray
 
 /-- The changes (`gitChanges`) of the repository of each package of `ws` but the root, each line after the package's
 name: a dependency in `.lake/packages`, which the root's repository ignores, or at a path outside it, is a repository of
@@ -784,9 +795,14 @@ def cleanBuild (lake root buildDir dir : FilePath) (changes : Array String) : IO
     throw <| IO.userError s!"a clean build needs a tree without a build directory, and {buildDir} exists"
   unless changes.isEmpty do
     let shown := changes.toList.take 5 ++ (if changes.size > 5 then [s!"and {changes.size - 5} more"] else [])
+    -- a mark that hides edits is refused, edited or not: say how to clear it
+    let unlooked := if !changes.any (·.endsWith unlookedMark) then "" else
+      "; a file marked skip-worktree or assume-unchanged is refused, edited or not, since git shows none of its \
+      edits, and a sparse checkout marks each file outside its cone: run `git sparse-checkout disable`, or \
+      `git update-index --no-skip-worktree --no-assume-unchanged <file>` in the repository that holds the file"
     throw <| IO.userError s!"a clean build is of the audited commit alone, and the tree at {root} has changes that \
       it does not hold ({"; ".intercalate shown}): commit or stash them and remove the untracked files, or audit from \
-      a clean checkout of the commit"
+      a clean checkout of the commit{unlooked}"
   let cache := dir / "cache"
   let store ← Store.ofDir (cache / "usage" / "v1") root
   let off : Control :=

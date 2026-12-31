@@ -438,7 +438,12 @@ audit clean
            workspace or of any package it requires (the whole repository, also
            outside the package's directory; an ignored file does not count,
            whatever git's settings say of untracked files and submodules;
-           commit or stash the changes, or use a clean checkout), and whose
+           commit or stash the changes, or use a clean checkout; a file marked
+           skip-worktree or assume-unchanged, also in a submodule, is refused,
+           edited or not, and so is a sparse checkout, which marks each file
+           outside its cone: run `git sparse-checkout disable`, or
+           `git update-index --no-skip-worktree --no-assume-unchanged <file>`),
+           and whose
            build compiles no source that git does not track (a source in a
            submodule is tracked), with
            the cutoff and every cache off, whose store entries give the parts

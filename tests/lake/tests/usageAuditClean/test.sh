@@ -343,6 +343,33 @@ if [ -e "$l12/.lake/build" ] && ! has l12 "compiled sources that git does not tr
     ! has l12 "has changes that it does not hold" && has l12 "kept module"
 then ok "l12: a compiled source in a git submodule is the commit's: not refused, the audit compares (exit $rc)"
 else fail "l12: exit $rc: $(cat "$work/l12.out")"; fi
+# A tracked file whose edits git is told not to look at (`update-index --skip-worktree`, `--assume-unchanged`) and
+# that is edited: `git status` prints nothing, so the audit asks `git ls-files -v`, and refuses the tree, saying how to
+# clear the mark.
+for flag in skip-worktree assume-unchanged; do
+  t=$work/l13-$flag
+  lake_tree "$t" > /dev/null
+  git -C "$t" update-index --$flag B.lean
+  printf 'def tb2 : TA := TA.b\n' >> "$t/B.lean"
+  [ -z "$(git -C "$t" status --porcelain)" ] || fail "l13-$flag: UNKNOWN: git status shows the edit, so the row tests nothing"
+  LAKE_CACHE_DIR=$work/l13-$flag.cache run l13-$flag "$t" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+  if [ $rc != 0 ] && has l13-$flag "B.lean: git does not look at its edits" &&
+      has l13-$flag "git update-index --no-skip-worktree --no-assume-unchanged" && [ ! -e "$t/.lake/build" ]
+  then ok "l13-$flag: an edited file that git does not look at ($flag) is refused, and nothing is built"
+  else fail "l13-$flag: exit $rc: $(cat "$work/l13-$flag.out")"; fi
+done
+# A sparse checkout marks each file outside its cone skip-worktree, here C.lean, which is then missing from the tree:
+# refused, saying how to leave the sparse checkout.
+l13s=$work/l13s
+lake_tree "$l13s" > /dev/null
+git -C "$l13s" sparse-checkout set --no-cone '/*' '!/C.lean' > "$work/l13s-sparse.out" 2>&1
+[ ! -e "$l13s/C.lean" ] && [ -z "$(git -C "$l13s" status --porcelain)" ] ||
+  fail "l13s: UNKNOWN: the sparse checkout left C.lean or git status shows a change, so the row tests nothing"
+LAKE_CACHE_DIR=$work/l13s.cache run l13s "$l13s" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+if [ $rc != 0 ] && has l13s "C.lean: git does not look at its edits" && has l13s "git sparse-checkout disable" &&
+    [ ! -e "$l13s/.lake/build" ]
+then ok "l13s: a sparse checkout is refused, naming a file outside its cone, and nothing is built"
+else fail "l13s: exit $rc: $(cat "$work/l13s.out")"; fi
 # Sources outside the package's directory, in its repository (`srcDir = "../src/../src"`; tests/lake has
 # `../../src/lake`): the audit reads the repository from its top and compares real paths, so they are the commit's,
 # and it compares.
@@ -360,6 +387,16 @@ if [ -e "$l14/pkg/.lake/build" ] && ! has l14 "does not track" && ! has l14 "has
     has l14 "kept module"
 then ok "l14: sources outside the package's directory (srcDir with an inner ..) are the commit's: the audit compares (exit $rc)"
 else fail "l14: exit $rc: $(cat "$work/l14.out")"; fi
+# The same layout with an edited source outside the package's directory that git is told not to look at: refused.
+l14h=$work/l14h
+[ "$(src_tree "$l14h")" = "$l14commit" ] || fail "l14h: the tree's commit is not l14's"
+git -C "$l14h" update-index --skip-worktree src/B.lean
+printf 'def tb2 : TA := TA.b\n' >> "$l14h/src/B.lean"
+[ -z "$(git -C "$l14h" status --porcelain)" ] || fail "l14h: UNKNOWN: git status shows the edit, so the row tests nothing"
+LAKE_CACHE_DIR=$work/l14h.cache run l14h "$l14h/pkg" usage audit clean --commit "$l14commit" --manifest "$work/l14-cut.json"
+if [ $rc != 0 ] && has l14h "src/B.lean: git does not look at its edits" && [ ! -e "$l14h/pkg/.lake/build" ]
+then ok "l14h: an edit outside the package's directory that git does not look at is refused, and nothing is built"
+else fail "l14h: exit $rc: $(cat "$work/l14h.out")"; fi
 # A clean required package (a path dependency, a repository of its own) passes the check: l9 and l10 are refusals.
 dep3=$work/dep3
 mkdir -p "$dep3" && printf 'name = "dep3"\n' > "$dep3/lakefile.toml" && printf '/.lake\n' > "$dep3/.gitignore"
@@ -374,6 +411,22 @@ if [ -e "$l15/.lake/build" ] && ! has l15 "has changes that it does not hold" &&
     ! has l15 "is not tracked by git there" && ! has l15 "does not track" && has l15 "kept module"
 then ok "l15: a clean required package passes the check: the audit compares (exit $rc)"
 else fail "l15: exit $rc: $(cat "$work/l15.out")"; fi
+# An edited file in a git submodule that git is told not to look at: `git status` prints nothing; `git ls-files -v
+# --recurse-submodules` shows it. Refused.
+l17=$work/l17
+lake_tree "$l17" > /dev/null
+git -C "$l17" -c protocol.file.allow=always submodule add -q "$subsrc" vendor
+printf '\n[[lean_lib]]\nname = "Gen"\nsrcDir = "vendor"\n' >> "$l17/lakefile.toml"
+printf 'prelude\nimport A\nimport Gen\ndef tb : TA := TA.a\n' > "$l17/B.lean"
+l17commit=$(gcommit "$l17")
+act manifest "$store" "$work/b2.dec" "$l17commit" lake "$work/l17-cut.json" || fail "the l17 manifest"
+git -C "$l17/vendor" update-index --skip-worktree Gen.lean
+printf 'def tg2 : TA := TA.b\n' >> "$l17/vendor/Gen.lean"
+[ -z "$(git -C "$l17" status --porcelain)" ] || fail "l17: UNKNOWN: git status shows the edit, so the row tests nothing"
+LAKE_CACHE_DIR=$work/l17.cache run l17 "$l17" usage audit clean --commit "$l17commit" --manifest "$work/l17-cut.json"
+if [ $rc != 0 ] && has l17 "vendor/Gen.lean: git does not look at its edits" && [ ! -e "$l17/.lake/build" ]
+then ok "l17: an edited file in a submodule that git does not look at is refused, and nothing is built"
+else fail "l17: exit $rc: $(cat "$work/l17.out")"; fi
 
 # A module that postpones code generation (`compiler.postponeCompile`) and whose code-generation job the clean build
 # runs, because X `meta import`s it and evaluates its function: its build directory then holds its `.ir.sig` and `.ir`,
