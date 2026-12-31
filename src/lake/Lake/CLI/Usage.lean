@@ -765,29 +765,14 @@ def gitHead (root : FilePath) : IO String := do
   return out.stdout.trimAscii.copy
 
 /--
-`lake usage audit clean --commit SHA --manifest M… [--json] [--store URL|DIR]`: the modules some cutoff build of `SHA`
-kept, each compared with a clean compile of the same identity (`auditKept`); a mismatch is compiled twice more, and only
-one whose two fresh compiles agree with each other and differ from the kept outputs is confirmed, which disables the
+`lake usage audit clean`: its rules (what the tree must be in Lake mode, what counts as a clean or a fresh compile, when
+a mismatch is confirmed, the record of `--audit-run`, the exit codes) are its help text, `lake help usage` (`helpUsage`
+in `Lake.CLI.Help`), and stand there alone. Here: Lake mode builds the tree clean (`cleanBuild`) and compiles a mismatch
+twice more (`Module.recompileInto`), over `lakeAuditedParts` (a module's code-generation outputs are not its compile's:
+the clean build's entries and the fresh compiles leave them out); manifest mode reads the manifests, over
+`auditedParts`; both compare with `auditKept` and confirm with `confirmMismatch`; a confirmed mismatch disables the
 store's cutoff (`disableControl`, conditional on the store identity read before the audit, not on its generation: a
 confirmed wrong keep turns the cutoff off whatever else changed meanwhile).
-- Lake mode (`lake`): a clean build of the workspace, which must be at `SHA` with no change that `SHA` does not hold
-  (`git status --porcelain` prints nothing; an ignored file is no change) and no build directory (`cleanBuild`); the clean side is each
-  kept module's entry in that build's store (the parts its compile made), the fresh compiles are
-  `Module.recompileInto`, and the parts compared are `lakeAuditedParts` (the contribution record included). A module's
-  code-generation outputs are not the compile's: the clean build's entries and the fresh compiles leave them out, and
-  the code-generation job reads the contribution record, which is compared.
-- Manifest mode (`--clean-manifest FILE`, an external builder's clean build, same format): the fresh compiles are
-  `--confirm-manifest A --confirm-manifest B`; without them, each mismatch prints `usage audit: needs confirmation:` and
-  the command exits 3. The parts compared are `auditedParts`. Every manifest must be of `SHA`.
-Each `M` is a manifest file or a shared store's manifest URL; with `--audit-run ID --target URL|DIR --staging URL|DIR`,
-`M` is the builder whose manifest of `SHA` the staging store holds, and the audit writes its record `ctl/audits/ID` in
-the target store (`AuditRecord`, created once). The parts on which the two fresh compiles agree decide first
-(`confirmMismatch`): a part on which they differ from each other is named beside a confirmed mismatch and hides no wrong
-part. Exits: 0 nothing confirmed and nothing nondeterministic; 1 confirmed, and the cutoff is off now; 2 `UNKNOWN`,
-nothing compared; 3 mismatches wait for confirmation; 4 a record of the run is there already; 5 confirmed, but the
-disable was not written (the control moved, could not be read, or the store refused); 6 nothing confirmed and a module
-nondeterministic (its keep neither confirmed nor cleared, so the audit does not pass), or with `--audit-run`, nothing
-confirmed but no record written (`usage audit: no record: <why>`).
 -/
 public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Option String) (json : Bool)
     (lakeMode? : Option CleanLakeMode) : IO UInt32 := do
