@@ -180,8 +180,9 @@ the entries the store's index holds for the compile's identity. It admits the co
 (`Lake.Usage.admitToolchain`, with `<store>/../toolchain-verified` as the fallback for a read-only toolchain, as `lake
 build` uses its cache's; `Admission.ofStart`), and the decision refuses without that admission (`toolchain-unverified`).
 An entry whose compile read a file outside the toolchain is never kept (`unlistedFiles`), so `lake decide` can compile
-where `lake build` keeps, and does not keep where `lake build` compiles because of such a file. Nor is one kept with
-`LAKE_USAGE_KEEP=off`, or once the build service lost an output of it, as in `lake build` (`refuseKeep?`).
+where `lake build` keeps, and does not keep where `lake build` compiles because of such a file. Nor is one kept once
+the build service lost an output of it, as in `lake build`, or with `LAKE_USAGE_KEEP=off` (`refuseKeep?`): this command
+compares first and can name another rule, where `lake build` compares nothing and says `keep-off`.
 With the build service on, a compile would run on its image, which the store has from the selection. Given the module's
 OneGraph record, a record that does not bind COMPILE.json (`graphRecordRefusal?`) compiles with its
 rule, after the rules that come before the binding check (admission, `cutoff-disabled`, a control without a store

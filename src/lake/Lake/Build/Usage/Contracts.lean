@@ -623,7 +623,7 @@ self-check's diagnostic) carries it.
 -/
 public inductive Rule where
   | cutoffDisabled
-  /-- The decision would keep the module, and this build keeps none (`LAKE_USAGE_KEEP=off`). -/
+  /-- The module has stored compiles, and this build keeps none (`LAKE_USAGE_KEEP=off`). -/
   | keepOff
   | ineligible
   | binding
