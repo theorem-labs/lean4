@@ -261,19 +261,23 @@ def runningLakeId : IO (Option String) := do
 
 /--
 What a compiled configuration's trace names as the Lean and Lake that compiled it (`ConfigTrace.leanHash`): Lean's
-commit, `+lake.`, and the identity of the running Lake (`runningLakeId`), or `unknown`, which no Lake reuses. A Lake
-that wrote Lean's commit alone (before this field named Lake) reads another value here, and this Lake reads another
-value in its trace, so neither reuses the other's file: the file holds code of the Lake that compiled it (its inline
-functions' bodies, its configuration structures' layouts), which another Lake with the same Lean can run wrongly.
+commit, `+compiler.` and the toolchain's compiler digest (`LeanInstall.compilerDigest`, `none` for a toolchain without
+one), `+lake.`, and the identity of the running Lake (`runningLakeId`), or `unknown`, which no Lake reuses. A Lake that
+wrote Lean's commit alone, or without the compiler digest, reads another value here, and this Lake reads another value
+in its trace, so neither reuses the other's file: the file holds code of the Lake that compiled it (its inline
+functions' bodies, its configuration structures' layouts), which another Lake with the same Lean can run wrongly, and
+code that the compiler made, which two builds of one commit that differ in `libleanshared` or in the core modules can
+make otherwise. The compiler digest covers those files; Lean's commit does not.
 -/
-def configCompilerId (leanGithash : String) (lakeId? : Option String) : String :=
-  s!"{leanGithash}+lake.{lakeId?.getD "unknown"}"
+def configCompilerId (leanGithash compilerDigest : String) (lakeId? : Option String) : String :=
+  let compiler := if compilerDigest.isEmpty then "none" else compilerDigest
+  s!"{leanGithash}+compiler.{compiler}+lake.{lakeId?.getD "unknown"}"
 
 structure ConfigTrace where
   idx : Nat
   name : Name
   platform : String
-  /-- Lean's commit and the Lake that compiled the configuration (`configCompilerId`). -/
+  /-- Lean's commit, the compiler and the Lake that compiled the configuration (`configCompilerId`). -/
   leanHash : String
   configHash : Hash
   options : NameMap String
@@ -334,7 +338,7 @@ def chooseConfigAttempt (election : FilePath) (resultPrefix : String) : IO Confi
 /--
 Import the `.olean` for the configuration file if `reconfigure` is not set and
 an up-to-date one exists (i.e., one with matching configuration, compiled by the
-same Lean and the same Lake: `configCompilerId`). Otherwise, elaborate the
+same Lean, the same compiler and the same Lake: `configCompilerId`). Otherwise, elaborate the
 configuration and save it to the `.olean`.
 -/
 public def importConfigFile (cfg : LoadConfig) : LogIO Environment := do
@@ -349,10 +353,10 @@ public def importConfigFile (cfg : LoadConfig) : LogIO Environment := do
   -- Older Lake opens `olean.lock` with truncation before it can take the lock.
   let election := configDir / configName.withExtension "olean.election"
   let resultPrefix := configName.withExtension "olean.attempt" |>.toString
-  -- The Lean and Lake that compile it now (`configCompilerId`); a file that another Lake compiled is compiled again,
-  -- and with no identity of the running Lake none is reused
+  -- The Lean, compiler and Lake that compile it now (`configCompilerId`); a file that another Lake or another build of
+  -- the compiler compiled is compiled again, and with no identity of the running Lake none is reused
   let lakeId? ← runningLakeId
-  let compilerId := configCompilerId cfg.lakeEnv.leanGithash lakeId?
+  let compilerId := configCompilerId cfg.lakeEnv.leanGithash cfg.lakeEnv.lean.compilerDigest lakeId?
   let matchesConfig (trace : ConfigTrace) :=
     lakeId?.isSome && trace.idx == cfg.pkgIdx && trace.name == cfg.pkgName && trace.configHash == configHash &&
       trace.platform == System.Platform.target && trace.leanHash == compilerId &&
