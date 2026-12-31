@@ -982,6 +982,17 @@ source-build `LAKE_HOME`. `LAKE_RECLIENT_TEST_BIN_DIR` instead supplies already-
 For an independently linked local Lake, `LAKE_HOME` points to its source build directory
 holding `.lake/build/lib`; the runner defaults it to `tests/lake`.
 
+One test is a route-lake check: `TestRouteLakeStockReferenceReplay` replays, with the Lake under
+test, what the stock release with the same compiler left on the service, which only a Lake-only
+release has. Its inputs are `C_SOURCE_REFERENCE_SYSROOT` (that release's root),
+`C_SOURCE_REFERENCE_LAKE` (its `bin/lake`), and the pins `C_SOURCE_REFERENCE_LEAN_GITHASH`,
+`C_SOURCE_REFERENCE_LEAN_SHA256` and `C_SOURCE_REFERENCE_LIBLAKE_SHA256`. With none of them set,
+the runner and the test report the check as not applicable: a compiler release has no stock
+release with its compiler. With any of them set, the test runs and fails on a missing one. The
+test drives the stock Lake through the protocol-1 bridge (`fake_lean_remote.py`). A stock Lake
+that uses reclient, as r27.2's does, takes no such bridge, so r27.2 cannot be the reference of
+this test.
+
 | Result | Meaning |
 | --- | --- |
 | `executed` | The service ran the action for this build. A compile that failed there has an `exitCode` other than 0. |

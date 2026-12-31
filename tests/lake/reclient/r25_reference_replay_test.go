@@ -180,7 +180,7 @@ func r25ReferenceStockBuild(t *testing.T, lake, sysroot, bridge, compilerHash, r
 	if !hello || !materialized || len(runs) == 0 {
 		t.Fatalf("stock bridge did not verify the matched compiler, run and materialize: hello=%t materialize=%t runs=%v", hello, materialized, runs)
 	}
-	t.Logf("S1 bridge=%s githash=%s verified=%t materialized=%t runs=%v", bridge, compilerHash, hello, materialized, runs)
+	t.Logf("stock bridge=%s githash=%s verified=%t materialized=%t runs=%v", bridge, compilerHash, hello, materialized, runs)
 	return nativeRouteLog(t, outcomes), runs
 }
 
@@ -213,10 +213,24 @@ func checkR25ReferenceLibraries(stock, candidate, referenceSHA, candidateSHA str
 	return nil
 }
 
-func TestR25StockReleaseReferenceReplay(t *testing.T) {
+// referenceVariables are the inputs of TestRouteLakeStockReferenceReplay: the stock release that has the candidate's
+// compiler, and its pins.
+var referenceVariables = []string{"C_SOURCE_REFERENCE_SYSROOT", "C_SOURCE_REFERENCE_LAKE",
+	"C_SOURCE_REFERENCE_LEAN_GITHASH", "C_SOURCE_REFERENCE_LEAN_SHA256", "C_SOURCE_REFERENCE_LIBLAKE_SHA256"}
+
+// TestRouteLakeStockReferenceReplay is a route-lake check: the candidate Lake replays what the stock release with the
+// same compiler left on the service. Only a Lake-only release has such a stock release. With none of
+// referenceVariables set, the check is not applicable; with any of them set, it runs and fails on a missing one. It
+// drives the stock Lake through the protocol-1 bridge (fake_lean_remote.py). A stock Lake that uses reclient, as
+// r27.2's does, takes no such bridge, so r27.2 cannot be its reference.
+func TestRouteLakeStockReferenceReplay(t *testing.T) {
+	if !slices.ContainsFunc(referenceVariables, func(name string) bool { return os.Getenv(name) != "" }) {
+		t.Skip("not applicable: a compiler release has no stock release with this compiler (route-lake check; inputs " +
+			strings.Join(referenceVariables, ", ") + ")")
+	}
 	stockLake, sysroot := os.Getenv("C_SOURCE_REFERENCE_LAKE"), os.Getenv("C_SOURCE_REFERENCE_SYSROOT")
 	if !filepath.IsAbs(stockLake) || !filepath.IsAbs(sysroot) || stockLake != filepath.Join(sysroot, "bin/lake") {
-		t.Fatal("set C_SOURCE_REFERENCE_SYSROOT to the pinned S1 reference overlay and C_SOURCE_REFERENCE_LAKE to its absolute bin/lake path")
+		t.Fatal("set C_SOURCE_REFERENCE_SYSROOT to the stock release with this compiler and C_SOURCE_REFERENCE_LAKE to its absolute bin/lake path")
 	}
 	compilerHash := referencePin(t, "C_SOURCE_REFERENCE_LEAN_GITHASH", 20)
 	compilerSHA := referencePin(t, "C_SOURCE_REFERENCE_LEAN_SHA256", 32)
@@ -268,7 +282,7 @@ func TestR25StockReleaseReferenceReplay(t *testing.T) {
 		t.Fatal("candidate implementation SHA-256 is not pinned in the installed manifest or test environment")
 	}
 	integrityOK(t, checkR25ReferenceLibraries(sysroot, candidateSysroot, referenceSHA, candidateSHA))
-	t.Logf("S1 reference Lake implementation=%s, candidate implementation=%s, matched compiler=%s (planted same-library pair rejected)",
+	t.Logf("reference Lake implementation=%s, candidate implementation=%s, matched compiler=%s (planted same-library pair rejected)",
 		referenceSHA, candidateSHA, stockLeanDigest)
 
 	stock, cold, control := r25ReferenceTree(t), r25ReferenceTree(t), r25ReferenceTree(t)
@@ -304,7 +318,7 @@ func TestR25StockReleaseReferenceReplay(t *testing.T) {
 			}
 		}
 		old[mod] = trace
-		t.Logf("S1 %s bridge Action=%s .qtrace=%s .qcontrib=%s", mod, trace.Remote.Action,
+		t.Logf("stock %s bridge Action=%s .qtrace=%s .qcontrib=%s", mod, trace.Remote.Action,
 			trace.Remote.Outputs["qtrace"].Digest, trace.Remote.Outputs["qcontrib"].Digest)
 	}
 
@@ -378,13 +392,13 @@ func TestR25StockReleaseReferenceReplay(t *testing.T) {
 	refDecisions := filepath.Join(t.TempDir(), "reference-edit.jsonl")
 	stockEdit, stockEditRuns := r25ReferenceStockBuild(t, stockLake, sysroot, bridge, compilerHash, control, controlCAS, controlCache, refDecisions)
 	if !slices.Equal(stockEditRuns, []string{"T.A"}) {
-		t.Fatalf("S1 bridge runs after unused edit = %v, want [T.A]", stockEditRuns)
+		t.Fatalf("stock bridge runs after unused edit = %v, want [T.A]", stockEditRuns)
 	}
 	wantRows := map[string]string{"T.A": "executed", "T.B": "kept"}
 	usagePortRows(t, stockEdit, wantRows)
 	usageRequireKeptRow(t, control, stockEdit, "T.B")
 	if got := referenceDecisions(t, refDecisions); got["T.A"] != "compile" || got["T.B"] != "keep" {
-		t.Fatalf("S1 unnecessary rebuild control: %v", got)
+		t.Fatalf("stock unnecessary rebuild control: %v", got)
 	}
 	before := len(calls())
 	candidateDecisions := filepath.Join(t.TempDir(), "candidate-edit.jsonl")

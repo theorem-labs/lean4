@@ -73,10 +73,11 @@ make_module_chain() {
   match_text 'MB-eval-marker mj=2' "$W/module-local-ir.out"
 )
 
-# A replay of what a released Lake left on the service. It needs that release, with the compiler of this toolchain,
-# and its digests: only an update of Lake alone can run it. The test itself fails for a reference that is not one.
-if [ -z "${C_SOURCE_REFERENCE_SYSROOT:-}" ]; then
-  echo 'REFERENCE NOT RUN: the replay of a release requires C_SOURCE_REFERENCE_SYSROOT (a release with this compiler)'
+# A replay of what a released Lake left on the service, the route-lake check of tests/lake/reclient/run.sh. It needs
+# that release, with the compiler of this toolchain, and its digests, which only an update of Lake alone has. The
+# test itself fails for a reference that is not one.
+if [ -z "${C_SOURCE_REFERENCE_SYSROOT:-}${C_SOURCE_REFERENCE_LAKE:-}${C_SOURCE_REFERENCE_LEAN_GITHASH:-}${C_SOURCE_REFERENCE_LEAN_SHA256:-}${C_SOURCE_REFERENCE_LIBLAKE_SHA256:-}" ]; then
+  echo 'route-lake check TestRouteLakeStockReferenceReplay: not applicable: a compiler release has no stock release with this compiler'
 else
-  lake_test_native TestR25StockReleaseReferenceReplay
+  lake_test_native TestRouteLakeStockReferenceReplay
 fi
