@@ -21,7 +21,7 @@ for name in ("LAKE_REMOTE_EXEC", "LAKE_REMOTE_CACHE", "LAKE_LEAN_ENV"):
     ENV.pop(name, None)
 ENV.update(LAKE_ARTIFACT_CACHE="false", LAKE_RESTORE_ARTIFACTS="false", LAKE_CACHE_DIR="")
 SOURCE = '''import Lean
-/-! LINUX-2693: a module reads a declared input below its file-name-derived package root. -/
+/-! A module reads a declared input below its file-name-derived package root. -/
 open Lean Elab Command
 #eval show CommandElabM Unit from do
   let file := System.FilePath.mk (← getFileName)

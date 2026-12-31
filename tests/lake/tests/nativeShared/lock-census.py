@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lock-census.py LAKE_SRC -- a census of Lake's native and publication locks (LINUX-2693).
+"""lock-census.py LAKE_SRC -- a census of Lake's native and publication locks.
 
 The lock rules are written beside `Internal.withNativeLock` (Build/Common.lean). This script checks the direct calls
 of each rule in Lake's sources (LAKE_SRC is `src/lake/Lake`):

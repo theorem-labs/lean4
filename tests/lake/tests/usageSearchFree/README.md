@@ -5,5 +5,5 @@ those of `9be6dbab2463`, the commit before PC17 (only `tests/` differs between t
 version 1, without `searchFree`. To rebuild it: on a commit whose sources are the pre-change toolchain's, add a test
 that writes those sources, runs `lake build -v` with `LAKE_CACHE_DIR` set to a fresh directory, `LAKE_ARTIFACT_CACHE`
 and `LAKE_RESTORE_ARTIFACTS` true, then packs `ws/.lake` and the cache directory with `tar` and `zstd -19` and prints
-the archive in base64, and run it through the fast loop (`/work/jobtpl-fast/fast.sh REV lake/TEST`); the scratch
+the archive in base64, and run it through our fast build loop (`fast.sh REV lake/TEST`); the scratch
 commit that built this one is `84dfe2d1d563`, test `pc17Bundle`.

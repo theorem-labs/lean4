@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""c-heartbeats' rule (LINUX-4034's c-heartbeats) as `tests/elab/usageHeartbeatExact.lean` states it (`rows`, `stable`,
+"""The heartbeat-equality rule as `tests/elab/usageHeartbeatExact.lean` states it (`rows`, `stable`,
 `fails`, `differing`), over `.hbreport` files that a Lake test kept: `DIR/N.hbreport` is the Nth compile of a side.
 
   hbrule.py selftest

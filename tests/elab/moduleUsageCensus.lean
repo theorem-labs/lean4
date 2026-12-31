@@ -1528,8 +1528,8 @@ def siteGroups : List (SiteClass × String × List Name) := [
     `Lean.allIndirectModUseIdxs]),
   (.noImportedData, "a state writer that hands no caller's code the current state: addEntry gives it to the \
       registration's own addEntryFn, the setStates replace it, and modifyStateCore applies the transformer of its \
-      callers; getState, synthesis per class and the exporter record each later observation of the next state \
-      (dispatch://LINUX-2693/comment/91be954b-8eec-4244-b0fc-30911fe1a0d6)", [
+      callers; getState, synthesis per class and the exporter record each later observation of the \
+      next state", [
     `Lean.EnvExtension.modifyStateCore,
     `Lean.PersistentEnvExtension.addEntry, `Lean.PersistentEnvExtension.setState,
     `Lean.SimplePersistentEnvExtension.setState]),
@@ -1560,7 +1560,7 @@ def siteGroups : List (SiteClass × String × List Name) := [
     `Lean.Meta.defaultInstanceExtension, `Lean.Meta.Match.Extension.extension]),
   (.recordsK8, "instance synthesis reads only the identified class through raw instance state", [
     `Lean.Meta.SynthInstance.getInstances]),
-  (.recordsTree, "an indexed extension read by key (noteTreeKeyed, LINUX-4034 Key 2), only by toolchain code that \
+  (.recordsTree, "an indexed extension read by key (noteTreeKeyed, the index keys), only by toolchain code that \
       never lists a tree or hands the state on (getGlobalInstancesByKey hands back only the entries its recorded \
       query returns): the discrimination-tree queries made of each of its tries (noteTreeRoot, \
       noteTreeKey, noteTreeEnd, noteTreeBucket in DiscrTree/Main.lean, each with its tree), the entries they return \
@@ -1666,7 +1666,7 @@ def siteGroups : List (SiteClass × String × List Name) := [
     `Lean.EnvExtension.setState]),
   (.noImportedData, "EnvExtension.lean:102,160 drops imported state at registration; tag/insert inspect only \
       current-module state, through getLocalState, which reads it raw only for a registration that keeps it to the \
-      module's own entries and otherwise records the read (LINUX-2693)", [
+      module's own entries and otherwise records the read", [
     `Lean.TagDeclarationExtension.tag, `Lean.MapDeclarationExtension.insert]),
   (.noImportedData, "ScopedEnvExtension.lean pushScope/popScope only copy/restore the scope stack or change \
       delimiting flags; Classical.lean brackets a local instance in those scopes, and adds it through \
@@ -1736,8 +1736,8 @@ def siteGroups : List (SiteClass × String × List Name) := [
     `Lean.Parser.getTokenTable, `Lean.Meta.SimpExtension.getTheorems, `Lean.Meta.Simp.getSEvalSimprocs,
     `Lean.KeyedDeclsAttribute.getEntries, `Lean.ParserCompiler.CombinatorAttribute.getDeclFor?]),
   (.passesExtension, "names the extension only as an argument of its declaration-keyed lookup (a recorder or \
-      a K1 row), as itself or through the default `asyncMode` argument (dispatch://LINUX-2693/comment/\
-      91be954b-8eec-4244-b0fc-30911fe1a0d6)", [
+      a K1 row), as itself or through the default `asyncMode` \
+      argument", [
     `Lean.Elab.elabAttr, `Lean.Compiler.LCNF.ToLCNF.checkComputable, `Lean.Elab.Term.elabInferInstanceAs,
     `Lean.Elab.Term.elabPrivateDecl, `Lean.Tactic.FunInd.deriveInduction,
     `Lean.Tactic.FunInd.deriveInductionStructural.doRealize, `Lean.Tactic.FunInd.isFunInductName,

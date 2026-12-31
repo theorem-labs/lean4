@@ -553,8 +553,8 @@ def allowed : List (Name × String) := [
   (`Lean.Meta.SynthInstance.getInstances, "records noteUsageInstance of the class, and of the alias the instance index \
     keys its lookup under, before it reads, SynthInstance.lean:236-254"),
   (`Lean.Meta.getGlobalInstancesByKey, "records noteTreeKeyed and noteUsageInstance of the class, and of the alias the \
-    instance index keys its lookup under, before it reads, and hands on only the entries its recorded query returns \
-    (LINUX-4034), SynthInstance.lean:292-305"),
+    instance index keys its lookup under, before it reads, and hands on only the entries its recorded query \
+    returns, SynthInstance.lean:292-305"),
   (`Lean.Meta.isInstanceCore, "records noteFound, Instances.lean:374-377"),
   -- the running simp set (the simp set's seal): its recorded readers
   (`Lean.Meta.Simp.Context.simpTheorems, "records noteTreeWhole of each set's extension tag, a whole read, \
@@ -576,12 +576,12 @@ def allowed : List (Name × String) := [
   (`Lean.Meta.getInstancePriority?, "records noteFound, Instances.lean:383-387"),
   (`Lean.Meta.getInstanceAttrKind?, "records noteFound, Instances.lean:390-394"),
   (mkPrivateNameCore `Lean.Meta.Tactic.Simp.KeyedReads `Lean.Meta.SimpExtension.getTheoremsByKey,
-    "records noteTreeKeyed, whose queries the usage data records instead (LINUX-4034); private, so no public route \
+    "records noteTreeKeyed, whose queries the usage data records instead; private, so no public route \
     hands its state on, Simp/KeyedReads.lean:29-31"),
   (mkPrivateNameCore `Lean.Meta.Tactic.Simp.KeyedReads `Lean.Meta.Simp.getSimprocsByKey,
-    "records noteTreeKeyed (LINUX-4034); private, Simp/KeyedReads.lean:42-44"),
+    "records noteTreeKeyed; private, Simp/KeyedReads.lean:42-44"),
   (mkPrivateNameCore `Lean.Meta.Tactic.Grind.KeyedReads `Lean.Meta.Grind.Extension.getStateByKey,
-    "records noteTreeKeyed (LINUX-4034); private, Grind/KeyedReads.lean:28-30"),
+    "records noteTreeKeyed; private, Grind/KeyedReads.lean:28-30"),
   -- the tactics that read a keyed index by key: each runs its simp or grind call with a state its private
   -- by-key reader made (noteTreeKeyed) and hands no state on, so its own code is the only reader of that state
   (`Lean.Elab.Tactic.evalSimp, "runs simp with mkSimpContextByKey's context, Elab/Tactic/SimpByKey.lean"),
@@ -635,7 +635,7 @@ def allowed : List (Name × String) := [
     import leaves empty (EnvExtension.lean:67), EnvExtension.lean:127-130"),
   (`Lean.PersistentEnvExtension.getLocalState, "the local state of a precise declaration reader's extension: raw \
     only behind localStatePrecise, which holds only for a registration that keeps the state to the module's own \
-    entries, and otherwise through the recording getState (LINUX-2693), Environment.lean:2821-2835"),
+    entries, and otherwise through the recording getState, Environment.lean:2821-2835"),
   (`Lean.ScopedEnvExtension.popScope, "pops the extension's scope stack and returns an environment, \
     ScopedEnvExtension.lean:251-256"),
   (`Lean.registerStructure, "checks the module's own structure state (addImportedFn, Structure.lean:93) and returns \

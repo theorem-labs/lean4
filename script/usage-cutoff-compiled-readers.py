@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find programs that read compiled-code entries outside the compiler (LINUX-2693).
+"""Find programs that read compiled-code entries outside the compiler.
 
 The usage cutoff (`Lean.Util.ModuleUsage`) does not track reads of an imported declaration's entries in the
 compiled-code tables (`Lean.ModuleUsage.compiledCodeTables`) beyond what the compiler reads of them. This script finds

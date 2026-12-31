@@ -67,7 +67,7 @@ func TestLakeSendsClientLabelOutsideTheActionKey(t *testing.T) {
 	t.Setenv(setting, "")
 	integrityOK(t, os.Unsetenv(setting))
 	var baseline [3]digest.Digest
-	for index, label := range []string{"", "issue=INFRA-9385 session=loopback", "experiment=lake-client-label trial=2"} {
+	for index, label := range []string{"", "run=demo-1 session=loopback", "experiment=lake-client-label trial=2"} {
 		t.Run(fmt.Sprint(index), func(t *testing.T) {
 			recorder := new(labelRecorder)
 			c := startCachePolicyCase(t, grpc.StatsHandler(recorder))

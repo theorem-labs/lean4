@@ -381,7 +381,7 @@ run_case() {
   local oom=
   if [[ " ${out_of_model_cases:-} " == *" $c "* ]]; then
     oom=1
-    echo "TAG out-of-model: outside the model's trust boundary (plan task 3.3): the keep is wrong and documented; the" \
+    echo "TAG out-of-model: outside the model's trust boundary: the keep is wrong and documented; the" \
       "clean comparison must show it, and a difference is reported, not failed"
   fi
   : > "$UF_OUT.oom"
