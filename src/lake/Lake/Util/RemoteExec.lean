@@ -170,14 +170,40 @@ public def interrupt (code : UInt8) : IO Unit := interruptProcess code do
   proxyInterrupted.set true
   shutdown
 
-def errorCode (message : String) : ErrorCode :=
-  if message.contains "Unauthenticated" then .unauthenticated
-  else if message.contains "PermissionDenied" then .permissionDenied
-  else if message.contains "DeadlineExceeded" then .timeout
-  else if message.contains "NotFound" then .notFound
-  else if message.contains "Unavailable" then .unavailable
-  else if message.contains "InvalidArgument" || message.contains "FailedPrecondition" then .invalid
-  else .internal
+/-- The error code of a gRPC status code, as Go writes the code (`rpc error: code = X desc = …`). -/
+def codeOfStatus (code : String) : ErrorCode :=
+  match code with
+  | "Unauthenticated" => .unauthenticated
+  | "PermissionDenied" => .permissionDenied
+  | "DeadlineExceeded" => .timeout
+  | "NotFound" => .notFound
+  | "Unavailable" => .unavailable
+  | "InvalidArgument" | "FailedPrecondition" => .invalid
+  | _ => .internal
+
+/--
+The error code of a failed call by its message. A message that holds a gRPC status (`rpc error: code = X desc = …`) has
+the code of its first status (`statusCode?`), and nothing else in it counts: the text after that code is the service's
+or the command's, and can name any code, in a path or in the text of another error. A message without a status is the
+client's own text, such as that of a call that never reached the service: the names of the codes in it count, as before,
+but not in a quoted text or in a word that holds a `/`, which are paths (a module chooses the names of its files).
+-/
+public def errorCode (message : String) : ErrorCode :=
+  match statusCode? message with
+  | some code => codeOfStatus code
+  | none =>
+    let (outside, _) := (message.splitOn "\"").foldl (init := ("", false)) fun (text, quoted) part =>
+      (if quoted then text else text ++ " " ++ part, !quoted)
+    let words := ["\n", "\t", "\r"].foldl (init := outside.splitOn " ") fun words sep =>
+      words.foldl (init := []) fun split word => split ++ word.splitOn sep
+    let text := " ".intercalate (words.filter fun word => !word.contains "/")
+    if text.contains "Unauthenticated" then .unauthenticated
+    else if text.contains "PermissionDenied" then .permissionDenied
+    else if text.contains "DeadlineExceeded" then .timeout
+    else if text.contains "NotFound" then .notFound
+    else if text.contains "Unavailable" then .unavailable
+    else if text.contains "InvalidArgument" || text.contains "FailedPrecondition" then .invalid
+    else .internal
 
 /--
 Whether `message`, the service's status of a call as the action log's `REMOTE_ERROR` message holds it (never the action's

@@ -26,11 +26,11 @@ const workerInputLoss = `I/O error while running command: Failed to initialize d
 // sends the action again at once, then once more after the shared wait (LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT), when the
 // proxy asks the store again and uploads what it lacks. A build whose action never gets past the loss fails for the
 // service (exit code 75), never as a compile error (exit code 1). Lake reads the loss only from the first code of the
-// service's status and the text after it; every other failure is the module's, with exit code 1 as before: a status
-// INTERNAL, a code or the words of a loss later in the text (a path), an output that the worker could not store, and a
-// compile whose own code replaced its output folder with a file. The same words in the compiler's own output are the
-// compile's: such a module did not build. The UNAVAILABLE rows are controls of the test itself: the client's own retry
-// and Lake's fallback give 0 and 75 already.
+// service's status and the text after it, and an outage only from that first code; every other failure is the module's,
+// with exit code 1: a status INTERNAL, a code or the words of a loss or an outage later in the text (a path), an output
+// that the worker could not store, and a compile whose own code replaced its output folder with a file. The same words
+// in the compiler's own output are the compile's: such a module did not build. The UNAVAILABLE rows are controls of the
+// test itself: the client's own retry and Lake's fallback give 0 and 75 already.
 func TestLakeTakesAWorkerThatLostAnInputAsNoResult(t *testing.T) {
 	missingRoot := func(root digest.Digest) *status.Status {
 		st, err := status.New(codes.FailedPrecondition, "inputs missing from the storage").WithDetails(&errdetails.PreconditionFailure{
@@ -65,6 +65,10 @@ func TestLakeTakesAWorkerThatLostAnInputAsNoResult(t *testing.T) {
 		// of a lost input
 		{name: "words-in-a-path", fails: -1, answer: func(digest.Digest) *status.Status {
 			return status.New(codes.InvalidArgument, `Output path "w/lib/lean/P/code = NotFound MISSING.olean" is not a directory, regular file or symlink`)
+		}, exit: 1, sends: 1},
+		// The same for a module named Unavailable (r27.8 took the word in the path for an outage, exit code 75)
+		{name: "outage-word-in-a-path", fails: -1, answer: func(digest.Digest) *status.Status {
+			return status.New(codes.InvalidArgument, `Output path "w/lib/lean/P/Unavailable.olean" is not a directory, regular file or symlink`)
 		}, exit: 1, sends: 1},
 		{name: "output-not-stored", fails: -1, answer: func(digest.Digest) *status.Status {
 			return status.New(codes.FailedPrecondition, "Failed to store stdout: Shard p29: Object not found")

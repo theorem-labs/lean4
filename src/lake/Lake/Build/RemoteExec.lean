@@ -902,7 +902,10 @@ runs, the build says so in one line, with `target`, the request that starts it.
 def inputLossWait (target : String) (since secs : Nat) (tk? : Option IO.CancelToken) : BaseIO (Task Unit) :=
   inputLossWaitRef.atomically (m := BaseIO) do
     let wanted := since + secs * 1000
-    let current ← get
+    let mut current ← get
+    -- A wait that a canceled build ended early (`sleepUntil`) is over, also for a later build of this process
+    if let some (_, task) := current then
+      if ← IO.hasFinished task then current := none
     if let some (deadline, task) := current then
       if wanted ≤ deadline then return task
     let now ← IO.monoMsNow
@@ -1177,7 +1180,7 @@ public abbrev Promotions (κ α : Type) [BEq κ] [Hashable κ] : Type :=
 /--
 Runs `act`, the promotion of the input `key`, once per map `promises`, a build's (`ModuleBuildState.promotions`,
 `NativeBuildState.promotions`): a job that needs the input while it runs waits for its result, and every later job gets
-that result. A promotion that met a service that did not answer or gave no result for a fault of its own, or a compile of
+that result. A promotion that met a service that did not answer or that did not find an input of it, or a compile of
 another runtime, is not kept, so a later request promotes again; `keep` says otherwise. A promotion that fails with an
 error ends as `failed` with the
 error's messages, which leave the log of the job that ran it. Returns the result with whether `promises` keeps it.

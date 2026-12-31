@@ -954,6 +954,8 @@ When the service has lost an output, Lake can only get it back from the same act
 
 `LAKE_REMOTE_EXEC_FALLBACK=fail` (the default) fails the target if the service remains unavailable after recovery attempts. `wait` keeps waiting for the service instead. Neither policy compiles the target locally.
 
+Lake reads that the service did not answer (`UNAVAILABLE`), and every other code of a failed call, from the first gRPC status in its message (`rpc error: code = X desc = ...`). A code later in the text, for example in the path of a module's file, does not count. In a message with no status, which is the client's own text, the names of the codes count only outside quoted texts and words that hold a `/`, since these are paths.
+
 A compile rejected by the service is a build failure. So is a compiler that the disk limit of the sandbox killed: Lake reports its exit code and standard error. The action deadline still applies.
 
 ### Another Lean on the Service
