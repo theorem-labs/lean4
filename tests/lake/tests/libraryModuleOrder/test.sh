@@ -81,7 +81,7 @@ for want in reverse same; do
   picked=$(pick "$want")
   echo "picked ($want): $picked"
   if [ "$picked" = none ]; then
-    echo "UNKNOWN: no two names were listed in the $want order here; the name order is still checked"
+    echo "SKIPPED: the $want order: no two names were listed in it here; the name order is still checked"
     set -- X0 Y0 X0 Y0
   else
     read -r -a names <<< "$picked"

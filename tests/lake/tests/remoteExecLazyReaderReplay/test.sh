@@ -423,11 +423,11 @@ row outage-local-pack-compiles-nothing outage_row pack
 want() { [[ $1 =~ ${TEST_ROWS:-.} ]]; }
 if want rc-env || want rc-pack || want rc-upload || want rc-shake || want rc-pack-incomplete; then
   if [ ! -f ../remoteExec/restore.sh ]; then
-    echo 'rc rows not run: this tree has no shared-cache restore fixtures (../remoteExec/restore.sh)'
+    echo 'NOT RUN: the rc rows: this tree has no shared-cache restore fixtures (../remoteExec/restore.sh)'
   elif ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2> /dev/null; then
-    echo "rc rows not run: the mock shared cache needs $PYTHON 3.11 or later"
+    echo "NOT RUN: the rc rows: the mock shared cache needs $PYTHON 3.11 or later"
   elif ! grep -q -- '--aws-sigv4' <<< "$(curl --help all 2> /dev/null)"; then
-    echo "rc rows not run: the mock shared cache needs curl with '--aws-sigv4'"
+    echo "NOT RUN: the rc rows: the mock shared cache needs curl with '--aws-sigv4'"
   else
     source ../remoteCache/lib.sh
     source "$HERE/../remoteExec/restore.sh"

@@ -8,7 +8,7 @@
 #   githash  `src/runtime/platform.cpp` compiled: the githash lies in no section whose texts the linker merges, since it
 #            may order those by their content. Control: a string literal compiled the same way lies in such a section.
 set -euo pipefail
-if [ "$(uname)" != Linux ]; then echo "skipped: ELF only"; exit 0; fi
+if [ "$(uname)" != Linux ]; then echo "SKIPPED: ELF only"; exit 77; fi
 SRC=$(cd ../../../.. && pwd)
 rm -rf work && mkdir work
 rc=0

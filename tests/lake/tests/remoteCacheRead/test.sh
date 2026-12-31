@@ -748,7 +748,7 @@ case_archives_stale_hash() {
 case_atomic_write_failure() {
   # RLIMIT_FSIZE catches both buffered writes (2000 bytes) and writes larger than the stream buffer.
   if [ "$UNAME" != Linux ]; then
-    echo "# atomic_write_failure: the failing write comes from a Linux preload, not run"
+    echo "SKIPPED: atomic_write_failure: the failing write comes from a Linux preload"
     return
   fi
   local dir="$WORK_DIR/atomic" old="$WORK_DIR/atomic-old" out="$WORK_DIR/atomic.out"
@@ -802,7 +802,7 @@ case_atomic_write_failure() {
 case_usage_index_failure() {
   # A damaged entry blob must not be indexed, and a failed index update must not replace the prior index.
   if [ "$UNAME" != Linux ]; then
-    echo "# usage_index_failure: the failing write comes from a Linux preload, not run"
+    echo "SKIPPED: usage_index_failure: the failing write comes from a Linux preload"
     return
   fi
   local out="$WORK_DIR/usage-index.out" control="$WORK_DIR/usage-index-control"
@@ -879,7 +879,7 @@ PY
 case_artifact_copy_failure() {
   # With the first descriptor cached, another extension exercises writeArtifactCopy without a transfer.
   if [ "$UNAME" != Linux ]; then
-    echo "# artifact_copy_failure: the failing write comes from a Linux preload, not run"
+    echo "SKIPPED: artifact_copy_failure: the failing write comes from a Linux preload"
     return
   fi
   local cache="$WORK_DIR/copy-cache" out="$WORK_DIR/copy.out" hash entry copy size output rc
@@ -918,7 +918,7 @@ case_private_copy_failure() {
   # object's lock. A disk that fills while Lake writes the copy fails the compile, with a message; no compiler reads the
   # short copy, and neither it nor its directory stays.
   if [ "$UNAME" != Linux ]; then
-    echo "# private_copy_failure: the failing write comes from a Linux preload, not run"
+    echo "SKIPPED: private_copy_failure: the failing write comes from a Linux preload"
     return
   fi
   local name=.lake/build/ir/Apart.c out="$WORK_DIR/private.out"

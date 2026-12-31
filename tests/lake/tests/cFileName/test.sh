@@ -60,7 +60,7 @@ dirs=(restore cache fetch)
 if [ -n "$CACHE_OF_copy" ] && [ "$(stat -c %d "$CACHE_OF_copy")" != "$(stat -c %d "$TEST_DIR")" ]; then
   dirs+=(copy)
 else
-  echo "skipped the copy case: no other file system for the cache"
+  echo "SKIPPED: the copy case: no other file system for the cache"
 fi
 for dir in "${dirs[@]}"; do
   setup $dir

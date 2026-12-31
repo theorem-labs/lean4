@@ -1243,4 +1243,7 @@ for r in RESULTS:
             print(f"=== {log.name} (last 60 lines)", flush=True)
             print("\n".join(log.read_text().splitlines()[-60:]), flush=True)
 print("LAYER1-SUMMARY:", json.dumps([(r["name"], r["status"]) for r in RESULTS]), flush=True)
+for r in RESULTS:
+    if r["status"] == "SKIPPED":
+        print(f"SKIPPED: row {r['name']}", flush=True)
 raise SystemExit(0 if RESULTS and all(ok(r) for r in RESULTS) else 1)

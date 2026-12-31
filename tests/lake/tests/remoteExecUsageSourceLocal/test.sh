@@ -58,7 +58,7 @@ source ../remoteExec/usage-source.sh
 # stamp tells of it. The preload makes that one `stat` of B fail.
 (
   if [ "$(uname)" != Linux ]; then
-    echo 'local source with no stamp skipped (the preload is for Linux)'
+    echo 'SKIPPED: local source with no stamp (the preload is for Linux)'
     exit 0
   fi
   echo 'local source that was not there when Lake took its stamp'
@@ -87,7 +87,7 @@ source ../remoteExec/usage-source.sh
 # build, with its first stamp.
 (
   if [ "$OS" = Windows_NT ]; then
-    echo 'local source link switch skipped (Lean follows links in symlinkMetadata on Windows)'
+    echo 'SKIPPED: local source link switch (Lean follows links in symlinkMetadata on Windows)'
     exit 0
   fi
   echo 'local source link switched'

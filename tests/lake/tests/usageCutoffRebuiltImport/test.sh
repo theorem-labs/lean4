@@ -82,7 +82,8 @@ copy_row() {
   shm=$(mktemp -d /dev/shm/lake-test-rebuilt-XXXXXX 2>/dev/null) || shm=
   if [ -z "$shm" ] || [ "$(stat -c %d "$shm")" = "$(stat -c %d "$W")" ]; then
     [ -z "$shm" ] || rm -rf "$shm"
-    echo "LAYER1-RESULT[$name]: SKIPPED: /dev/shm is not another writable file system"
+    echo "LAYER1-RESULT[$name]: SKIPPED"
+    echo "SKIPPED: row $name: /dev/shm is not another writable file system"
     results+=("$name=SKIPPED")
     return
   fi

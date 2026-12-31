@@ -191,7 +191,7 @@ no_match_pat "^left: .*\.tmp$" produced.out
 # ignored so the write returns an error) fails, leaves the old record as it was, and leaves no
 # temporary file behind. Windows has no file size limit to set.
 if [ "$OS" = Windows_NT ]; then
-  echo "skipped: no file size limit on Windows"
+  echo "SKIPPED: no file size limit on Windows"
 else
   mkdir -p flushFails
   printf 'lake-module-times 3\n1\t1\tTest.Old\t\n' > flushFails/module-times.tsv
@@ -269,7 +269,7 @@ rm -rf $REC
 printf 'lake-module-times 3\n' > $REC
 chmod 000 $REC
 if [ -r $REC ]; then
-  echo "skipped: this user can read a mode-000 file"
+  echo "SKIPPED: this user can read a mode-000 file"
 else
   cp Test.lean Test.lean.bak
   printf -- '-- touched for a record that may not be read\n' >> Test.lean

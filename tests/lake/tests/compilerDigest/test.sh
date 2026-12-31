@@ -94,7 +94,7 @@ if [ -f "${BUILD_DIR:-}/CMakeCache.txt" ] && [ "$(realpath "$BUILD_DIR")" = "$(r
   fi
   rm -rf work/reconf
 else
-  echo "no configure of this toolchain's build in BUILD_DIR: the configure rerun is not checked"
+  echo "SKIPPED: the configure rerun: no configure of this toolchain's build in BUILD_DIR"
 fi
 
 python3 trees.py
@@ -204,7 +204,7 @@ test_exp "$(admit work/rw work/fb-rw)" = admitted
 ln "$PRELUDE" work/second-name && rm work/second-name
 chmod a-w work/rw/lib/lean
 if [ -w work/rw/lib/lean ]; then
-  echo "this user writes a read-only directory: where the new stamps of such a toolchain go is not checked"
+  echo "SKIPPED: where the new stamps of such a toolchain go: this user writes a read-only directory"
 else
   test_exp "$(admit work/rw work/fb-rw)" = "admitted, hashed again for $PRELUDE"
   test_exp "$(ls work/fb-rw | wc -l)" = 1

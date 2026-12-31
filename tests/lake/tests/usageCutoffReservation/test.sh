@@ -291,7 +291,7 @@ PY
       esac
       [ "$(complete silent/U.qcontrib)" = false ] || fail "silent: the record is complete" ;;
     reserve)
-      if [ ! -r /proc/self/status ]; then echo "reserve: no /proc/self/status, skipped"; continue; fi
+      if [ ! -r /proc/self/status ]; then echo "SKIPPED: reserve: no /proc/self/status"; continue; fi
       big=$((60 * 1024 * 1024))  # kB: the heap's reservation is 64 GiB
       kib() { grep -o '[0-9]\+' | head -n 1; }
       pkg reserve

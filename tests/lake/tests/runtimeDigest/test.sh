@@ -251,7 +251,7 @@ if [ "$QUERY" = yes ]; then
   fi
   echo "CONTROL: a query that reports no new mapping fails the checks"
 else
-  echo "UNKNOWN: this kernel has no PROCMAP_QUERY, so only the text way ran"
+  echo "SKIPPED: the control of the query: this kernel has no PROCMAP_QUERY, so only the text way ran"
 fi
 
 # The key record beside a read record, and alone: nothing in the compile asks for a sweep

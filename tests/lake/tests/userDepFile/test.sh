@@ -37,7 +37,7 @@ check .lake/build/c/user.d "second build"
 CC=${LEAN_CC:-cc}
 if ! "$CC" -Wp,-MD,wp-probe.d -I native/inc -c native/probe.c -o wp-probe.o > /dev/null 2>&1; then
   rm -f wp-probe.d wp-probe.o
-  echo "left out: '$CC' does not take '-Wp,-MD,<path>'"
+  echo "SKIPPED: the one-word spelling: '$CC' does not take '-Wp,-MD,<path>'"
 else
   rm -f wp-probe.d wp-probe.o
   test_run build wp.o
@@ -52,7 +52,7 @@ fi
 # (a `-.d` that an earlier run left) still shows.
 if ! "$CC" --write-dependencies -MF long-probe.d -I native/inc -c native/probe.c -o long-probe.o > /dev/null 2>&1; then
   rm -f long-probe.d long-probe.o
-  echo "left out: '$CC' does not take '--write-dependencies'"
+  echo "SKIPPED: the long spelling: '$CC' does not take '--write-dependencies'"
 else
   rm -f long-probe.d long-probe.o
   files() { find . -path ./.lake -prune -o -type f ! -name lake-manifest.json -printf '%P\t%s\t%T@\n' | sort; }

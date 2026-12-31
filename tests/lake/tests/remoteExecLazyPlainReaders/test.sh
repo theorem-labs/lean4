@@ -298,7 +298,7 @@ r_env_wrapped() (
   if command -v nice > /dev/null; then
     wrapped_fetches "$name" nice nice
   else
-    echo "INFO: $name: no \`nice\` on this machine"
+    echo "SKIPPED: $name: no \`nice\` on this machine"
   fi
 )
 row env-wrapped-lean-fetches r_env_wrapped

@@ -309,8 +309,39 @@ foreach(T ${LEANLAKETESTS})
         "
                set -eu
                export ${TEST_VARS}
-               rc=0
-               LAKE=lake ./test.sh || rc=$?
+               # A line of a test's output that starts with SKIPPED, SKIP:, NOT RUN or REFERENCE NOT RUN names rows that
+               # it left out here (no tool, privilege, fixture or reference for them); older tests that run nothing say
+               # 'Skipping test: ...' or '...; skipping test'. A test that passed but for such rows ends with 77, so
+               # that ctest reports it as skipped and not as passed. A test that failed stays failed. The output ends
+               # with those lines again, each after LEFT OUT; CTEST_FULL_OUTPUT tells ctest to cut nothing from it, as
+               # its JUnit file is the only place where it keeps what a skipped test printed
+               log=$(mktemp)
+               set +e
+               LAKE=lake ./test.sh 2>&1 | tee \"$log\"
+               ends=(\"\${PIPESTATUS[@]}\")
+               left=$(LC_ALL=C grep -aE '^(SKIPPED|SKIP:|Skipping test:|(REFERENCE )?NOT RUN)|; skipping test$' \"$log\")
+               found=$?
+               set -e
+               rm -f \"$log\"
+               rc=\${ends[0]}
+               if [ $rc -eq 0 ] && [ $((ends[1] + found / 2)) -ne 0 ]
+               then
+                 echo \"UNKNOWN: this output could not be read again, so the test may have left rows out\"
+                 rc=1
+               fi
+               if [ $rc -gt 128 ]
+               then
+                 echo \"./test.sh ended with $rc\"
+               fi
+               if [ -n \"$left\" ]
+               then
+                 echo CTEST_FULL_OUTPUT
+                 echo \"$left\" | sed 's/^/LEFT OUT: /'
+                 if [ $rc -eq 0 ]
+                 then
+                   rc=77
+                 fi
+               fi
                # A passed or skipped test leaves nothing behind, so that the suite fits on a small disk: its `clean.sh`
                # runs, or, for a test that has none (82 of the 473 registered Lake tests, 55 of them slices of six
                # sliced suites), the `work/` beside its `test.sh` goes, where such a test writes. A failed test keeps
@@ -335,7 +366,8 @@ foreach(T ${LEANLAKETESTS})
                fi
                exit $rc"
     )
-    # a suite that lacks what it needs (a pinned fixture, a build tree) exits with 77
+    # a suite that lacks what it needs (a pinned fixture, a build tree) exits with 77, and one that passed but for rows
+    # that it left out gets 77 above
     set_tests_properties("${T_PATH}" PROPERTIES SKIP_RETURN_CODE 77)
     # Each slice takes 8-11 min idle, so ctest's default 1500 s cuts it off on a loaded machine.
     if(T_PATH MATCHES "^tests/lake/tests/usageCutoff(Modules)?(Compiled|Reads|Refusals)/")

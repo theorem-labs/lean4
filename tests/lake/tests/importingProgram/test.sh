@@ -32,7 +32,7 @@ test_cmd env LEAN_PATH=rewritten "$("$LAKE" env printenv LEAN_SYSROOT)/bin/lean"
 cp "$LEAF" rewritten/Leaf.olean && chmod u+w rewritten/Leaf.olean
 printf '0000000000000000000000000000000000000000' | dd of=rewritten/Leaf.olean bs=1 seek=40 conv=notrunc 2> /dev/null
 if "$LAKE" exe tool rewritten/Leaf.olean rewritten/Again.olean > produced.out 2>&1; then
-  echo "NOTE: this toolchain does not check the stamp (CHECK_OLEAN_VERSION is off), so the import proves only the two equal stamps"
+  echo "SKIPPED: the control: this toolchain does not check the stamp (CHECK_OLEAN_VERSION is off)"
 else
   match_text "incompatible header" produced.out
   if env LEAN_PATH=rewritten "$("$LAKE" env printenv LEAN_SYSROOT)/bin/lean" Reader.lean > produced.out 2>&1; then
