@@ -92,10 +92,11 @@ func referenceDecisions(t *testing.T, path string) map[string]string {
 	return decisions
 }
 
-// r25ReferenceReadTrace reads the service record of mod's trace and the parts it names. With restored (a module that a
-// keep or a cache restore put back), the question trace is not required: Lake removes it, as no cache carries it
+// r25ReferenceReadTrace reads the service record of mod's trace and the parts it names. The record names the question
+// trace exactly when the build ran with LAKE_USAGE_FULL_TRACE=1 (fullTrace). With restored (a module that a keep or a
+// cache restore put back), the question trace is not required: Lake removes it, as no cache carries it
 // (`Module.restoreContrib`), and it is compared only where its file is.
-func r25ReferenceReadTrace(t *testing.T, root, mod string, restored bool) r25ReferenceTrace {
+func r25ReferenceReadTrace(t *testing.T, root, mod string, fullTrace, restored bool) r25ReferenceTrace {
 	t.Helper()
 	stem := usagePortStem(root, mod)
 	var raw struct{ Remote json.RawMessage }
@@ -113,16 +114,22 @@ func r25ReferenceReadTrace(t *testing.T, root, mod string, restored bool) r25Ref
 	if trace.reads.Version == 0 || !trace.reads.Recorded || !trace.reads.Known || len(trace.reads.First) != 0 {
 		t.Fatalf("%s has no known normalized read record: %s", mod, trace.readFile)
 	}
-	for _, ext := range []string{"olean", "ilean", "c", "reads", "qtrace", "qcontrib"} {
+	required := []string{"olean", "ilean", "c", "reads", "qcontrib"}
+	// The parts that the build folder keeps must be there with the recorded bytes; another recorded part (as `qkeys`, a
+	// compile's key record, which Lake does not keep) only where its file is
+	kept := []string{"olean", "ilean", "c", "qcontrib"}
+	if fullTrace {
+		required = append(required, "qtrace")
+		if !restored {
+			kept = append(kept, "qtrace")
+		}
+	} else if trace.Remote.Outputs["qtrace"].Digest != "" {
+		t.Fatalf("%s: Action %s recorded .qtrace without LAKE_USAGE_FULL_TRACE=1", mod, trace.Remote.Action)
+	}
+	for _, ext := range required {
 		if trace.Remote.Outputs[ext].Digest == "" {
 			t.Fatalf("%s: Action %s did not record .%s", mod, trace.Remote.Action, ext)
 		}
-	}
-	// The parts that the build folder keeps must be there with the recorded bytes; another recorded part (as `qkeys`, a
-	// compile's key record, which Lake does not keep) only where its file is
-	kept := []string{"olean", "ilean", "c", "qtrace", "qcontrib"}
-	if restored {
-		kept = []string{"olean", "ilean", "c", "qcontrib"}
 	}
 	for ext, output := range trace.Remote.Outputs {
 		path := stem + "." + ext
@@ -205,7 +212,12 @@ var referenceVariables = []string{"C_SOURCE_REFERENCE_SYSROOT", "C_SOURCE_REFERE
 // a new one with an empty .lake and local cache: it executes no module, its outcomes name the stock's compiles, the
 // bytes stay the stock's, and T.B's saved message comes once. After an edit of T/A.lean that T.B does not read, it
 // compiles T.A and keeps T.B. The controls: an edit of the value that T.B reads compiles T.B too, and a service without
-// the stock's results executes both modules, with the stock's bytes.
+// the stock's results executes both modules, with the stock's Actions and bytes.
+//
+// It runs twice, each time on a service of its own: with LAKE_USAGE_FULL_TRACE=1, so that each compile returns its
+// question trace too and the replay compares it (the shell suites' setting, tests/lake/tests/common.sh), and with
+// LAKE_USAGE_FULL_TRACE=0, an ordinary build's setting. The setting is part of each compile's command, so the two passes
+// check different Actions; the test fails if they do not.
 func TestRouteLakeStockReferenceReplay(t *testing.T) {
 	if !slices.ContainsFunc(referenceVariables, func(name string) bool { return os.Getenv(name) != "" }) {
 		t.Skip("not applicable: a compiler release has no stock release with this compiler (route-lake check; inputs " +
@@ -218,14 +230,13 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 	compilerHash := referencePin(t, "C_SOURCE_REFERENCE_LEAN_GITHASH", 20)
 	compilerSHA := referencePin(t, "C_SOURCE_REFERENCE_LEAN_SHA256", 32)
 	referenceSHA := referencePin(t, "C_SOURCE_REFERENCE_LIBLAKE_SHA256", 32)
-	service := startCachePolicyCase(t)
-	calls := observeNativeRoute(service, nil)
+	candidateLean := startCachePolicyCase(t).lean
 	stockLean := filepath.Join(sysroot, "bin/lean")
 	stockLeanDigest := r25ReferenceDigest(t, stockLean)
-	if got := r25ReferenceDigest(t, service.lean); got != stockLeanDigest || got.Hash != compilerSHA {
+	if got := r25ReferenceDigest(t, candidateLean); got != stockLeanDigest || got.Hash != compilerSHA {
 		t.Fatalf("compiler SHA-256: reference %s, candidate %s, pin %s", stockLeanDigest, got, compilerSHA)
 	}
-	for _, lean := range []string{stockLean, service.lean} {
+	for _, lean := range []string{stockLean, candidateLean} {
 		out, err := exec.CommandContext(t.Context(), lean, "--githash").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != compilerHash {
 			t.Fatalf("%s --githash: got %q (%v), want %s", lean, out, err, compilerHash)
@@ -234,7 +245,7 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 	if err := checkR25ReferenceLibraries(sysroot, sysroot, referenceSHA, referenceSHA); !errors.Is(err, errIdenticalR25Implementations) {
 		t.Fatalf("the planted same-library pair was not refused: %v", err)
 	}
-	candidateSysroot := filepath.Dir(filepath.Dir(service.lean))
+	candidateSysroot := filepath.Dir(filepath.Dir(candidateLean))
 	candidateSHA := os.Getenv("C_SOURCE_CANDIDATE_LIBLAKE_SHA256")
 	if candidateSHA == "" {
 		manifest := integrityRead(t, filepath.Join(candidateSysroot, "MANIFEST.sha256"))
@@ -256,18 +267,42 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 	t.Logf("reference Lake implementation=%s, candidate implementation=%s, matched compiler=%s (planted same-library pair rejected)",
 		referenceSHA, candidateSHA, stockLeanDigest)
 
-	// Every build names the service's folder, the stock release's, as the toolchain entry of the build service does. The
-	// replay compares each module's question trace too, which a compile returns only under LAKE_USAGE_FULL_TRACE=1: the
-	// shell suites set it (tests/lake/tests/common.sh), run.sh does not, so the test sets it itself
+	actions := make(map[bool]string)
+	for _, fullTrace := range []bool{true, false} {
+		name := "OrdinaryBuild"
+		if fullTrace {
+			name = "FullTrace"
+		}
+		t.Run(name, func(t *testing.T) { actions[fullTrace] = r25ReferenceReplay(t, stockLake, sysroot, fullTrace) })
+	}
+	if actions[true] != "" && actions[true] == actions[false] {
+		t.Fatalf("T.A has the Action %s with and without LAKE_USAGE_FULL_TRACE=1, so the second pass checked no other Action",
+			actions[true])
+	}
+	t.Logf("the stock's Action of T.A: %s with LAKE_USAGE_FULL_TRACE=1, %s with 0", actions[true], actions[false])
+}
+
+// r25ReferenceReplay runs the replay of TestRouteLakeStockReferenceReplay on a service of its own, with
+// LAKE_USAGE_FULL_TRACE=1 (fullTrace) or 0, and returns the stock's Action of T.A.
+func r25ReferenceReplay(t *testing.T, stockLake, sysroot string, fullTrace bool) string {
+	t.Helper()
+	service := startCachePolicyCase(t)
+	calls := observeNativeRoute(service, nil)
+	// Every build names the service's folder, the stock release's, as the toolchain entry of the build service does, and
+	// sets LAKE_USAGE_FULL_TRACE itself: the shell suites set it to 1 (tests/lake/tests/common.sh), run.sh leaves it unset
+	fullTraceFlag := "LAKE_USAGE_FULL_TRACE=0"
+	if fullTrace {
+		fullTraceFlag = "LAKE_USAGE_FULL_TRACE=1"
+	}
 	flags := []string{"LAKE_REMOTE_EXEC_LAZY=0", "LAKE_CONFIG=" + filepath.Join(t.TempDir(), "no-config.toml"), "LAKE_REMOTE_CACHE=",
-		"LAKE_REMOTE_EXEC_SYSROOT=" + sysroot, "LAKE_USAGE_FULL_TRACE=1"}
+		"LAKE_REMOTE_EXEC_SYSROOT=" + sysroot, fullTraceFlag}
 	stock := r25ReferenceTree(t)
 	_, stockRows := referenceStockBuild(t, service, stockLake, stock, flags, "T.B")
 	usagePortRows(t, stockRows, map[string]string{"T.A": "executed", "T.B": "executed"})
 	usagePortTargets(t, calls(), "src/T/A.lean", "src/T/B.lean")
 	old := make(map[string]r25ReferenceTrace)
 	for _, mod := range r25ReferenceModules {
-		old[mod] = r25ReferenceCandidateTrace(t, stock, mod, calls(), stockRows[mod])
+		old[mod] = r25ReferenceCandidateTrace(t, stock, mod, fullTrace, calls(), stockRows[mod])
 		t.Logf("stock %s Action=%s .olean=%s", mod, old[mod].Remote.Action, old[mod].Remote.Outputs["olean"].Digest)
 	}
 	compiles := service.compiles.Load()
@@ -296,7 +331,7 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 			outcomes[mod] = row.Result
 			saved := old[mod]
 			usagePortRowRecord(t, row, &saved.Remote)
-			current := r25ReferenceReadTrace(t, root, mod, false)
+			current := r25ReferenceReadTrace(t, root, mod, fullTrace, false)
 			r25ReferenceCompareCompile(t, mod, saved, current)
 			t.Logf("%s: %s trace record unchanged: %v", label, mod, reflect.DeepEqual(saved.metadata, current.metadata))
 		}
@@ -321,7 +356,7 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 	}
 	saved := old["T.B"]
 	usagePortRowRecord(t, rows["T.B"], &saved.Remote)
-	r25ReferenceCompareCompile(t, "T.B", saved, r25ReferenceReadTrace(t, stock, "T.B", true))
+	r25ReferenceCompareCompile(t, "T.B", saved, r25ReferenceReadTrace(t, stock, "T.B", fullTrace, true))
 	t.Logf("an edit that T.B does not read: T.A executed, T.B kept with the stock's compile")
 
 	nativeRouteWrite(t, filepath.Join(stock, "T/A.lean"), "def a : Nat := 9\n", 0644)
@@ -344,7 +379,7 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 	usagePortRows(t, rows, map[string]string{"T.A": "executed", "T.B": "executed"})
 	usagePortTargets(t, coldCalls(), "src/T/A.lean", "src/T/B.lean")
 	for _, mod := range r25ReferenceModules {
-		trace := r25ReferenceCandidateTrace(t, coldRoot, mod, coldCalls(), rows[mod])
+		trace := r25ReferenceCandidateTrace(t, coldRoot, mod, fullTrace, coldCalls(), rows[mod])
 		r25ReferenceCompareCompile(t, mod, old[mod], trace)
 		if trace.Remote.Action != old[mod].Remote.Action {
 			t.Fatalf("a service without the stock's results: %s executed with Action %s, not the stock's %s", mod,
@@ -353,11 +388,12 @@ func TestRouteLakeStockReferenceReplay(t *testing.T) {
 		t.Logf("a service without the stock's results: %s executed, Action %s (the stock's: %s)", mod, trace.Remote.Action,
 			old[mod].Remote.Action)
 	}
+	return old["T.A"].Remote.Action
 }
 
-func r25ReferenceCandidateTrace(t *testing.T, root, mod string, calls []nativeRouteCall, row nativeRouteRow) r25ReferenceTrace {
+func r25ReferenceCandidateTrace(t *testing.T, root, mod string, fullTrace bool, calls []nativeRouteCall, row nativeRouteRow) r25ReferenceTrace {
 	t.Helper()
-	trace := r25ReferenceReadTrace(t, root, mod, false)
+	trace := r25ReferenceReadTrace(t, root, mod, fullTrace, false)
 	usagePortRowRecord(t, row, &trace.Remote)
 	source := strings.ReplaceAll(mod, ".", "/")
 	call := nativeRouteAction(t, calls, "src/"+source+".lean")
@@ -398,8 +434,8 @@ func r25ReferenceCompareCompile(t *testing.T, mod string, reference, candidate r
 		t.Fatalf("%s normalized reads differ: reference %s, candidate %s", mod, reference.readFile, candidate.readFile)
 	}
 	for _, ext := range []string{"olean", "ilean", "c", "qtrace", "qcontrib"} {
-		if ext == "qtrace" && candidate.files[ext] == nil {
-			continue // a restored module's (r25ReferenceReadTrace)
+		if ext == "qtrace" && (candidate.files[ext] == nil || reference.Remote.Outputs[ext].Digest == "") {
+			continue // a restored module's, or a build's without LAKE_USAGE_FULL_TRACE=1 (r25ReferenceReadTrace)
 		}
 		if len(reference.files[ext]) == 0 || !bytes.Equal(reference.files[ext], candidate.files[ext]) {
 			t.Fatalf("%s: reference and candidate produced different .%s bytes", mod, ext)

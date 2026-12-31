@@ -997,6 +997,10 @@ stock Lake runs with its own root as `LEAN_SYSROOT`, and every build names that 
 service's (`LAKE_REMOTE_EXEC_SYSROOT`), as the build service's toolchain entry does. A stock Lake
 given another root's `LEAN_SYSROOT` probes the `lean` of one root with the libraries of the other,
 so it pins another runtime, and every one of its actions differs from those of the Lake under test.
+The check runs twice, each time on a service of its own: with `LAKE_USAGE_FULL_TRACE=1`, so that
+each compile also returns its question trace and the check compares it, and with
+`LAKE_USAGE_FULL_TRACE=0`, as an ordinary build runs. The setting is part of each compile's
+command, so the two runs check different actions, and the test fails if they do not.
 
 | Result | Meaning |
 | --- | --- |
