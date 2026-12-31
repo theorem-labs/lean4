@@ -4355,6 +4355,12 @@ public def Module.outputPartFile? (mod : Module) : String → Option FilePath
   | "bc" => some mod.bcFile
   | _ => none
 
+/-- Whether `ext` is a part that `Module.outputPartFile?` places, without making the file's path: a request asks this
+for each of its outputs, and a path costs a walk of the module's name. The two lists must stay the same. -/
+public def isModuleOutputPart : String → Bool
+  | "olean" | "olean.server" | "olean.private" | "ilean" | "ir.sig" | "ir" | "c" | "bc" => true
+  | _ => false
+
 def serviceEntryFile (store : Lake.Usage.Store) (name : Lake.Usage.EntryName) : FilePath :=
   store.root / "service" / name.hex
 
@@ -6062,7 +6068,7 @@ def Module.heldOutputHashes [MonadJobK m] (mod : Module) (s : RemoteSession) (re
   let mut missing := #[]
   let mut hashes : Std.TreeMap String Hash := {}
   for (rel, ext, file) in mod.remoteOutputFiles do
-    unless (mod.outputPartFile? ext).isSome do continue
+    unless isModuleOutputPart ext do continue
     let some out := record.outputs.get? ext | continue
     let previous := if rejected then none else
       (if cachedRejected then none else matched cachedDescrs? cachedRecord? ext out) <|>
@@ -6887,6 +6893,8 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
           ("expectedDigest", toJson o.digest)]
       else
         remoteInputByDigest rel o
+  -- Made once: each output's name and file are a walk of the module's name, and the request asks for them per output
+  let outputFiles := mod.remoteOutputFiles.toArray
   -- What the request hands the action, by its name in the input root (`Module.serviceReads`)
   if let some ref := inputs? then
     let handed : ServiceHanded := {
@@ -6894,13 +6902,13 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
         #[(RemoteExec.launcherRel, launcher.path)] ++
         digestInputs.map (fun (path, rel, _) => (rel, path)) ++ #[(setupRel, mod.setupFile)] ++
         aliases.map (fun (rel, _) => (rel, presetup.srcFile)) ++
-        mod.remoteOutputFiles.toArray.map (fun (rel, _, path) => (rel, path))
+        outputFiles.map (fun (rel, _, path) => (rel, path))
       imports := importPaths.map (·.2) ++ importDigests.map (·.2.1)
       sources := srcRels
       libs := head.plugins ++ head.dynlibs
       outputs := outs
       sysroot := head.sysroot
-      plain := plain && mod.remoteOutputFiles.toArray.all fun (rel, _, _) => inputRootNameKind rel == .plain
+      plain := plain && outputFiles.all fun (rel, _, _) => inputRootNameKind rel == .plain
       setupSha? := some (sha256Bytes setupJson.toUTF8).hex
     }
     let digestLibs := head.digestInputs.map (·.1)
@@ -6918,8 +6926,9 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
   let env := #[("LEAN_PATH", leanPath)] ++ (← remoteLeanEnv head.sysroot)
   -- The records, which Lake reads for every result, come with the run, and so do the hashes of the outputs that stay on
   -- the service. No part of the action: a request that names other files here finds the same result
-  let fetched := outs.filter fun rel => (s.cfg.lazy && rel == mod.launchRecords.hashes) ||
-    mod.remoteOutputFiles.any fun (name, ext, _) => name == rel && (mod.outputPartFile? ext).isNone
+  let hashesRel := mod.launchRecords.hashes
+  let fetched := outs.filter fun rel => (s.cfg.lazy && rel == hashesRel) ||
+    outputFiles.any fun (name, ext, _) => name == rel && !isModuleOutputPart ext
   let fields : List (String × Json) := [
     ("argv", (toJson (RemoteExec.launch env (some mod.launchRecords) argv (some compiler)) : Json)),
     ("env", Json.mkObj []),
@@ -7099,8 +7108,10 @@ def Module.fetchingParts (mod : Module) (s : RemoteSession) (params : Json) : Js
   if s.cfg.lazy then return params
   let outs := (params.getObjValAs? (Array String) "outputs").toOption.getD #[]
   let fetched := (params.getObjValAs? (Array String) "fetchOutputs").toOption.getD #[]
-  let parts := outs.filter fun rel => !fetched.contains rel &&
-    mod.remoteOutputFiles.any fun (name, ext, _) => name == rel && (mod.outputPartFile? ext).isSome
+  -- The names of the module's parts in the input root, made once rather than for each output
+  let partNames := mod.remoteOutputFiles.filterMap fun (name, ext, _) =>
+    if isModuleOutputPart ext then some name else none
+  let parts := outs.filter fun rel => !fetched.contains rel && partNames.contains rel
   return params.setObjVal! "fetchOutputs" (toJson (fetched ++ parts))
 
 /-- For `Module.buildRemote`, which is `partial`. -/
@@ -7230,7 +7241,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
     removeFileIfExists mod.serviceReadsFile
     outcome.set ((describe result record).asError "materialize")
     let metadata (record : RemoteExec.Record) := (mod.serviceFiles record).filter fun (ext, _, _) =>
-      (mod.outputPartFile? ext).isNone
+      !isModuleOutputPart ext
     -- They came with the run, unless the service had lost one or could not send it (`RemoteExec.RunResult.fetched`)
     let fetchMetadata (result : RemoteExec.RunResult) (record : RemoteExec.Record) :
         JobK ρ (Except RemoteExec.Error RemoteExec.MaterializeResult) := do
@@ -7302,7 +7313,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
     let files := (mod.serviceFiles record).filter fun (ext, _, _) => !(held.contains ext)
     unless ← materializeHeldFiles? s mod.name.toString
         (files.filterMap fun (ext, file, o) =>
-          if (mod.outputPartFile? ext).isNone || retained.any (·.1 == ext) then none
+          if !isModuleOutputPart ext || retained.any (·.1 == ext) then none
           else some (o.digest, file, o.executable))
         (inAction? := some (outcome, attempt, pos)) (fetched := result.fetched) do
       remoteUnavailable s outcome attempt pos (← remoteEpoch)
