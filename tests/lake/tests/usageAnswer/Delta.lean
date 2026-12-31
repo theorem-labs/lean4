@@ -609,6 +609,114 @@ def refusals (failures : IO.Ref (Array String)) (env : DeltaEnv) (dir : FilePath
   expect "a toolchain module left, whose record only the store has" "store-unreadable"
     (← compare (← Store.ofDir store.root dir) adm (gone (sha256Bytes t.encode)) old)
 
+/-- How much of a change of the list a decision compares: the records of the modules that joined, left or moved hold at
+most `displacedBytes` together. A module that stays with another record counts for nothing, whatever its size. The sizes
+are those of the files, so a row puts a file of zeros in the place of a record that the build has read already. -/
+def largeChanges (failures : IO.Ref (Array String)) (adm : Admission) (dir : FilePath) : IO Unit := do
+  let store ← Store.ofDir (dir / "large") dir
+  let (a, b) := (record `A, {record `B with consts := #[constRow 1 .exact]})
+  let c := {record `C with consts := #[{constRow 1 .exact with name := `Y}]}
+  let file (bytes : Nat) : IO FilePath := do
+    let path := dir / s!"zeros-{bytes}"
+    IO.FS.writeBinFile path (ByteArray.mk (Array.replicate bytes 0))
+    return path
+  let (most, more) := (← file displacedBytes, ← file (displacedBytes + 1))
+  let (half, rest) := (← file (displacedBytes / 2), ← file (displacedBytes - displacedBytes / 2 + 1))
+  let sized (c : Closure) (paths : Array (Name × FilePath)) : Closure :=
+    let modules := c.modules.map fun cm =>
+      if let some (_, path) := Array.find? (·.1 == cm.name) paths then
+        {cm with loaded := {cm.loaded with path}}
+      else cm
+    {c with modules}
+  let one ← closureOf store {recs := #[a]}
+  let two ← closureOf store {recs := #[a, b]}
+  let three ← closureOf store {recs := #[a, b, c]}
+  let turned ← closureOf store {recs := #[b, a]}
+  let edited ← closureOf store {recs := #[a, {b with consts := #[constRow 2 .exact]}]}
+  let compare (was now : Closure) : IO String := do
+    return outcome (← planDelta store adm (← stored store was) now (listOf now) "g" "g")
+  -- each comparison with the records' own files. The build keeps no record of a module that joined, left or moved, whose
+  -- sizes would add up over its decisions, but it keeps both records of a module that stays with another one
+  let held : IO Nat := return (← store.memo.contribs.get).foldl (fun n _ _ => n + 1) 0
+  for (what, was, now, want) in #[("joins", one, two, "applied:0:1:0"), ("and C join", one, three, "applied:0:2:0"),
+      ("moves", two, turned, "applied:0:0:1"), ("leaves", two, one, "applied:1:0:0"),
+      ("is another one", two, edited, "applied")] do
+    let got ← compare was now
+    check failures (got == want) s!"delta, B {what}: {want}, got {got}"
+    let kept := if want == "applied" then 2 else 0
+    check failures ((← held) == kept) s!"delta, B {what}: the build keeps {kept} records, got {← held}"
+  -- a comparison gives back its room, also where it ends early
+  let used : IO Nat := return (← store.memo.comparing.atomically get).used
+  let compared (was now : Closure) : IO String := do
+    match ← compareClosure store adm (← stored store was) now (listOf now) "g" "g" .none (askedOf #[]) with
+    | .ok (text, _) => return text
+    | .error r => return r.rule.toString
+  for (what, was, now, want) in #[("joins", one, two, "applied:0:1:0"),
+      ("is refused", one, sized two #[(`B, more)], "large-import-change"),
+      ("joins with C, whose record is another", one, sized three #[(`C, half)], "binding")] do
+    let got ← compared was now
+    check failures (got == want) s!"delta, compared, B {what}: '{want}', got '{got}'"
+    check failures ((← used) == 0) s!"delta, compared, B {what}: {← used} bytes are not given back"
+  -- while others hold all the room, one whose list changed waits and one whose list did not change does not
+  let ends (t : Task (Except IO.Error String)) (ms : Nat) : IO String := do
+    for _ in [0:ms / 10] do
+      if ← IO.hasFinished t then break
+      IO.sleep 10
+    if ← IO.hasFinished t then IO.ofExcept t.get else return "waits"
+  store.memo.enterComparison comparedAtOnce
+  let same ← IO.asTask (prio := .dedicated) (compared two edited)
+  check failures ((← ends same 60000) == "applied") s!"delta, no room, no module joined: {← ends same 0}"
+  let first ← IO.asTask (prio := .dedicated) (compared one two)
+  check failures ((← ends first 500) == "waits") s!"delta, no room, B joins: {← ends first 0}"
+  let second ← IO.asTask (prio := .dedicated) (compared one (sized three #[(`C, half)]))
+  check failures ((← ends second 500) == "waits") s!"delta, no room, a record is another: {← ends second 0}"
+  store.memo.endComparison comparedAtOnce
+  check failures ((← ends first 60000) == "applied:0:1:0") s!"delta, room again, B joins: {← ends first 0}"
+  check failures ((← ends second 60000) == "binding") s!"delta, room again, a record is another: {← ends second 0}"
+  check failures ((← used) == 0) s!"delta, room again: {← used} bytes are not given back"
+  -- the first that waits goes first, also before a smaller one that would fit, and one over the whole room goes alone
+  store.memo.enterComparison (comparedAtOnce - 10)
+  let order ← IO.mkRef (#[] : Array Nat)
+  let ask (size : Nat) : IO (Task (Except IO.Error Unit)) := do
+    let t ← IO.asTask (prio := .dedicated) do
+      store.memo.enterComparison size
+      order.modify (·.push size)
+      store.memo.endComparison size
+    IO.sleep 200
+    return t
+  let tasks := #[← ask (comparedAtOnce + 1), ← ask 5]
+  check failures ((← order.get) == #[]) s!"delta, the queue: {← order.get} went before the first"
+  store.memo.endComparison (comparedAtOnce - 10)
+  for t in tasks do IO.ofExcept (← IO.wait t)
+  check failures ((← order.get) == #[comparedAtOnce + 1, 5]) s!"delta, the queue: {← order.get}"
+  check failures ((← used) == 0) s!"delta, the queue: {← used} bytes are not given back"
+  -- a file of zeros has the size that a row needs and is no record: so the build has to hold these already
+  for c in #[three, edited] do
+    for cm in c.modules do
+      let .ok _ ← (store.memo.whole cm.loaded).run | throw <| IO.userError "a record that cannot be read"
+  for (what, was, now, want) in #[
+      ("a module that joins with the most bytes", one, sized two #[(`B, most)], "applied:0:1:0"),
+      ("a module that joins with one byte more", one, sized two #[(`B, more)], "large-import-change"),
+      ("two that join with one byte more together", one, sized three #[(`B, half), (`C, rest)], "large-import-change"),
+      ("two that trade places, each with one byte more", two, sized turned #[(`A, more), (`B, more)],
+        "large-import-change"),
+      ("a module that stays with a larger record", two, sized edited #[(`B, more)], "applied")] do
+    let got ← compare was now
+    check failures (got == want) s!"delta, {what}: {want}, got {got}"
+  -- one that left has its record in the store
+  let some shaB := (two.modules.find? (·.name == `B)).map (·.loaded.sha256) | throw <| IO.userError "no module B"
+  let was ← stored store two
+  for (what, path, want) in #[("the most bytes", most, "applied:1:0:0"), ("one byte more", more, "large-import-change")] do
+    IO.FS.removeFile (store.casPath shaB)
+    IO.FS.writeBinFile (store.casPath shaB) (← IO.FS.readBinFile path)
+    let got := outcome (← planDelta store adm was one (listOf one) "g" "g")
+    check failures (got == want) s!"delta, a module that left with {what}: {want}, got {got}"
+  match ← planDelta store adm (← stored store one) (sized two #[(`B, more)]) (listOf two) "g" "g" with
+  | .error why =>
+    let want := "1 modules joined its imports, 0 left and 0 moved"
+    check failures ((why.render.splitOn want).length == 2) s!"delta, a refused change says what changed: {why.render}"
+  | .ok p => check failures false s!"delta, a refused change: {p.text}"
+
 /-- A record's header gives its names as hashes (`ContribHead.declared`), so a conflict that the headers show is looked
 up in the records: a hash that two names share opens the other name's record and changes no answer. -/
 def headerHits (failures : IO.Ref (Array String)) (adm : Admission) (dir : FilePath) : IO Unit := do
@@ -998,6 +1106,7 @@ def main : IO UInt32 := do
     irNames failures env
     namespaceEdits failures env
     refusals failures env dir
+    largeChanges failures env.adm dir
     headerHits failures env.adm dir
     readersOf failures
     unvouched failures dir

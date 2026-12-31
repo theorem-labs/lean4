@@ -622,6 +622,8 @@ public inductive Rule where
   /-- The entry's trace carries this flag (C1's trace flags). -/
   | uncacheable (flag : ModuleUsage.TraceFlag)
   | question
+  /-- More modules left the closure, joined it or moved in it than the decision compares (`displacedBytes`). -/
+  | largeImportChange
   /-- A question of the entry's trace names a constant whose declarers are ambiguous in the closure
   (`ambiguousIn`): one lists it with the kernel bit, another only as compiled code. -/
   | ambiguousDeclarer
@@ -645,6 +647,7 @@ public def Rule.toString : Rule → String
   | .noEntry => "no-entry"
   | .uncacheable _ => "uncacheable"
   | .question => "question"
+  | .largeImportChange => "large-import-change"
   | .ambiguousDeclarer => "ambiguous-declarer"
   | .io => "io"
   | .toolchainUnverified => "toolchain-unverified"
@@ -677,7 +680,8 @@ public def Rule.isClosure : Rule → Bool
 /-- Every rule, `uncacheable` once with each trace flag: what DECISION.json's `rule` and `flag` can name. -/
 public def Rule.all : Array Rule :=
   #[.cutoffDisabled, .keepOff, .ineligible, .binding, .sealedClosure, .incompleteClosure, .sealBreach, .storeUnreadable,
-    .version, .heldRecords, .noEntry, .question, .ambiguousDeclarer, .io, .toolchainUnverified, .selfCheckMiss] ++
+    .version, .heldRecords, .noEntry, .question, .largeImportChange, .ambiguousDeclarer, .io, .toolchainUnverified,
+    .selfCheckMiss] ++
     traceFlags.map .uncacheable
 
 /-- The rule DECISION.json's `rule` and `flag` name, from C5's rule set as the parser's own table (not the producer's
@@ -698,6 +702,7 @@ public def Rule.ofFields? (rule : String) (flag? : Option String) : Option Rule 
   | "no-entry", none => some .noEntry
   | "uncacheable", some f => (traceFlags.find? (·.label == f)).map .uncacheable
   | "question", none => some .question
+  | "large-import-change", none => some .largeImportChange
   | "ambiguous-declarer", none => some .ambiguousDeclarer
   | "io", none => some .io
   | "toolchain-unverified", none => some .toolchainUnverified

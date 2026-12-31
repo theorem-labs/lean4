@@ -147,6 +147,14 @@ public structure RecordDiff where
   keys : Std.HashMap Question (Digest × Digest) := {}
   deriving Inhabited
 
+/-- What the comparisons of a build that run now hold of records of modules that left a closure, joined it or moved in it
+(`Memo.enterComparison`). -/
+public structure ComparisonRoom where
+  /-- The bytes of these records, all together. -/
+  used : Nat := 0
+  /-- The comparisons that wait for room, each with its bytes, in the order in which they asked. -/
+  waiting : Array (Nat × IO.Promise Unit) := #[]
+
 /--
 What one build shares between its decisions. Every module job of the build reads and updates these maps, so each is a
 persistent map: an update copies only the path to its entry. (A value a reference shares between threads is never
@@ -160,7 +168,7 @@ public structure Memo where
   /-- The header of each closure module's record: a workspace module's by the hex of its SHA-256, which was compared
   with the bytes, and a toolchain module's by its path, whose bytes are the admitted manifest's (`Memo.loadToolchain`). -/
   heads : IO.Ref (PersistentHashMap String ContribHead)
-  /-- Each whole record read, by the hex of its SHA-256, compared with the bytes (`Memo.whole`). -/
+  /-- Each whole record that the build keeps, by the hex of its SHA-256, compared with the bytes (`Memo.whole`). -/
   contribs : IO.Ref (PersistentHashMap String Contrib)
   /-- From each question's item key (`Question.itemKey`) to every contributor of an item under it, over the records
   indexed so far (`indexed`). -/
@@ -202,6 +210,8 @@ public structure Memo where
   meanwhile wait and then find it, where each job that started before it was held read and decoded it again (every job
   of a build's first wave, for each record of `Lean`'s closure). -/
   contribLock : Std.Mutex Unit
+  /-- What the comparisons that run now hold together (`Memo.enterComparison`). -/
+  comparing : Std.Mutex ComparisonRoom
   /-- Each run of toolchain modules that an entry's list named (`ClosureList`), by its blob's SHA-256. -/
   runs : IO.Ref (PersistentHashMap String (Array (Sha256 × UInt16)))
   /-- The SHA-256 (hex) of each record this build put into the store, or found there. -/
@@ -241,6 +251,7 @@ public def Memo.new : BaseIO Memo := do
     toolchainTable := ← IO.mkRef none, ownWalks := ← IO.mkRef 12, toolchainTableLock := ← Std.Mutex.new ()
     toolchainChecked := ← IO.mkRef #[]
     indexLock := ← Std.Mutex.new (), contribLock := ← Std.Mutex.new ()
+    comparing := ← Std.Mutex.new {}
     runs := ← IO.mkRef {}, stored := ← IO.mkRef {}
     diffs := ← IO.mkRef {}, keySets := ← IO.mkRef {}, unvouchedSets := ← IO.mkRef {}, bound := ← IO.mkRef {}
     control := ← Std.Mutex.new none

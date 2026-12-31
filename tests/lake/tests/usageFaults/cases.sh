@@ -162,10 +162,11 @@ jr_csimp_s1() {
 }
 jr_csimp_check() { uf_expect T.B compile question; }
 
-# The toolchain part of the closure. `jr_tc_new`: J imports a toolchain module the closure did not hold: B compiles.
+# The toolchain part of the closure. `jr_tc_new`: J imports a toolchain module the closure did not hold: B compiles. It
+# brings 8 modules with 0.6 MB of records: over `Lake.Usage.displacedBytes` no question would be asked (`usageImportChange`).
 # `jr_tc_same`: J imports a toolchain module the closure held already (through `Init`): kept.
 jr_tc_new_s0() { jr_files "$jr_b_plain"; }
-jr_tc_new_s1() { jr_join 'import Std.Data.HashMap' 'def jMap : Std.HashMap Nat Nat := {}'; }
+jr_tc_new_s1() { jr_join 'import Std.Data.HashMap.Basic' 'def jMap : Std.HashMap Nat Nat := {}'; }
 jr_tc_new_check() { uf_expect T.B compile question; }
 jr_tc_same_s0() { jr_files "$jr_b_plain"; }
 jr_tc_same_s1() { jr_join 'import Init.Data.Nat.Basic' 'def jNat : Nat := 4'; }
