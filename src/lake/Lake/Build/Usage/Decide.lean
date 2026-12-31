@@ -271,7 +271,7 @@ def Memo.loadContribOnce (m : Memo) (path : FilePath) : DecideM LoadedContrib :=
 /-- `Memo.loadContribOnce`, single-flight: a record the memo holds under its current stamp is returned without the
 lock; else the load runs under `Memo.contribLock`, so that a record one job is reading is read once, and the jobs
 waiting for it then find it under its stamp (the load's own first check). -/
-def Memo.loadContrib (m : Memo) (path : FilePath) : DecideM LoadedContrib := do
+public def Memo.loadContrib (m : Memo) (path : FilePath) : DecideM LoadedContrib := do
   if let some d ← m.files.find? path then
     if let some head := (← m.heads.get).find? d.sha256.hex then
       return {head, sha256 := d.sha256, path}
@@ -510,15 +510,25 @@ public def checkBelow (store : Store) (adm : Admission) (digests : NameMap Sha25
 Step 4 over the modules whose code the compile's libraries hold (`CompileSpec.natives`), by the tests a closure module
 gets. Such a module answers no question. A library whose modules are not all known refuses, and so does a COMPILE.json
 that has not one fact for each library the compile loads, in order.
+
+With `once`, as a compile's entry is written (`SelfCheck.run`), a record that the build found clean is not looked at
+again (`Memo.cleanNatives`): one that is its module's, complete, without a read past the seal and without an `import all`,
+so that no compile is refused for it. That follows from the bytes with that SHA-256, which the compile's own fact names.
+A record that is replaced later in the build then refuses no entry. None is wrong for it: the compile's identity has the
+library's bytes, an entry names no record of a library's module, and each decision looks at the records that its own
+build's facts name.
 -/
-public def checkNatives (spec : CompileSpec) (store : Store) (c : Closure) (consumerStrict : Bool) : DecideM Unit := do
+public def checkNatives (spec : CompileSpec) (store : Store) (c : Closure) (consumerStrict : Bool) (once := false) :
+    DecideM Unit := do
   unless spec.natives.map (·.path) == spec.dynlibs.map (·.path) ++ spec.plugins.map (·.path) do
     refuse {rule := .binding, detail := "COMPILE.json's `natives` are not of the libraries that the compile loads"}
+  let clean ← (if once then store.memo.cleanNatives.get else pure {} : BaseIO (PersistentHashMap String Name))
   for f in spec.natives do
     let path? := some f.name
     if f.changed then refuse {rule := .binding, path?, detail := s!"{f.path} does not hold the bytes its job left"}
     if let some why := f.problem? then refuse {rule := .incompleteClosure, path?, detail := s!"{f.path}: {why}"}
     for (m, record, sha256) in f.modules do
+      if once && clean.find? sha256.hex == some m then continue
       let {head := l, sha256 := now, ..} ← store.memo.loadContrib record
       let refuse (rule : Rule) (why : String) : DecideM Unit :=
         refuse {rule, provider? := m, detail := s!"{m}, whose code the compile loads from {f.path}, {why}"}
@@ -529,6 +539,8 @@ public def checkNatives (spec : CompileSpec) (store : Store) (c : Closure) (cons
       for i in l.imports do
         if i.importAll && internalsSealed c i.module then
           refuse .sealBreach s!"opens {i.module} with `import all`, whose internals are sealed"
+      if once && !l.sealedRead && !l.imports.any (·.importAll) then
+        (store.memo.cleanNatives.modify (·.insert sha256.hex m) : BaseIO _)
 
 /-- Where `decide` reads each closure module's record: the `.qcontrib` its `importArts` entry names (`contrib?`), a
 `toolchain` entry's under the toolchain's `lib/lean`, with the SHA-256 that COMPILE.json gives for it. A module with no

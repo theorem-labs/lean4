@@ -278,6 +278,29 @@ def expectPlugin (failures : IO.Ref (Array String)) (what rule : String) (edit :
     discard <| w.addEntry w.trace
     return w
 
+/-- Two self-checks of one build for a compile that loads `World.addPlugin`'s plugin, as its entry is written: the rule of
+each (`rules`), with how many records of the plugin the second does not look at again (`left`), and what the comparison
+with the check of every record finds: nothing, or a text with `finds`. `between` is done after the first. -/
+def expectNatives (failures : IO.Ref (Array String)) (what : String) (rules : String × String) (left : Nat)
+    (edit : Contrib → Contrib := id) (between : World → IO World := pure) (plant : DeltaPlant := .none)
+    (finds : String := "") : IO Unit := IO.FS.withTempDir fun dir => do
+  let w ← (← mkWorld dir).addPlugin edit id
+  -- the compile's own source, so that it is not taken for a strict one (`mayBeStrict`)
+  IO.FS.writeFile w.spec.sourcePath "source"
+  let adm := Admission.ofStart (← Lean.Toolchain.admitPinned w.spec.toolchainRoot (dir / "verified") IO.Process.output)
+  let run (w : World) : IO String := do
+    let result ← SelfCheck.run adm w.spec w.store (.of (keysOf w.trace)) #[] #[] (bindFiles := false)
+      (delta := {check := true, plant})
+    return match result with | .ok _ => "passes" | .error r => r.rule.label
+  let first ← run w
+  let second ← run (← between w)
+  let compared ← w.store.memo.compared.get
+  let found := compared.fault?.getD ""
+  let differs := if finds.isEmpty then found.isEmpty else
+    found.startsWith "LAKE_USAGE_DELTA_CHECK: M: the self-check leaves out" && (found.splitOn finds).length > 1
+  check failures ((first, second) == rules && compared.checks == 2 && compared.natives == left && differs)
+    s!"a self-check of a compile that loads a plugin {what}: {(first, second)}, want {rules}; {compared.text} {found}"
+
 /-- Writes an entry with trace `t` and one file check, of a file `file` that holds its own name. -/
 def World.addChecked (w : World) (t : Trace) (stamp : Nat) (file : String) (closure? : Option Sha256 := none) :
     IO EntryName := do
@@ -615,6 +638,26 @@ def main : IO UInt32 := do
     let w := {w with spec := {w.spec with natives := #[]}}
     discard <| w.addEntry w.trace
     return w
+  -- a compile's entry: a build looks once at a record that can refuse no compile, and each time at another
+  expectNatives failures "whose record is clean" ("passes", "passes") 1
+  expectNatives failures "whose record is incomplete" ("incomplete-closure", "incomplete-closure") 0 fun c => {c with complete := false}
+  expectNatives failures "whose module read past the seal" ("sealed-closure", "sealed-closure") 0
+    fun c => {c with sealedRead := true, sealedReaders := #[`Lean.Environment.header]}
+  expectNatives failures "whose module read the clock" ("passes", "passes") 0
+    fun c => {c with sealedRead := true, sealedReaders := #[`toolchainOnly.IO.monoNanosNowUnobserved]}
+  expectNatives failures "whose module opens an unsealed one" ("passes", "passes") 0
+    fun c => {c with isModule := true, imports := #[{module := `A, importAll := true}]}
+  expectNatives failures "whose module opens a sealed one" ("seal-breach", "seal-breach") 0
+    fun c => {c with isModule := true, imports := #[{module := `Lean.Class, importAll := true}]}
+  let other (w : World) : IO World := return {w with spec := {w.spec with natives := w.spec.natives.map fun f =>
+    {f with modules := f.modules.map fun (m, record, _) => (m, record, sha256Bytes "other".toUTF8)}}}
+  expectNatives failures "whose record the second compile knows by another digest" ("passes", "binding") 0 (between := other)
+  let gone (w : World) : IO World := do
+    IO.FS.removeFile (w.dir / "P.qcontrib")
+    return w
+  expectNatives failures "whose record is removed meanwhile" ("passes", "passes") 1 (between := gone) (finds := "the record of P")
+  for (plant, finds) in [(DeltaPlant.cleanIncomplete, "is incomplete"), (.cleanSealed, "read past the seal"), (.cleanOpens, "opens")] do
+    expectNatives failures s!"with the planted fault {repr plant}" ("passes", "passes") 2 (plant := plant) (finds := finds)
   -- an entry whose compile looked for a library that the setup does not name is no evidence, though its checks hold
   for (what, op, rule) in [("searched for another library", "dlsearch", "incomplete-closure"),
       ("asked for a file of that name", "stat", "keep")] do

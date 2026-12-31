@@ -35,10 +35,12 @@ as one that stays, `missingHolds` an old record that cannot be read as today's, 
 The `untold` ones are for the comparison of the self-check (`SelfCheck.compareForms`): a toolchain module that the check
 leaves out gets a header, in memory, that has to be told (`ClosureModule.tells`): another module's name, an incomplete
 recording, a read past the seal, a view that no digest vouches for, or an extension that the compile searched and the
-record does not answer. -/
+record does not answer. The `clean` ones take a record of a loaded library for clean (`Memo.cleanNatives`) whose header,
+in memory, says an incomplete recording, a read past the seal, or an `import all` of a module with sealed internals. -/
 public inductive DeltaPlant where
   | none | missedDeletion | droppedAbsent | blindConflicts | blindInits | blindMoves | missingHolds | blind
   | untoldName | untoldIncomplete | untoldSealed | untoldUnvouched | untoldUnsearched
+  | cleanIncomplete | cleanSealed | cleanOpens
   deriving BEq, Repr
 
 def DeltaPlant.ofName? : String → Option DeltaPlant
@@ -55,6 +57,9 @@ def DeltaPlant.ofName? : String → Option DeltaPlant
   | "untoldSealed" => some .untoldSealed
   | "untoldUnvouched" => some .untoldUnvouched
   | "untoldUnsearched" => some .untoldUnsearched
+  | "cleanIncomplete" => some .cleanIncomplete
+  | "cleanSealed" => some .cleanSealed
+  | "cleanOpens" => some .cleanOpens
   | _ => Option.none
 
 /-- What the environment asks of a build that only a test may ask (`readPlants`): the faults it plants, and how its

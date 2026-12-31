@@ -142,20 +142,24 @@ public structure BoundRecord where
 
 /-- What the comparison of the self-checks of one build did (`SelfCheck.compareForms`), which only a test asks for. -/
 public structure ComparedChecks where
-  /-- The self-checks that it compared: those whose closure has a `Closure.telling?`. -/
+  /-- The self-checks that it compared, and those whose closure has a `Closure.telling?`. -/
   checks : Nat := 0
+  tabled : Nat := 0
   /-- The modules, over all of them, that `checkClosure` and `Memo.unvouched?` left out. -/
   untold : Nat := 0
   unsearched : Nat := 0
   /-- The self-checks whose compile searched no extension that a module of the table may not answer. -/
   short : Nat := 0
+  /-- The modules of loaded libraries that `checkNatives` did not look at again. -/
+  natives : Nat := 0
   /-- The first difference. The build fails for it at its end (`Lake.settleBuild`). -/
   fault? : Option String := none
 
 public def ComparedChecks.text (c : ComparedChecks) : String :=
-  s!"usage: compared {c.checks} self-checks with the one over the whole closure: {c.untold} modules left out of the \
-    closure's check, {c.unsearched} of the search for unvouched items ({c.short} self-checks); \
-    {if c.fault?.isSome then "a difference" else if c.checks == 0 then "UNKNOWN: nothing to compare" else "no difference"}"
+  s!"usage: compared {c.checks} self-checks with those that look at every module: {c.untold} modules left out of the \
+    closure's check ({c.tabled} self-checks), {c.unsearched} of the search for unvouched items ({c.short} self-checks), \
+    {c.natives} of the loaded libraries' check; \
+    {if c.fault?.isSome then "a difference" else if c.checks == 0 || c.tabled == 0 then "UNKNOWN: nothing to compare" else "no difference"}"
 
 /-- One difference between two records of one module, in one effective view (`Memo.viewDiff`): the item keys the two
 records give different items under, an item on one side only included, each with the item's digest in the old record
@@ -258,6 +262,9 @@ public structure Memo where
   sharedReads : IO.Ref (Nat × Nat × Option String)
   /-- How many decisions of modules the build made with this store (`Lake.Module.decideModule`). -/
   decisions : IO.Ref Nat
+  /-- The module of each record that a self-check of the build read for a loaded library and that can refuse no compile
+  (`checkNatives`), by the hex of the record's SHA-256. -/
+  cleanNatives : IO.Ref (PersistentHashMap String Name)
   /-- What the comparison of the build's self-checks found (`SelfCheck.compareForms`). -/
   compared : IO.Ref ComparedChecks
 
@@ -275,7 +282,7 @@ public def Memo.new : BaseIO Memo := do
     diffs := ← IO.mkRef {}, keySets := ← IO.mkRef {}, unvouchedSets := ← IO.mkRef {}, bound := ← IO.mkRef {}
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
-    decisions := ← IO.mkRef 0, compared := ← IO.mkRef {} }
+    decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {} }
 
 /-- The path of `mod`'s file with extension `ext` relative to a toolchain's `lib/lean`, `/`-separated. -/
 public def libRelPath (mod : Name) (ext : String) : FilePath :=

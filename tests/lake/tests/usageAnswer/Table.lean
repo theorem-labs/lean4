@@ -370,7 +370,7 @@ def expectForms (failures : IO.Ref (Array String)) : IO Unit := IO.FS.withTempDi
       let short := !(searches && i == 5)
       let rule := if short then rule else "binding"
       let left := if i == 5 then 2 else 1
-      check failures (got == rule && compared.fault?.isNone && compared.checks == 1 && compared.untold == left && compared.text.endsWith "no difference" &&
+      check failures (got == rule && compared.fault?.isNone && compared.checks == 1 && compared.tabled == 1 && compared.untold == left && compared.text.endsWith "no difference" &&
           compared.unsearched == (if short then left else 0) && compared.short == (if short then 1 else 0))
         s!"forms: a toolchain record with fault {i}{if searches then ", searched" else ""}: {got}, want {rule}; \
           {compared.text} {compared.fault?}"
