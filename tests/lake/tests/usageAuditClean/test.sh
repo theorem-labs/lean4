@@ -489,6 +489,26 @@ LAKE_CACHE_DIR=$work/l20.cache run l20 "$l20" usage audit clean --commit "$l20co
 if [ $rc != 0 ] && has l20 "--packages" && [ ! -e "$l20/.lake/build" ]
 then ok "l20: --packages that puts another dep3 in place is refused, and nothing is built"
 else fail "l20: exit $rc: $(cat "$work/l20.out")"; fi
+# Options that change the workspace that the audit loads, which the clean build (a bare `lake build`) does not get: -K,
+# another configuration file (here lakefile.toml named beside an ignored lakefile.lean, which the clean build would load:
+# l18's fault again), and --update. Each is refused in a tree of its own, and nothing is built.
+opt_row() {  # opt_row NAME WANT LEAN ARGS...: LEAN=1 puts an ignored lakefile.lean beside the tracked lakefile.toml
+  local name=$1 want=$2 lean=$3 dir=$work/$1 c
+  shift 3
+  lake_tree "$dir" > /dev/null
+  printf '/.lake\nlakefile.lean\n' > "$dir/.gitignore"
+  c=$(gcommit "$dir")
+  [ "$lean" = 1 ] && printf 'import Lake\nopen Lake DSL\npackage audit\nlean_lib A\nlean_lib B\nlean_lib C\n@[default_target] lean_lib D\n' \
+    > "$dir/lakefile.lean"
+  act manifest "$store" "$work/b2.dec" "$c" lake "$work/$name-cut.json" || fail "the $name manifest"
+  LAKE_CACHE_DIR=$work/$name.cache run "$name" "$dir" usage audit clean --commit "$c" --manifest "$work/$name-cut.json" "$@"
+  if [ $rc != 0 ] && has "$name" "$want would load another workspace" && [ ! -e "$dir/.lake/build" ]
+  then ok "$name: $want is refused, and nothing is built"
+  else fail "$name: exit $rc: $(cat "$work/$name.out")"; fi
+}
+opt_row l23 -K 0 -K audit.x=1
+opt_row l24 --file 1 --file lakefile.toml
+opt_row l25 --update 0 --update
 # A package from git at a branch, whose commit the root's manifest gives: when git ignores that manifest, the commit
 # does not fix the package's commit (with no manifest, Lake takes the branch as it is today, as a fresh clone does).
 # Refused, naming the manifest, which the load wrote. The control l22 is the same tree with the manifest committed.

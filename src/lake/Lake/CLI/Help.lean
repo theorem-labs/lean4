@@ -453,8 +453,9 @@ audit clean
            marks with `git update-index --no-skip-worktree` and
            `--no-assume-unchanged`); the root's `lake-manifest.json` tracked
            by git when it names a package from git, since it gives that
-           package's commit; and no `.lake/package-overrides.json` and no
-           --packages. After the build, a compiled source that git does not
+           package's commit; and no `.lake/package-overrides.json`, no
+           --packages and no -K, --file or --update, since the clean build
+           gets none of them. After the build, a compiled source that git does not
            track is refused too (a source in a submodule is tracked). The
            check does not cover a file that a source reads (`include_str`) and
            git ignores, nor which commit a path dependency outside the

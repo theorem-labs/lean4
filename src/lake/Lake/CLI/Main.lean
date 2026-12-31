@@ -1466,6 +1466,17 @@ protected def usage : CliM PUnit := do
         unless opts.packageOverrides.isEmpty do
           exit (← unknown "--packages puts other packages in place of those the manifest names, and a clean build \
             is of the commit alone: run the audit without --packages")
+        -- nor -K, another configuration file or --update: each changes the workspace that the audit loads, and the
+        -- clean build, a bare `lake build`, gets none of them
+        let kGiven := Id.run do
+          for _ in opts.configOpts do return true
+          return false
+        let given := (if kGiven then ["-K"] else []) ++
+          (if opts.configFile == defaultConfigFile then [] else ["--file"]) ++
+          (if opts.updateDeps then ["--update"] else [])
+        unless given.isEmpty do
+          exit (← unknown s!"{" and ".intercalate given} would load another workspace than the clean build, a bare \
+            `lake build`, builds: run the audit without {if given.length == 1 then "it" else "them"}")
         -- the tree's changes, read before the workspace is loaded: loading writes a `lake-manifest.json` it lacks
         let changes ← match ← (Lake.Usage.gitChanges opts.rootDir).toBaseIO with
           | .ok cs => pure cs
