@@ -8,6 +8,7 @@ prelude
 public import Lean.Util.ModuleUsage.Contrib
 public import Lean.Util.Path
 public import Lake.Build.Usage.Contracts
+public import Std.Data.HashSet
 
 /-!
 # A compile's closure, from its modules' contribution records
@@ -82,6 +83,22 @@ public def ClosureModule.loadedView (cm : ClosureModule) : View := (cm.viewFor .
 /-- The view the interpreter reads `cm`'s IR from (`ImportedModule.irData?`). -/
 public def ClosureModule.irView (cm : ClosureModule) : View := (cm.viewFor .ir).getD cm.loadedView
 
+/-- The views of closure module `cm` that a selector can choose. -/
+public def ClosureModule.views (cm : ClosureModule) : Array View := Id.run do
+  let mut views := #[cm.loadedView]
+  if let some v := cm.viewFor .publicConst then unless views.contains v do views := views.push v
+  unless views.contains cm.irView do views := views.push cm.irView
+  return views
+
+/-- Whether the header of `cm`'s record can by itself refuse a store entry to a compile that loads `cm` (`checkClosure`
+without `bindFiles`, `Memo.unvouched?`): it is another module's, its recording was not complete, its compile read past the
+seal, or a view holds an item that no digest vouches for. What a compile can search in vain there is apart
+(`ContribHead.unsearched`), as that depends on what the compile searched. -/
+public def ClosureModule.tells (cm : ClosureModule) : Bool :=
+  let head := cm.loaded.head
+  head.module != cm.name || !head.complete || head.sealedRead ||
+    cm.views.any fun v => head.moduleDigest? v == some unvouchedDigest
+
 /-- Whether a question of kind `k` through selector `s` asks which module provides a name, as a constant or as compiled
 code (`Lean.Environment.getModuleHandleFor?`, `const2ModHandle`). The loader takes the compiled names of a module whose
 IR it loads from the IR part (`ImportedModule.irData?`), so such a question reads a module's `ir` view too. -/
@@ -93,6 +110,16 @@ chooses (`viewFor`), and for the provider of a name its `ir` view (`asksProvider
 public def ClosureModule.serves (cm : ClosureModule) (k : QKind) (s : Selector) (v : View) : Bool :=
   cm.viewFor s == some v || (asksProvider k s && v == cm.irView)
 
+/-- What the self-check of a compile goes over (`SelfCheck.run`), where the walk took modules from the build's table: all
+that it asks of such a module is in the module's node, which is the same for every importer, so the table answers it once
+(`ToolchainNode.tells`). -/
+public structure Telling where
+  /-- The closure's modules in its order, but for those of the table whose node does not tell. -/
+  modules : Array ClosureModule
+  /-- The extensions, by `Name.hash`, whose searches some module of the table does not answer (`ToolchainTable.unsearched`,
+  of the table with which the walk ended). -/
+  unsearched : Std.HashSet UInt64
+
 /-- The closure: its modules in import order (`Lean.EnvironmentHeader.moduleNames`), with each one's position, and
 whether the compile runs in the server (`Elab.inServer`, which runs every module's initializers). -/
 public structure Closure where
@@ -102,6 +129,9 @@ public structure Closure where
   inServer : Bool
   /-- The compile's direct imports, in header order. -/
   imports : Array Import
+  /-- The modules that a self-check has to look at, if the walk took modules from the build's table (`Telling`); without
+  it, all of `modules`. -/
+  telling? : Option Telling := none
 
 public def Closure.find? (c : Closure) (m : Name) : Option ClosureModule :=
   c.position[m]? >>= (c.modules[·]?)
@@ -151,17 +181,19 @@ structure Visit where
 /-- A module of the walk's order: one that it visited, or a toolchain module as the build's table holds it. -/
 inductive Slot where
   | visited (m : Name)
-  | toolchain (cm : ClosureModule)
+  | toolchain (cm : ClosureModule) (tells : Bool)
 
 /--
 A toolchain module as every closure holds it whose root is outside the module system. Such a root loads each module of
 its closure whole, as with `import all`, through whichever import: so only the `meta` flag of the import that discovers
 the module is the walk's own, and `cm` has it as false. `imports` are the modules that the loader goes on to from it, in
-the order of its import lines, each by its place in the table and with the line's `meta` flag.
+the order of its import lines, each by its place in the table and with the line's `meta` flag. `tells` is
+`ClosureModule.tells` of `cm`, whatever its `meta` flag: no view depends on it (`Selector.view?`).
 -/
 public structure ToolchainNode where
   cm : ClosureModule
   imports : Array (Nat × Bool)
+  tells : Bool
 
 /--
 The modules of the toolchain at `root` that the closures of one build reached, each once. A module is in it only with
@@ -173,6 +205,8 @@ public structure ToolchainTable where
   root : FilePath
   places : Std.HashMap Name Nat := {}
   nodes : Array ToolchainNode := #[]
+  /-- Each extension, by `Name.hash`, whose searches the record of some node does not answer (`ContribHead.unsearched`). -/
+  unsearched : Std.HashSet UInt64 := {}
 
 /-- Where `Closure.ofSetup` gets the toolchain's modules that the setup does not list: the build's table as it is, and
 the table with a module that is not in it yet, which fails for a name that the toolchain has no module for. -/
@@ -225,7 +259,10 @@ public partial def ToolchainTable.add (t : ToolchainTable) (entry : Name → IO 
       imports := imports.push (p, i.isMeta)
   let place := t.nodes.size
   let cm ← v.toModule m (some place)
-  return ({t with places := t.places.insert m place, nodes := t.nodes.push {cm, imports}}, place)
+  let mut unsearched := t.unsearched
+  for i in [0:loaded.head.unsearched.size] do unsearched := unsearched.insert (loaded.head.unsearched.get i)
+  return ({t with
+    places := t.places.insert m place, nodes := t.nodes.push {cm, imports, tells := cm.tells}, unsearched}, place)
 
 /-- What the walk of a root outside the module system adds to `s` when an import with the `meta` flag `isMeta` leads it
 to the module at place `p` of `t`: that module and those below it that it has not taken yet, each after its imports. -/
@@ -236,7 +273,7 @@ partial def ToolchainTable.take (t : ToolchainTable) (p : Nat) (isMeta : Bool) (
   for (q, isMeta) in node.imports do
     s := t.take q isMeta s
   let cm := if node.cm.isMeta == isMeta then node.cm else {node.cm with isMeta}
-  return {s with order := s.order.push (.toolchain cm)}
+  return {s with order := s.order.push (.toolchain cm node.tells)}
 
 /--
 The closure of a compile whose header imports are `imports`, loaded at `importModulesCore`'s global level for a root
@@ -308,15 +345,18 @@ public partial def Closure.ofSetup (setup : ModuleSetup) (contrib : ContribSourc
   let ((), s) ← (go imports true isModule true false).run {table, taken := .replicate table.nodes.size false}
   let mut modules : Array ClosureModule := .emptyWithCapacity s.order.size
   let mut position : Std.HashMap Name Nat := .emptyWithCapacity s.order.size
+  let mut telling := #[]
   for slot in s.order do
-    let cm ← match slot with
-      | .toolchain cm => pure cm
+    let (cm, tells) ← match slot with
+      | .toolchain cm tells => pure (cm, tells)
       | .visited m => do
         let some v := s.visits[m]? | throw <| IO.userError s!"closure: lost the visit of {m}"
-        v.toModule m
+        pure (← v.toModule m, true)
+    if tells then telling := telling.push cm
     position := position.insert cm.name modules.size
     modules := modules.push cm
-  return {root := setup.name, modules, position, inServer, imports}
+  let telling? := if toolchain?.isSome then some {modules := telling, unsearched := s.table.unsearched} else none
+  return {root := setup.name, modules, position, inServer, imports, telling?}
 
 /-- The first difference between the closures `a` and `b` of one compile, in all that a decision reads of them, but for
 the places of their modules in the build's table. -/

@@ -5,7 +5,7 @@ source ../common.sh
 # (`Test.lean`); `decide`'s rules on a synthetic workspace and store, the githash pair among them (`Decide.lean`); the
 # decisions of `usageDecide`'s rows as inputs of `decide` (`Rows.lean`); the answerer's shared work and the delta
 # against answers computed alone and in full (`Delta.lean`); and the closures from a build's one table of toolchain
-# modules against each compile's own walk (`Table.lean`).
+# modules against each compile's own walk, with what a self-check leaves out of them (`Table.lean`).
 test_run env lean --run Test.lean
 test_run env lean --run Decide.lean
 test_run env lean --run Rows.lean

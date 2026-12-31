@@ -473,7 +473,7 @@ process overlaps the admission. The local store's daily collection runs first (`
 not in a run that builds nothing: a reader's fetch, or `--no-build`, which a reader's own check runs under.
 
 A build's second pass (`Workspace.runPasses`) takes the admission, the manifest and the runtime measurement of its first
-one, `first?`, with its stamps file, and its pin as the first one's checks left it (`UsageContext.pin`): the build has one pin, so a toolchain that changed since the build's start fails the second pass's checks
+one, `first?`, with its stamps file, the comparison of its self-checks (`Lake.Usage.ComparedChecks`), and its pin as the first one's checks left it (`UsageContext.pin`): the build has one pin, so a toolchain that changed since the build's start fails the second pass's checks
 too, and does not become its pin. -/
 def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Plants)
     (first? : Option UsageContext := none) : BaseIO UsageContext := do
@@ -498,6 +498,7 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   let store ← Lake.Usage.Store.local (usageStoreCache ws.lakeEnv ws.lakeCache) ws.root.dir shared? sharedError?
   let toolchainReal? := (← (IO.FS.realPath ws.lakeEnv.lean.sysroot).toBaseIO).toOption
   let store := {store with image? := ws.lakeEnv.serviceImage?, toolchainReal?}
+  if let some first := first? then store.memo.compared.set (← first.store.memo.compared.get)
   unless cfg.heldReader || cfg.noBuild do
     Lake.Usage.dailyLocalCollection store.root
   let verifiedFallback := ws.lakeCache.dir / "usage" / "toolchain-verified"
@@ -792,7 +793,8 @@ still the build's (`BuildCommit.retract`), so that no later build reuses those r
 `abort` instead (a held remote cache claim is marked `failed`), writes nothing more outside the workspace, and returns why: the
 build fails. With a toolchain not admitted at the start, the build's publications are aborted and its store entries
 dropped, and the build does not fail for it. With `discard?`, why the build starts over (`Workspace.runPasses`), it
-commits nothing more and retracts those results in the same way.
+commits nothing more and retracts those results in the same way. A build whose self-checks were compared, which only a
+test asks for, says how many (`Lake.Usage.ComparedChecks`), and fails for a difference.
 -/
 def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Option String := none) :
     BaseIO (Option String) := do
@@ -822,6 +824,8 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
       the longest queue of entries held {longest}, at most {mostBytes / 1024} KiB by Lake's count\
       {if byJobs == 0 then "" else s!"; {byJobs} run by modules' jobs"}\
       {if dropped == 0 then "" else s!"; {dropped} not started dropped"}")
+  let compared ← bctx.usage.store.memo.compared.get
+  if bctx.usage.delta.check then logger.logEntry (.info compared.text)
   bctx.usage.stopCheckpoints.set true
   let warn (w : String) : BaseIO Unit := logger.logEntry (.warning w)
   if let some why := discard? then
@@ -837,7 +841,7 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   let entries ← bctx.usage.entries.atomically (modifyGet fun es => (es, #[]))
   for p in pending do
     discard <| p.abort.toBaseIO
-  let some why ← bctx.usage.checkFailed.atomically get | return none
+  let some why ← bctx.usage.checkFailed.atomically get | return compared.fault?
   let traces ← match commit? with
     | some commit => commit.retract
     | none => pure 0

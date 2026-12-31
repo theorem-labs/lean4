@@ -342,10 +342,14 @@ every component of every file's path again. A name that is a link, or whose `lst
 Without `bindFiles` no file beside the records' headers is looked at, as a compile's entry is written
 (`Lake.Module.recordEntry`): each record is its module's and the one its producer wrote, each part that the compile loads
 of a workspace module is one that its record names, and step 4 holds. A part that the compile is handed by service digest
-is held to that digest there too: it takes no file.
+is held to that digest there too: it takes no file. Then the check goes over the modules `among?` alone, if the caller
+names them (`Closure.telling?`): what it would ask of another module of the closure is answered, and that module is the
+toolchain's.
 -/
 public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (c : Closure)
-    (files : DecideFiles := .disk) (consumerStrict : Bool := true) (bindFiles := true) : DecideM Unit := do
+    (files : DecideFiles := .disk) (consumerStrict : Bool := true) (bindFiles := true)
+    (among? : Option (Array ClosureModule) := none) : DecideM Unit := do
+  let among := if bindFiles then c.modules else among?.getD c.modules
   -- the admitted root and each directory, with their symbolic links resolved, for this call only: a call resolves
   -- them for the toolchain modules that no decision of the build has checked yet
   let rootRef ← (IO.mkRef none : BaseIO (IO.Ref (Option FilePath)))
@@ -369,7 +373,7 @@ public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (
     | _ => files.realPath path
   let checked ← (store.memo.toolchainChecked.get : BaseIO _)
   let mut places := #[]
-  for cm in c.modules do
+  for cm in among do
     if let some p := cm.place? then
       if checked[p]?.getD false then continue
       places := places.push p
@@ -443,7 +447,7 @@ public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (
     let size := places.foldl (fun n p => max n (p + 1)) 0
     (store.memo.toolchainChecked.modify fun a =>
       places.foldl (init := a ++ Array.replicate (size - a.size) false) (·.set! · true) : BaseIO _)
-  for cm in c.modules do
+  for cm in among do
     let head := cm.loaded.head
     if head.sealedRead && !clockOnly consumerStrict head.sealedReaders then
       let names := ", ".intercalate (head.sealedReaders.map toString).toList
@@ -461,7 +465,7 @@ public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (
   -- nor the target. A target the closure holds answers with its record's bit, which the binding check above holds to
   -- the list for a toolchain module; one it does not hold, with the admitted compiler's own list.
   let importers := #[(spec.module, spec.imports)] ++
-    (c.modules.filter (·.origin == .workspace)).map fun cm => (cm.name, cm.loaded.head.imports)
+    (among.filter (·.origin == .workspace)).map fun cm => (cm.name, cm.loaded.head.imports)
   for (importer, imports) in importers do
     for i in imports do
       if i.importAll then

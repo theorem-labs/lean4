@@ -5182,7 +5182,7 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
       | .error e => notRead "question trace" e; return
   let compared? := if ctx.usage.delta.check || ctx.usage.delta.off then trace?.map (·.2) else none
   let checked ← Lake.Usage.SelfCheck.run (← usageAdmitted) spec store asked verdict.checks head.searchLoads
-    compared? (files := heldFiles) (bindFiles := ctx.usage.selfCheck)
+    compared? (files := heldFiles) (bindFiles := ctx.usage.selfCheck) (delta := ctx.usage.delta)
   let (closure, list) ← match checked with
     | .error reason =>
       if let some record := Lake.Usage.SelfCheck.closureRecord? spec reason then noteDecision record

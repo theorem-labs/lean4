@@ -67,17 +67,79 @@ public def SelfCheck.compare (trace : Trace) (answerer : Answerer) : BaseIO Self
       misses := misses.push (q, Answer.ofDigest d, now)
   return {module := trace.module, checked := trace.questions.size, misses}
 
+/-- `c` with the fault `plant` in the header of its first module that `c.telling?` leaves out. -/
+def Closure.planted (c : Closure) (plant : DeltaPlant) (asked : Asked) : Closure := Id.run do
+  let told : Std.HashSet Name := (c.telling?.map (·.modules)).getD c.modules |>.foldl (init := {}) (·.insert ·.name)
+  let some i := c.modules.findIdx? (!told.contains ·.name) | return c
+  let edit (h : ContribHead) : ContribHead := match plant with
+    | .untoldName => {h with module := .str h.module "planted"}
+    | .untoldIncomplete => {h with complete := false}
+    | .untoldSealed => {h with sealedRead := true, sealedReaders := #[`planted]}
+    | .untoldUnvouched => {h with moduleDigest := h.moduleDigest.map fun (v, _) => (v, unvouchedDigest)}
+    | .untoldUnsearched => {h with unsearched := .ofNames asked.keys.searchedMaps}
+    | _ => h
+  return {c with modules := c.modules.modify i fun cm => {cm with loaded.head := edit cm.loaded.head}}
+
+/--
+Compares, for tests alone (`DeltaOpts.check`), the steps of a self-check that go over `closure.telling?` with the same
+steps over the whole closure, each by itself: both pass, or both refuse with one rule, module and text. A step passes over
+a module that it should not leave out where this compile asks nothing that shows it, so each module that is left out is
+also tested here, against its header. The first difference is kept in `Memo.compared`: a store entry's own error fails no
+build (`Lake.Module.writeEntryBehind`). `plant` is a control's defect.
+-/
+def SelfCheck.compareForms (spec : CompileSpec) (store : Store) (adm : Admission) (closure : Closure) (asked : Asked)
+    (files : DecideFiles) (consumerStrict : Bool) (plant : DeltaPlant) : IO Unit := do
+  let some telling := closure.telling? | return
+  let closure := closure.planted plant asked
+  let fault (what : String) : IO Unit := store.memo.compared.modify fun c =>
+    {c with fault? := c.fault? <|> some s!"LAKE_USAGE_DELTA_CHECK: {spec.module}: the self-check leaves out what it has to \
+      look at: {what}"}
+  let searched := asked.keys.searchedMaps
+  let short := !searched.any (telling.unsearched.contains ·.hash)
+  let mut told := 0
+  for cm in closure.modules do
+    if telling.modules[told]?.any (·.name == cm.name) then
+      told := told + 1
+      continue
+    let head := cm.loaded.head
+    if cm.place?.isNone then fault s!"{cm.name} is no module of the toolchain's table"
+    if head.module != cm.name then fault s!"the record of {cm.name} is {head.module}'s"
+    if !head.complete then fault s!"the record of {cm.name} is incomplete"
+    if head.sealedRead then fault s!"the compile of {cm.name} read past the seal"
+    if cm.views.any fun v => head.moduleDigest? v == some unvouchedDigest then
+      fault s!"no digest vouches for a view of {cm.name}"
+    if short then
+      if let some x := searched.find? (head.unsearched.contains ·.hash) then
+        fault s!"the record of {cm.name} answers no search of {x}"
+  if told != telling.modules.size then fault s!"{telling.modules.size} modules, of which {told} in the closure's order"
+  let same (step : String) (whole some' : Except Reason Unit) : IO Unit := do
+    let text : Except Reason Unit → String
+      | .ok () => "no refusal"
+      | .error r => s!"{r.rule.label}, {r.provider?.getD .anonymous}, {r.render}"
+    if text whole != text some' then
+      fault s!"{step} gives {text some'}, and over the whole closure {text whole}"
+  same "checkClosure" (← (checkClosure spec store adm closure files consumerStrict false).run)
+    (← (checkClosure spec store adm closure files consumerStrict false (some telling.modules)).run)
+  let refusal (x : Except Reason (Option Reason)) : Except Reason Unit := x.bind fun r? => r?.elim (.ok ()) .error
+  same "unvouched?" (refusal (← (store.memo.unvouched? closure asked).run))
+    (refusal (← (store.memo.unvouched? closure asked (some telling)).run))
+  let left := closure.modules.size - telling.modules.size
+  store.memo.compared.modify fun c => {c with
+    checks := c.checks + 1, untold := c.untold + left, unsearched := c.unsearched + if short then left else 0
+    short := c.short + if short then 1 else 0}
+
 /--
 The self-check of a fresh compile of `spec` that wrote the key record `asked`, has the file checks `checks` and loaded
 `searchLoads` through the search path, over the closure `decide` would read for it, against the toolchain's admission as
 a decision is (`admission`); with `bindFiles`, the closure's parts too, their digests from `files` (`checkClosure`). A
 toolchain that is not admitted, a closure or a loaded library whose records do not bind, a load that the setup does not
 name and an item that no digest vouches for are reasons not to write the entry (`.error`). The answers of `trace?` are
-compared.
+compared. Without `bindFiles`, the check goes over the modules that `Closure.telling?` names. `delta` can ask for its
+comparison with the check over the whole closure (`SelfCheck.compareForms`).
 -/
 public def SelfCheck.run (admission : Except (FilePath × String) Admission) (spec : CompileSpec) (store : Store)
     (asked : Asked) (checks : Array ReadCheck) (searchLoads : Array Name) (trace? : Option Trace := none)
-    (files : DecideFiles := .disk) (bindFiles := true) : IO (Except Reason SelfCheck) := do
+    (files : DecideFiles := .disk) (bindFiles := true) (delta : DeltaOpts := {}) : IO (Except Reason SelfCheck) := do
   let adm ← match Admission.check admission spec.toolchainRoot with
     | .ok adm => pure adm
     | .error reason => return .error reason
@@ -89,10 +151,14 @@ public def SelfCheck.run (admission : Except (FilePath × String) Admission) (sp
     | .ok r => pure r
     | .error e => return .error ((← failure.get).getD {rule := .binding, detail := toString e})
   let consumerStrict ← mayBeStrict spec
-  if let .error r ← (checkClosure spec store adm closure files consumerStrict bindFiles).run then return .error r
+  let telling? := if bindFiles then none else closure.telling?
+  if delta.check && telling?.isSome then
+    SelfCheck.compareForms spec store adm closure asked files consumerStrict delta.plant
+  let checked ← (checkClosure spec store adm closure files consumerStrict bindFiles (telling?.map (·.modules))).run
+  if let .error r := checked then return .error r
   if let some r := loadsRefusal? "this compile" spec (store.readRoots spec) checks then return .error r
   if let .error r ← (checkNatives spec store closure consumerStrict).run then return .error r
-  match ← (store.memo.unvouched? closure asked).run with
+  match ← (store.memo.unvouched? closure asked telling?).run with
   | .error r | .ok (some r) => return .error r
   | .ok none => pure ()
   let mut check : SelfCheck := {module := spec.module, checked := 0, misses := #[]}

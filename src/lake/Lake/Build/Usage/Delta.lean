@@ -470,13 +470,6 @@ the list differs. -/
 public def DeltaPlan.text (p : DeltaPlan) : String :=
   if p.sameList then "applied" else s!"applied:{p.left}:{p.joined}:{p.moved.size}"
 
-/-- The views of closure module `cm` that a selector can choose. -/
-def ClosureModule.views (cm : ClosureModule) : Array View := Id.run do
-  let mut views := #[cm.loadedView]
-  if let some v := cm.viewFor .publicConst then unless views.contains v do views := views.push v
-  unless views.contains cm.irView do views := views.push cm.irView
-  return views
-
 /-- The first changed item that a read of key `k` finds: a changed key is not enough, since a question reads it only
 where its own selector chooses, for the changed module, the view the key changed in. -/
 def DeltaPlan.touched? (p : DeltaPlan) (k : Question) : Option ChangedItem :=
@@ -1047,14 +1040,20 @@ public def firstMove? (moves : Array (Question × Hit)) : Option Reason :=
 /-- Why a compile over closure `c` that asked `asked` gets no entry, if it read an item that no digest vouches for: its
 answer never holds again (`Digest.vouchedEq`), and a record that does not change shows no difference there. A header says
 which records hold such an item (`moduleDigest` is then the unvouched marker) or do not answer the searches of an
-extension's array (`ContribHead.unsearched`), and only those that a reader may have read are opened. -/
-public def Memo.unvouched? (m : Memo) (c : Closure) (asked : Asked) : ExceptT Reason IO (Option Reason) := do
+extension's array (`ContribHead.unsearched`), and only those that a reader may have read are opened. With `telling?`
+(`Closure.telling?`), the modules that it leaves out are not looked at, unless the compile searched an extension that the
+record of one of them may not answer. -/
+public def Memo.unvouched? (m : Memo) (c : Closure) (asked : Asked) (telling? : Option Telling := none) :
+    ExceptT Reason IO (Option Reason) := do
   let searched := asked.keys.searchedMaps
+  let among := match telling? with
+    | some t => if searched.any (t.unsearched.contains ·.hash) then c.modules else t.modules
+    | none => c.modules
   let refuse (q : Question) (cm : ClosureModule) : Option Reason := some {
     rule := .question, question? := some q, provider? := some cm.name
     old? := some (.unanswered "no digest vouches for what the compile read")
     new? := some (.unanswered s!"in the record of {cm.name}") }
-  for cm in c.modules do
+  for cm in among do
     let head := cm.loaded.head
     let marked := cm.views.filter fun v => head.moduleDigest? v == some unvouchedDigest
     let unsearched := searched.filter fun x => head.unsearched.contains x.hash

@@ -30,9 +30,15 @@ namespace Lake.Usage
 /-- A defect planted in the comparison of a decision (`Lake.Usage.DeltaOpts`): `missedDeletion` drops the keys only the
 old record holds, `droppedAbsent` the keys only the new one holds, which a reader recorded as absent, `blindConflicts`
 takes every `importConflicts` answer as unchanged, `blindInits` every `inits` answer, `blindMoves` a module that moved
-as one that stays, `missingHolds` an old record that cannot be read as today's, and `blind` every answer. -/
+as one that stays, `missingHolds` an old record that cannot be read as today's, and `blind` every answer.
+
+The `untold` ones are for the comparison of the self-check (`SelfCheck.compareForms`): a toolchain module that the check
+leaves out gets a header, in memory, that has to be told (`ClosureModule.tells`): another module's name, an incomplete
+recording, a read past the seal, a view that no digest vouches for, or an extension that the compile searched and the
+record does not answer. -/
 public inductive DeltaPlant where
   | none | missedDeletion | droppedAbsent | blindConflicts | blindInits | blindMoves | missingHolds | blind
+  | untoldName | untoldIncomplete | untoldSealed | untoldUnvouched | untoldUnsearched
   deriving BEq, Repr
 
 def DeltaPlant.ofName? : String → Option DeltaPlant
@@ -44,6 +50,11 @@ def DeltaPlant.ofName? : String → Option DeltaPlant
   | "blindMoves" => some .blindMoves
   | "missingHolds" => some .missingHolds
   | "blind" => some .blind
+  | "untoldName" => some .untoldName
+  | "untoldIncomplete" => some .untoldIncomplete
+  | "untoldSealed" => some .untoldSealed
+  | "untoldUnvouched" => some .untoldUnvouched
+  | "untoldUnsearched" => some .untoldUnsearched
   | _ => Option.none
 
 /-- What the environment asks of a build that only a test may ask (`readPlants`): the faults it plants, and how its
