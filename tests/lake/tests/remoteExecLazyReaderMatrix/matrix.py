@@ -1692,6 +1692,21 @@ def baseline_diff(want, got, want_names=None, got_names=None):
     return bad
 
 
+# The folder that `Reclient.place` (Lake/Util/Reclient.lean) downloads each file into, beside its destination:
+# `.<client tag>-<serial>`. Before 9c29a4a8 the tag was the name that `mktemp` made for the client's root
+# (`lake-re.XXXXXXXXXX`); since then it is `lake-re` and `uniqueTmpSuffix` (Lake/Util/IO.lean), `.<pid>.<n>.<hex>.tmp`.
+# Each form is taken by its exact shape, so that another name still differs from the record.
+SCRATCH_FORMS = (re.compile(r'/\.lake-re\.[A-Za-z0-9]{10}-(\d+)/'),
+                 re.compile(r'/\.lake-re\.[0-9]+\.[0-9]+\.[0-9a-f]+\.tmp-(\d+)/'))
+
+
+def scratch_free(path):
+    """PATH with the download folder of either form as `.lake-re.<id>-<serial>`; the serial stays."""
+    for form in SCRATCH_FORMS:
+        path = form.sub(r'/.lake-re.<id>-\1/', path)
+    return path
+
+
 def request_list(requests):
     """Native revision probes, compile requests and downloads."""
     out = []
@@ -1705,13 +1720,36 @@ def request_list(requests):
         if m == 'run':
             out.append(f'run {p.get("mnemonic")} {p.get("target")}{"!" if p.get("skipCacheLookup") else ""}')
         elif m == 'materialize':
-            # The client downloads each file to a directory of its own, whose name `mktemp` makes
-            files = (re.sub(r'/\.lake-re\.\w+-(\d+)/', r'/.lake-re.<id>-\1/', norm_text(f.get('path', '')))
-                     for f in p.get('files') or [])
+            files = (scratch_free(norm_text(f.get('path', ''))) for f in p.get('files') or [])
             out.append(' '.join(['materialize', *sorted(files)]))
         else:
             out.append(m)
     return sorted(out)
+
+
+def scratch_selftest():
+    """The control of `scratch_free`: both forms of the download folder give the record's name with their serial; a
+    third form, or either form changed in one character class, stays as it is and differs from the record."""
+    record = ['materialize <tree>/T/.lake-re.<id>-1/blob', 'probe']
+    cases = [('the mktemp form', '.lake-re.Ab3dE6gH9k-1', True),
+             ('the uniqueTmpSuffix form', '.lake-re.1494999.1.d16e0e0945146022.tmp-1', True),
+             ('another serial', '.lake-re.1494999.1.d16e0e0945146022.tmp-0', False),
+             ('a mktemp name of 9 characters', '.lake-re.Ab3dE6gH9-1', False),
+             ('a mktemp name with a dot', '.lake-re.Ab3dE.6gH9-1', False),
+             ('upper-case hex', '.lake-re.1494999.1.D16E0E0945146022.tmp-1', False),
+             ('no .tmp', '.lake-re.1494999.1.d16e0e0945146022-1', False),
+             ('a third form', '.lake-re.run.1494999.d16e0e0945146022-1', False),
+             ('another prefix', '.lake-rx.1494999.1.d16e0e0945146022.tmp-1', False)]
+    bad = []
+    for name, folder, same in cases:
+        got = sorted([f'materialize {scratch_free(f"<tree>/T/{folder}/blob")}', 'probe'])
+        diff = baseline_diff({'requests': record}, {'requests': got})
+        ok = (not diff) == same
+        print(f'scratch control: {name}: {"matches" if not diff else "differs"}{"" if ok else " (wrong)"}')
+        if not ok:
+            bad.append(name)
+    if bad:
+        sys.exit(1)
 
 
 def no_build_failures(fault, status, text, events, before, after, records):
@@ -2031,6 +2069,7 @@ def cmd_baseline_selftest():
     not; nor does the entry of another module's output, an entry that the run's traces do not name where the record names
     it, one mapping write more or fewer, or one of another scope or kind."""
     final_sidecar_selftest()
+    scratch_selftest()
     writes_selftest()
     f15_selftest()
     known_changes_selftest()
