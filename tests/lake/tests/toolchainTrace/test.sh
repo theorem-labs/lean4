@@ -19,8 +19,8 @@
 #   native trace, so each change also compiles the objects again). Only `include/lean/lean.h`
 #   changed: the object compiles again. Only a program of `libexec/` changed, which no `-###` output names (a `gcc`'s
 #   `lto1`, which `lto-wrapper` runs): the object compiles again. Only Lake's own library grown, the `libLake_shared` that
-#   the copied `lake` loads: in `lib/` of a release archive every output is reused; in `lib/lean/` of a build tree, which
-#   a link with Lean's flags can read, every link runs again and no object compiles again;
+#   the copied `lake` loads, or the one in `lib/`, which a release archive has: a link can read each, so every link runs
+#   again, and no object compiles again. Only a header added to `lib/clang/`: the object compiles again;
 # - the effective arguments of what the driver runs (`Lake.normalizeProbeArgs`): the library Tc links with the bundled
 #   clang and a configuration file (`--config=`), whose text changes only a linker flag (`-z noexecstack` to
 #   `-z execstack`): the library links again, and its objects do not compile again. A copy of the workspace at another
@@ -228,39 +228,51 @@ cd work/nws
 
 nbuild native2
 no_match_pat 'Built Tn|Built tnexe' native2.out
-# Lake's own library as the copied `lake` (or `lean`) loads it: the first `libLake_shared` of the loader's search, which
-# is `lib/` in a release archive, `lib/lean/` in a build tree. Grown, so that the tool still starts. No compile reads
-# either: in `lib/` no native step reads it, so every output is reused; in `lib/lean/` a link with Lean's flags can
-# read it (`Lake.nativeLinkFile`), so every link runs again, and no object compiles again
-lakelib=
+# Lake's own library: the one that the copied `lake` (or `lean`) loads, the first `libLake_shared` of the loader's search,
+# and the one of `lib/`, which a release archive has and a build tree has not (then a copy is put there). Each grown, so
+# that the tool still starts. No compile reads either, so no object compiles again. A link can read both
+# (`Lake.nativeLinkFile`): Lean's flags name `lib/lean/`, and a package's own arguments, which come first, can name
+# `lib/`. So every link runs again
+# lakelib NAME REL: the row for the library REL
+lakelib() {
+  echo "row lakelib: $2"
+  grown "$2"
+  "$TC/bin/lake" --version > /dev/null || { echo "FAILURE: the copied lake does not start with $2 grown"; exit 1; }
+  nbuild "$1"
+  match_pat 'Built Tn\.A:dynlib' "$1.out"
+  match_pat 'Built Tn:shared' "$1.out"
+  match_pat 'Built tnexe' "$1.out"
+  no_match_pat 'Built [^ ]*:c\.o' "$1.out"
+}
+loaded=
 for prog in bin/lake bin/lean; do
-  lakelib=$({ LD_TRACE_LOADED_OBJECTS=1 "$TC/$prog" 2> /dev/null || :; } |
+  loaded=$({ LD_TRACE_LOADED_OBJECTS=1 "$TC/$prog" 2> /dev/null || :; } |
     awk '$1 ~ /^libLake_shared/ && $3 ~ /^\// {print $3; exit}')
-  [ -z "$lakelib" ] || break
+  [ -z "$loaded" ] || break
 done
-if [ -z "$lakelib" ]; then
+if [ -z "$loaded" ]; then
   echo "SKIPPED row lakelib: neither the copied lake nor its lean loads a libLake_shared"
 else
-  lakelib=$(realpath "$lakelib")
+  loaded=$(realpath "$loaded")
   tcroot=$(realpath "$TC")
-  case $lakelib in
+  case $loaded in
     "$tcroot"/*) ;;
-    *) echo "FAILURE: the copied lake loads Lake's library from outside the copy: $lakelib"; exit 1 ;;
+    *) echo "FAILURE: the copied lake loads Lake's library from outside the copy: $loaded"; exit 1 ;;
   esac
-  lakelib=${lakelib#"$tcroot"/}
-  echo "row lakelib: $lakelib"
-  grown "$lakelib"
-  "$TC/bin/lake" --version > /dev/null || { echo "FAILURE: the copied lake does not start with its library grown"; exit 1; }
-  nbuild nativelake
-  case $lakelib in
-    lib/lean/*)
-      match_pat 'Built Tn\.A:dynlib' nativelake.out
-      match_pat 'Built Tn:shared' nativelake.out
-      match_pat 'Built tnexe' nativelake.out
-      no_match_pat 'Built [^ ]*:c\.o' nativelake.out ;;
-    *) no_match_pat 'Built Tn|Built tnexe' nativelake.out ;;
-  esac
+  loaded=${loaded#"$tcroot"/}
+  lakelib nativelake "$loaded"
+  if [ "$loaded" != lib/libLake_shared.so ]; then
+    [ -e "$TC/lib/libLake_shared.so" ] || cp "$TC/lib/lean/libLake_shared.so" "$TC/lib/libLake_shared.so"
+    lakelib nativelakelib lib/libLake_shared.so
+  fi
 fi
+# The control: another new file of `lib/`, a header where the bundled clang has its own, is in both keys
+CLANGH=lib/clang/toolchain-trace-row/include/row.h
+mkdir -p "$TC/${CLANGH%/*}"
+python3 "$SETFILE" "$TC" "$CLANGH" "/* a header of the compiler's resource directory */"
+nbuild nativeclangh
+match_pat 'Built Tn\.A:c\.o' nativeclangh.out
+match_pat 'Built Tn\.A:dynlib' nativeclangh.out
 grown bin/clang
 nbuild nativecc
 match_pat 'Built Tn\.A:c\.o' nativecc.out

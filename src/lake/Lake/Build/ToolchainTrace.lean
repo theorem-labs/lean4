@@ -48,18 +48,22 @@ def importedExtensions : Array String := #[".olean", ".olean.server", ".olean.pr
 def leanPrograms : Array String :=
   #["cadical", "lake", "lean", "leanc", "leanchecker", "leanexport", "leanir", "leanmake", "leantar"]
 
+/-- Whether the toolchain file `rel` is the copy of Lake's own library that a release archive holds in `lib/`, beside the
+libraries of the native tools (on Windows in `bin/`). -/
+def isLakeLibCopy (rel : String) : Bool :=
+  rel.startsWith "lib/libLake_shared." || rel.startsWith "bin/libLake_shared."
+
 /--
 Whether the toolchain file `rel` (a path of the manifest) is part of the native-tool bundle that a native compile of a
 Lean C file can run or read: a header (`include/`), a program of `bin/` but Lean's own (`leanPrograms`), which leaves
 the bundled C compiler, linker and archiver, a file of `libexec/` (the programs those run in turn, such as a bundled
 `gcc`'s `cc1`, `collect2` and `lto1`), or a file of `lib/` outside `lib/lean/`: the libraries those programs load, the
-compiler's resource directory, and the C runtime's objects and libraries. Not Lake's own library, which a release
-archive holds in `lib/` beside them: no compile reads it, and with it a change to Lake alone would compile every object
-again.
+compiler's resource directory, and the C runtime's objects and libraries. Not Lake's own library beside them
+(`isLakeLibCopy`): no compile reads it, and with it a change to Lake alone would compile every object again.
 -/
 public def nativeCompileFile (rel : String) : Bool :=
   if rel.startsWith "include/" || rel.startsWith "libexec/" then true
-  else if rel.startsWith "lib/libLake_shared." || rel.startsWith "bin/libLake_shared." then false
+  else if isLakeLibCopy rel then false
   else if rel.startsWith "lib/" then !rel.startsWith "lib/lean/"
   else match rel.dropPrefix? "bin/" with
     | some name =>
@@ -72,9 +76,11 @@ def isSharedLibName (name : String) : Bool :=
   name.endsWith ".so" || (name.splitOn ".so.").length > 1 || name.endsWith ".dylib" || name.endsWith ".dll"
 
 /-- Whether a native link with Lean's flags can read the toolchain file `rel`: what a native compile can
-(`nativeCompileFile`), and a library of `lib/lean` (static, or shared), which the flags name. -/
+(`nativeCompileFile`), a library of `lib/lean` (static, or shared), which the flags name, and Lake's library beside the
+native tools' (`isLakeLibCopy`): a package's own link arguments come before Lean's flags, so with `-L` and that directory
+they make the linker take this copy. -/
 public def nativeLinkFile (rel : String) : Bool :=
-  if nativeCompileFile rel then true
+  if nativeCompileFile rel || isLakeLibCopy rel then true
   else match rel.dropPrefix? "lib/lean/" with
     | some name =>
       let name := name.copy
