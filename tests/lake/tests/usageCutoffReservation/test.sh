@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A compile whose usage recorders' heap could not be reserved (LINUX-2693, LINUX-4034's c-heartbeats): `lean` records no
+# A compile whose usage recorders' heap could not be reserved (the heartbeat-equality check): `lean` records no
 # reads, its question trace carries the flag `recorderHeap` with the failure, and its contribution record is not
 # `complete`; the decision then keeps neither that module (rule `uncacheable:recorderHeap`) nor any module that imports
 # it, directly or not: the self-check of each of that module's compiles refuses its entry (`incomplete-closure`, naming the
@@ -20,7 +20,7 @@
 #             standard error, and the `.olean`, `.ilean` and read record are those of a compile without the knob
 #   reserve   (Linux) `lean` reserves the heap with recording on and off; Lake and an executable built by Lake reserve
 #             nothing (their `VmSize`)
-#   shifted   the reservation case on a test of the shifted list (LINUX-2693's heartbeat-shifted-46-md v1): T.S is
+#   shifted   the reservation case on a test with shifted commands: T.S is
 #             tests/elab/simpAutoUnfold.lean, whose commands 22:0, 25:0 and 32:0 shifted before the heap fix, with
 #             `import T.Z ` put before its first line so that each command keeps its position, and T.I imports T.S.
 #             In `hbon` T.S compiles with the knob in both builds and T.I without it; `shok` builds the same without the
@@ -36,9 +36,9 @@
 #                           a keep leaves none
 #               reads       T.S's read record (`.reads.json`) is that of `shok`'s compile, before the edit: after it `shok`
 #                           holds the record of a keep, which says so in a line of its own (`ModuleReads.withLoads`)
-#               heartbeats  c-heartbeats' rule (`hbrule.py`, as tests/elab/usageHeartbeatExact.lean has it) over that
-#                           compile and two more in `hbon` against three with the knob in `hbof` (the store's cutoff
-#                           disabled; Lake records on both sides, so recording off against on is
+#               heartbeats  the heartbeat-equality check's rule (`hbrule.py`, as tests/elab/usageHeartbeatExact.lean
+#                           has it) over that compile and two more in `hbon` against three with the knob in `hbof`
+#                           (the store's cutoff disabled; Lake records on both sides, so recording off against on is
 #                           usageHeartbeatExact's refused-reservation check), then twelve and twenty-four a side for a
 #                           command that differs: each shifted command is compared and none differs
 #               decision    after the edit T.S compiles (`uncacheable:recorderHeap`) and T.I compiles
@@ -62,7 +62,7 @@ REFUSE=4611686018427387904
 WHY='recorder heap not reserved: '
 LIB=.lake/build/lib/lean/T
 ZERO_ID=0000000000000000000000000000000000000000000000000000000000000000
-# `shifted`: the test of the shifted list, its shifted commands by `.hbreport` key, and c-heartbeats' rule
+# `shifted`: the test with shifted commands, those commands by `.hbreport` key, and the heartbeat-equality check's rule
 SHIFTED_SRC=$(cd ../../../elab && pwd)/simpAutoUnfold.lean
 SHIFTED_CMDS=("22:0 Lean.Parser.Command.declaration" "25:0 Lean.Parser.Command.declaration"
   "32:0 Lean.Parser.Command.declaration")
@@ -397,8 +397,8 @@ shok's keep's: $(cat shok/$LIB/S.reads.json)"
       grep -vF "$WHY" hbof/knob.log.json > hbof/knob.log.rest.json || true
       cmp -s hbof/knob.log.rest.json hbof/plain.log.json || sfail "cutoff-off: T.S's log differs with the knob"
       row_ok cutoff-off $b
-      # c-heartbeats' rule: T.S's compile after the edit and two more against three with the cutoff off, then twelve and
-      # twenty-four a side for a command that differs
+      # The heartbeat-equality check's rule: T.S's compile after the edit and two more against three with the cutoff
+      # off, then twelve and twenty-four a side for a command that differs
       b=$fails
       python3 "$HBRULE" selftest || sinvalid "heartbeats: the rule's judgement fails its own check"
       if [ ! -s hbon/hb/1.hbreport ]; then sinvalid "heartbeats: no .hbreport of T.S's compile after the edit"

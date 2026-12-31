@@ -184,7 +184,7 @@ func TestNativeObjectDeadlineBlocksPluginAndImporter(t *testing.T) {
 	requests := calls()
 	failed := nativeRouteAction(t, requests, object.wire)
 	nativeRouteAction(t, requests, "src/Nat0/Tac.lean")
-	// Besides the revision probe, the producer and the object action, the build sends one runtime probe (task 4.21)
+	// Besides the revision probe, the producer and the object action, the build sends one runtime probe
 	if rest := withoutRuntimeProbes(requests); len(rest) != 3 || len(requests) != 4 ||
 		failed.action.GetTimeout().AsDuration() != time.Minute {
 		t.Errorf("want only the probe, one runtime probe, the producer and one 60s object action; got %d calls (%d without the runtime probe)\n%s", len(requests), len(rest), out)
@@ -333,7 +333,7 @@ func TestOrdinaryNativeOutputsServeEditorAndShake(t *testing.T) {
 		t.Fatalf("the edited source did not leave a no-build marker for the rejected inputs: stale=%+v marker=%+v", refused, marked)
 	}
 	integrityEqual(t, source, edited)
-	// To the service, every ordinary module is out of date (task 4.21), so its shake refuses the first of them.
+	// To the service, every ordinary module is out of date, so its shake refuses the first of them.
 	refusal(shake(true, stale, nonModule, usagePortStem(root, "Nat0.Tac")+".trace.nobuild"), "Nat0.Tac")
 }
 

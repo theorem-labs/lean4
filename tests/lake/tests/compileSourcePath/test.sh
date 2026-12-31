@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Inside a module's compile (LINUX-2693): `getFileName` (`Core.Context.fileName`) is the source's path relative to the
+# Inside a module's compile: `getFileName` (`Core.Context.fileName`) is the source's path relative to the
 # package's directory, `IO.currentDir` is the package's directory (on the build service, the package's directory in the
 # action's input root), so the two join to the source, and `include_str` of a file beside the source resolves (a file
 # the library declares in `needs`, which the service gets as an input). Locally and on the build service (the fake

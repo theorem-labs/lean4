@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The mid-build-rewrite case (LINUX-2693, Verification v47's c-seal). A closure module rewritten while a build runs:
+# The mid-build-rewrite case. A closure module rewritten while a build runs:
 # an importer decided after the rewrite must not be decided on the record the rewrite left, which no job of this build
 # took (C5 step 3: the closure module's record must be the one its producer recorded), and the next build must compile
 # the importer as a build from scratch does. Package `p`: `P.D` defines `sharedValue := 2`; `P.Q` imports `P.D` and

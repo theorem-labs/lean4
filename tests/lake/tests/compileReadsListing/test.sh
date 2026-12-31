@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A listing of a directory that the library `needs` as an `input_dir` is keyed (LINUX-2693, layer 1): before the
+# A listing of a directory that the library `needs` as an `input_dir` is keyed: before the
 # compile Lake lists the directory, every entry and not only the files its filter takes, and puts the sorted names into
 # the module's key; a recorded listing of exactly that directory is keyed only if its names are those. A listing of any
 # other directory gives no key. `T.N` lists `pairs` (an `input_dir` of `*.txt` files that the library needs), reads

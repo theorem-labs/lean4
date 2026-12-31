@@ -25,8 +25,8 @@ sys.exit(0 if d.get('verdict') == 'compile' and d.get('rule') == 'toolchain-unve
 # compile.json. Controls: unheld, and held and released with no replacement, the decision gets past admission (so
 # neither the fixture nor the interposer refuses it). The row: held, the manifest replaced by another valid manifest
 # renamed over it, then released: `toolchain-unverified`, naming the manifest, whose bytes are not the ones its
-# verification read. The mutant `linux-2693/s1-mutant-admit-reopen` reads the manifest without binding it to the
-# verification's SHA-256, decides on the replaced manifest, and fails this row.
+# verification read. A mutant that reads the manifest without binding it to the verification's SHA-256 (commit
+# 2f917ca11069 on sjawhar/lean4) decides on the replaced manifest and fails this row.
 LAKE_BIN=$(command -v "$LAKE")
 ldd "$LAKE_BIN" > work-decide/lake.ldd 2>&1 || true
 cat work-decide/lake.ldd

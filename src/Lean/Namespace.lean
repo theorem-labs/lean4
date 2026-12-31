@@ -20,8 +20,8 @@ abbrev State := SMap Name Environment.Visibility
 
 /-- Registers `namespacesExt`, under the name of its private declaration, as `builtin_initialize` would: a library that
 an earlier stage compiled holds its entries under that name. Named, and not a `builtin_initialize` block, whose generated
-name moves with its code, so that the sealed-data census and `Lean.sealedDataReaders` list it by a stable name
-(LINUX-2693): its import callback reads the header's module list. -/
+name moves with its code, so that the sealed-data census and `Lean.sealedDataReaders` list it by a stable
+name: its import callback reads the header's module list. -/
 def registerNamespacesExt : IO (PersistentEnvExtension Name Name State) :=
   -- The exporter reads only SMap.map₂, which addImportedFn leaves empty. The import callback is pure: besides its
   -- entries it reads only each effective import's `isExported`, which decides only a namespace's visibility, the

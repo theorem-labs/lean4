@@ -1,7 +1,7 @@
 import Lean.Util.ModuleUsage.Writer
 import Lean.Util.UsageSlices
 import Lean.Util.ModuleUsage.Kinds.Extra
-/-! The accessor census of the question-traces plan (R6, and the precision classes of C1): every call of a usage
+/-! The accessor census of the question traces (R6, and the precision classes of C1): every call of a usage
 recorder in `src/Lean` (and the githash reader of `src/Init/Meta/Defs.lean`) carries, on the line directly above it,
 the selectors of the accessor it records for and the precision class of the site, as
 `-- usage selector: <name>, ...; class: <class>`. The trace writer asks that recorder's reads through each of the
@@ -33,7 +33,7 @@ def recorders : Array (String × Array UInt8) := #[
   ("noteTreeKeyed", #[28]), ("noteTreeWhole", #[6]), ("noteModulesUnderList", #[29]), ("noteSigIn", #[33, 34, 35]),
   ("noteSigPrivate", #[34]), ("noteSigProvider", #[36]), ("noteBodyRead", #[9])]
 
-/-- The slice of the plan that delivers each finer kind (C1, "Precision class"), by `shapeLabel`: a `coarsePending`
+/-- The slice that delivers each finer kind (C1, "Precision class"), by `shapeLabel`: a `coarsePending`
 class names one of these kinds, and an `exact` site that records one needs its slice registered. -/
 def finerKinds : Array (String × Name) := #[
   ("index", `S5a), ("private", `S5f), ("privateIn", `S5f), ("const sig", `S5h), ("const value", `S5h),

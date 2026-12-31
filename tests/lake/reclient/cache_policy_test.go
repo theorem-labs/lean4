@@ -226,7 +226,7 @@ func TestArchiveCacheDoesNotTurnIntoServiceRecord(t *testing.T) {
 		if writable == "1" {
 			value = "1"
 		}
-		// The service takes nothing of the ordinary archive (task 4.21), also when no worker answers.
+		// The service takes nothing of the ordinary archive, also when no worker answers.
 		before := len(calls())
 		env := []string{"LAKE_ARTIFACT_CACHE=" + value, "LAKE_REMOTE_EXEC_FALLBACK=fail"}
 		out, err := c.run(t, reader, true, env, "build", "P")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: a read past the seal (`Lean.sealedDataReaders`) that the compiler inlined from another module's definition.
+# A read past the seal (`Lean.sealedDataReaders`) that the compiler inlined from another module's definition.
 # The module that writes the reader is marked by its own term, but a `module` file's closure has no module behind a
 # private import, so the module whose code runs the read marks itself: the code it compiled reads a sealed field
 # (`Compiler.LCNF.sealedFieldReads`).

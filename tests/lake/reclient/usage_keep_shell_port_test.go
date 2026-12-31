@@ -330,7 +330,7 @@ func TestOrdinaryWriterPushesAliasForKeptServiceCompile(t *testing.T) {
 	c := startCachePolicyCase(t)
 	// The ordinary build keeps P.B from the entry of its first compile
 	t.Setenv("LAKE_USAGE_FIRST_QUESTIONS", "1")
-	// An ordinary build keeps no compile of the service, whose identity also names Lake's launcher (task 4.21).
+	// An ordinary build keeps no compile of the service, whose identity also names Lake's launcher.
 	service, serviceCache := usagePortChain(t), "LAKE_CACHE_DIR="+filepath.Join(t.TempDir(), "service-cache")
 	_, seedRows := usagePortBuild(t, c, service, true, []string{serviceCache}, "+P.B")
 	usagePortRows(t, seedRows, map[string]string{"P.A": "executed", "P.B": "executed"})
@@ -1001,7 +1001,7 @@ func TestServiceUsageIndexRequiresUsableRecordAndKeepEnabled(t *testing.T) {
 	}{
 		{name: "fresh-service-entry", serviceSeed: true},
 		{name: "fresh-control-off", serviceSeed: true, refused: "cutoff-disabled"},
-		// The service keeps no ordinary compile: the two identities differ by Lake's launcher (task 4.21).
+		// The service keeps no ordinary compile: the two identities differ by Lake's launcher.
 		{name: "fresh-ordinary-entry", refused: "no-entry"},
 		{name: "invalid-service-trace", serviceSeed: true, sameTree: true, broken: true},
 		{name: "invalid-ordinary-trace", sameTree: true, broken: true, refused: "no-entry"},
@@ -1395,7 +1395,7 @@ func TestServiceUsageIndexRestoresAfterRecheckAndOrdinaryAcceptance(t *testing.T
 			before := len(calls())
 			log := filepath.Join(t.TempDir(), "recheck.jsonl")
 			out, rows := usagePortBuild(t, c, root, service, append(slices.Clone(flags), "LAKE_USAGE_DECISIONS="+log), "+P.B")
-			// An ordinary build and a service build keep only their own kind's compiles (task 4.21).
+			// An ordinary build and a service build keep only their own kind's compiles.
 			rule, candidates := "question", 2
 			if !service {
 				rule, candidates = "no-entry", 1

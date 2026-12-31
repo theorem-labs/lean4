@@ -130,7 +130,7 @@ cache_held() {
 # (`linkCacheEntry`) when it stamps it right after the compile. The
 # relink is held between the hash of the file and the rename (`LAKE_TEST_HOLD_OUTPUT`), and there it holds `T.B`'s
 # publication lock (`Module.ifPublicationUnlocked`), so that no other build that shares the build directory publishes
-# in between (item 40(b) of LINUX-2693): a free lock there fails the case
+# in between: a free lock there fails the case
 relink_held() {
   local hold="$W/$1.hold" lock pid held=no
   fresh "$1" "$1"

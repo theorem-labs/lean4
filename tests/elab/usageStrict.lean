@@ -1,5 +1,5 @@
 import Lean
-/-! Strict mode (`usage.strict`, task 3.3 of the question-traces plan). A command of a module compiled with
+/-! Strict mode (`usage.strict`). A command of a module compiled with
 `-Dusage.strict=true` that makes a forbidden read fails with one error per forbidden kind, at the command; the same
 command passes under `set_option usage.strictAllow "<kind>" in`. The forbidden kinds: IO during the compile
 (`getenv`, `clock`, `heartbeats`, `random`, `file`, `process`, and `includeStr` of a file outside the package), an

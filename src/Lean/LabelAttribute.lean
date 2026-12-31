@@ -42,7 +42,7 @@ abbrev LabelExtensionMap := Std.HashMap Name LabelExtension
 builtin_initialize labelExtensionMapRef : IO.Ref LabelExtensionMap ← IO.mkRef {}
 
 /-- `mkLabelExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function the
-import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+import runs is the toolchain's code, whoever calls the helper. -/
 private builtin_initialize labelRegistration : FixedRegistration Name LabelExtension ←
   fixScopedRegistration fun name => SimpleScopedEnvExtension.Descr.toScoped {
     name     := name

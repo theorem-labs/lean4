@@ -179,7 +179,7 @@ def ExportedAxiomsState.find? (s : ExportedAxiomsState) (env : Environment)
   | none => none
 
 /-- Registers `exportedAxiomsExt`. Named, and not a `builtin_initialize` block, whose generated name moves with its
-code, so that the sealed-data census and `Lean.sealedDataReaders` list it by a stable name (LINUX-2693): its callbacks
+code, so that the sealed-data census and `Lean.sealedDataReaders` list it by a stable name: its callbacks
 index the imports' axiom tables by a handle's position. -/
 def registerExportedAxiomsExt :
     IO (PersistentEnvExtension (Name × Array Name) (Name × Array Name) ExportedAxiomsState) :=

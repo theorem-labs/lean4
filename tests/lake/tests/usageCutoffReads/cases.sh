@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Imported-data read coverage and precision (LINUX-2693, approved plan 3.2).
+# Imported-data read coverage and precision.
 # V1 also runs on the whole r19 toolchain: rd_doc rd_range rd_tag rd_find rd_inst.
 # Each `sN/test.sh` runs slice N of `reads_cases` (every `SLICES`-th case from the Nth) in its own `work`
 # directory, so that ctest runs the slices as separate tests; `CASES` runs a chosen subset instead.

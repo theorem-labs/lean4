@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One compile's outputs, question records and messages are published as one unit (LINUX-2693, layer 1, class 3).
+"""One compile's outputs, question records and messages are published as one unit.
 
 Workspaces `a` and `b` require one path package `dep`, so their builds share `dep`'s build directory while each holds
 only its own workspace's lock. Both workspaces of a tree also share one usage store (`LAKE_CACHE_DIR`,

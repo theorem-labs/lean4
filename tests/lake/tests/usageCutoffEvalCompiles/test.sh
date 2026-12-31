@@ -10,7 +10,7 @@ source ../common.sh
 #
 # The package `p`: `P.A` defines `A.n`, `A.file` and `A.v`; `P.E` and `P.I` import `P.A`. The meaning edit gives `A.n`
 # and `A.file` other values; the unused edit gives `A.v`, which neither uses, another value (control). The library
-# `needs` the directory `data`, so `P.I`'s read of a file of it is keyed (LINUX-2693: an undeclared read gives no key).
+# `needs` the directory `data`, so `P.I`'s read of a file of it is keyed (an undeclared read gives no key).
 ./clean.sh
 mkdir -p work && cd work
 unset LAKE_ARTIFACT_CACHE LAKE_RESTORE_ARTIFACTS

@@ -293,7 +293,7 @@ def SymSimpExtension.getTheorems (ext : SymSimpExtension) : CoreM Theorems :=
   return ext.getState (← getEnv)
 
 /-- `mkSymSimpExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function
-the import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+the import runs is the toolchain's code, whoever calls the helper. -/
 private builtin_initialize symSimpRegistration : FixedRegistration Name SymSimpExtension ←
   fixScopedRegistration fun name => SimpleScopedEnvExtension.Descr.toScoped {
     name     := name

@@ -181,7 +181,7 @@ func TestServiceIgnoresUnknownTraceAndMappingKeys(t *testing.T) {
 }
 
 // An ordinary build's outputs are out of date for a service build, whose key also holds Lake's launcher and the runtime of
-// the workers (task 4.21). So the service compiles P, from the checkout and from the cache alike, and P replays only that.
+// the workers. So the service compiles P, from the checkout and from the cache alike, and P replays only that.
 func TestServiceReplaysOrdinaryModuleWithoutServiceRecord(t *testing.T) {
 	c := startCachePolicyCase(t)
 	usageSetControl(t, c.cache, false, 1) // Only the keys are under test, so no build may keep the other checkout's P.
@@ -448,7 +448,7 @@ func TestServiceArchiveOnlyRestoreAndPromotion(t *testing.T) {
 
 	// The archive was staged from a service build, whose key binds the runtime that compiled it and Lake's launcher; an
 	// ordinary build keys under its own runtime, so it restores nothing of the archive and compiles P itself, leaving the
-	// archive-only cache as it was (task 4.21: one tree never mixes the two; an accepted loss of remote reuse)
+	// archive-only cache as it was (one tree never mixes the two; an accepted loss of remote reuse)
 	t.Run("local-question-trace-write-refusal", func(t *testing.T) {
 		c.cache = filepath.Join(t.TempDir(), "cache")
 		root := archiveBridgeTree(t)
@@ -541,7 +541,7 @@ def main (args : List String) : IO Unit := do
 		before, beforeExec := c.compiles.Load(), c.fake.executeCount.Load()
 		// The mapping is under the service build's key, which binds the runtime that compiled it and Lake's launcher; an
 		// ordinary `--no-build` build keys under its own runtime, finds no archive there, and stops out of date before any
-		// archived record is read (task 4.21: an accepted loss of remote reuse)
+		// archived record is read (an accepted loss of remote reuse)
 		buildOut, buildErr := c.run(t, root, false, nil, "build", "-v", "--no-build", "+P")
 		nativeRouteExit(t, buildOut, buildErr, 3)
 		if !strings.Contains(buildOut, "out-of-date") || strings.Contains(buildOut, "archived question trace") {

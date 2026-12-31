@@ -594,7 +594,7 @@ def a : Nat := 2
 			}
 			out, err = runSessionBuild(t, c, root, t.TempDir(), "fail", flags, "+P")
 			requireSessionExit(t, out, err, 0, 0)
-			// The build that replays sends the probes only: the revision check and Lake's runtime probe (task 4.21)
+			// The build that replays sends the probes only: the revision check and Lake's runtime probe
 			for _, call := range calls()[len(responses):] {
 				if !anyProbe(call.command) {
 					t.Fatalf("replay sent an action: %q\n%s", call.command.GetArguments(), out)

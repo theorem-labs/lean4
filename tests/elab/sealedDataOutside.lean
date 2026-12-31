@@ -2,7 +2,7 @@ import Lean
 open Lean
 
 /-!
-Code outside the modules that `SealedData.get` names (LINUX-2693) can build a `ModuleData` and seal its entries, but
+Code outside the modules that `SealedData.get` names can build a `ModuleData` and seal its entries, but
 cannot read a sealed value back: a `SealedData` is an opaque type, so there is no constructor to match, no field to
 project and no `casesOn`, and `SealedData.get` is private. Every read of the imported module data it seals goes through
 a recording reader, such as `ModuleData.entries`. (`unsafeCast` aside, which the usage cutoff does not defend against.)

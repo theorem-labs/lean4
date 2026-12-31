@@ -177,7 +177,7 @@ def processHeaderCore
     let env ← mkEmptyEnvironment
     let pos := inputCtx.fileMap.toPosition startPos
     pure (env, messages.add { fileName := inputCtx.fileName, data := toString e, pos := pos })
-  -- The heartbeats of this thread count from the end of the import (LINUX-2693): what the import allocated depends on
+  -- The heartbeats of this thread count from the end of the import: what the import allocated depends on
   -- every imported module, so a count that included it would change with any of them, read or not, and a kept module
   -- would replay a count a fresh compile does not print. A pool task, as the one that elaborates the commands, starts
   -- its own count at zero (`src/runtime/object.cpp`); this resets the importing thread, if the frontend goes on there.

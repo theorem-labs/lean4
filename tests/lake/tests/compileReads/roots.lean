@@ -3,8 +3,8 @@ import Lean.Util.ReadRecord
 /-!
 A compile's read record names the toolchain it ran from (`sysroot`, `libDir`), whose files the key holds by the
 toolchain's identity. They count as the toolchain only if their real paths are those of the toolchain Lake runs
-(`Lake.ReadInputs.ranFrom`): a record that claims another toolchain gives no key for what the compile observed under it
-(LINUX-2693). The record leaves out the observations under its toolchain that the toolchain's identity determines
+(`Lake.ReadInputs.ranFrom`): a record that claims another toolchain gives no key for what the compile observed under
+it. The record leaves out the observations under its toolchain that the toolchain's identity determines
 (`Lean.ReadRecord.filterEntries`) and names the directories it left them out under (`filtered`), so a record that
 left out observations under a directory that is not the toolchain Lake runs gives no key also when it holds nothing
 under it: the check is the record's, not an observation's. A record that names no `filtered` is taken to have left out

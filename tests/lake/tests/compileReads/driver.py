@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A compile is keyed only when its key determines every observation it made (LINUX-2693, layer 1, class 4).
+"""A compile is keyed only when its key determines every observation it made.
 
 The module `T.N` prints a value it reads at compile time; state 0 gives `a`, state 1 `b`. An observation outside what
 the key determines leaves the compile with no key, so the next build compiles `T.N` again; one the key determines
@@ -74,7 +74,7 @@ keeps it. Sub-cases, by how it reads:
              the library declares through `needs`; state 1 adds an unrelated declaration to `T.M` and changes nothing
              else, so the decision must keep `T.N`: NO GAP if the state-1 build kept it, RECOMPILED if it compiled it
              (a precision control: the declared file, in the read record and in `needs`, must not stop the keep)
-Rule rows (`rule_case`, c-seal's layer-1 cases), each one tree built twice, in both ways, with only the path the row
+Rule rows (`rule_case`, the layer-1 cases), each one tree built twice, in both ways, with only the path the row
 observes changed between the builds (`rule_change`): a no-key row's second build must compile `T.N` again, warn that
 the key does not determine the observation, naming the path, and print the value a fresh build prints, with no store
 entry of `T.N` and nothing of its outputs in the row's own Lake cache (NO KEY; KEYED OR PUBLISHED if it wrote

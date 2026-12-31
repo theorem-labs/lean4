@@ -54,7 +54,7 @@ extern "C" LEAN_EXPORT LEAN_ATTR_MALLOC lean_object * lean_alloc_small_object_co
     return o;
 }
 
-/* The usage recorder's heap (`lean --qtrace`/`--qcontrib`, LINUX-2693 and LINUX-4034's c-heartbeats): between
+/* The usage recorder's heap (`lean --qtrace`/`--qcontrib`, the heartbeat-equality check): between
    `lean_usage_heap_enter` and `lean_usage_heap_leave`, this thread's Lean objects, small and large,
    come from its theap of this heap instead of its default theap. The recorders allocate there and
    keep there what they record, so a compile with recording on hands its own objects the same
@@ -78,7 +78,7 @@ extern "C" LEAN_EXPORT LEAN_ATTR_MALLOC lean_object * lean_alloc_small_object_co
    forces the failure), `LEAN_USAGE_HEAP_SHARED_FALLBACK_TEST=1` puts the heap of a failed
    reservation in the compile's arenas, with recording on as usual: the behaviour this replaces, and
    `LEAN_USAGE_HEAP_COMPILE_HEAP_TEST=1` keeps the recorders on the compile's own heap, reserved or
-   not (`lean_usage_heap_enter` does nothing), as before LINUX-2693's heartbeat fix. */
+   not (`lean_usage_heap_enter` does nothing), as before the heartbeat fix. */
 static constexpr size_t usage_arena_size = size_t(64) << 30;
 static mi_heap_t * g_usage_heap = nullptr;
 static int g_usage_heap_failure = 0;
@@ -133,7 +133,7 @@ static mi_heap_t * usage_heap() {
 }
 
 /* `LEAN_USAGE_HEAP_COMPILE_HEAP_TEST=1`, a test switch read once at startup (see `src/library/usage_digest.cpp`): the
-   recorders stay on the compile's own heap, as they did before LINUX-2693's heartbeat fix. */
+   recorders stay on the compile's own heap, as they did before the heartbeat fix. */
 static bool const g_compile_heap_test = [] {
     char const * v = std::getenv("LEAN_USAGE_HEAP_COMPILE_HEAP_TEST");
     return v != nullptr && v[0] == '1' && v[1] == 0;

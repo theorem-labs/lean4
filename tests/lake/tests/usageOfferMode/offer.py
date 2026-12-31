@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The checks of `test.sh` (LINUX-2693, the offer level: `lean -o --qcontrib` without `--qtrace`). Each subcommand prints
+"""The checks of `test.sh` (the offer level: `lean -o --qcontrib` without `--qtrace`). Each subcommand prints
 what it read and exits 0 when the check holds, 1 when it does not, and 2 when it could not read what it checks (a missing
 or undecodable record, or no file to compare): the caller prints UNKNOWN for 2, never a pass.
 

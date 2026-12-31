@@ -2186,7 +2186,7 @@ structure ImportReadPolicy where
   pureReplay : Bool := false
   /-- Whether each entry is stored with its key (`KeyedEntry`), which a command computed when it added the entry, and
   every read is by key (`KeyedEntriesExtension.findEntries`): a read of key `k` depends only on the closure modules'
-  entries stored under `k`, from any module (PC-S3-entries). -/
+  entries stored under `k`, from any module. -/
   keyedEntries : Bool := false
   deriving Inhabited
 
@@ -2200,7 +2200,7 @@ A registration keeps relaxed read-policy flags (`declKeyed`, `namespaceKeyed`, `
 startup (`fixPersistentRegistration`): one the toolchain makes then, or a reviewed helper's, of which the toolchain's
 own code builds the entry key, the replay and every function an import runs; an exporter may be the registrant's. Any
 other gets the strict policy (`ImportReadPolicy.strict`), so that the import records a read of its imported entries,
-whatever its callback does with them (LINUX-2693).
+whatever its callback does with them.
 
 The private constructor is in the sealed-reader census's set S (every private declaration whose type ends in a mark), so
 a compile that names it is marked by its sealed reads (`Lean.sealedDataReaders`) and kept by no importer.
@@ -2325,7 +2325,7 @@ private def registerUsageDescriptorNative {α : Type} (idx : @& Nat) (kind : UIn
 /--
 A reader's refusal of a descriptor that is not the registered descriptor object of its state index (`refused`): a
 panic, `fallback` for the read, and a record of the refusal (`noteUsageRefused`), which the usage writer puts in the
-record's `sealedReads`, so that no compile that was refused a read is kept (LINUX-2693).
+record's `sealedReads`, so that no compile that was refused a read is kept.
 -/
 @[noinline] def refuseDescriptor {α : Type} (name : Name) (fallback : α) : α :=
   have : Inhabited α := ⟨fallback⟩
@@ -2337,7 +2337,7 @@ Whether a reader refuses `ext`: its guard is on (a full recording, or the offer 
 is not the descriptor object that registration made for its state index (`usageRegisteredDescriptor`). A copy
 (`{ ext with name := n }`, a replaced `mkInitial`, or one built with the private constructor) would have a reader read
 the state at the index under the copy's name, or run the copy's functions on it, and record what the copy says, which
-the usage cutoff would compare instead (LINUX-2693). Each public function that takes a descriptor and records a read of
+the usage cutoff would compare instead. Each public function that takes a descriptor and records a read of
 the state it indexes, reads or writes that state, or runs one of the descriptor's functions on it, refuses such a
 descriptor before it records or reads anything: the persistent and scoped kinds have their own `refused`
 (`PersistentEnvExtension.refused`, `ScopedEnvExtension.refused`), and the sealed-data census checks that every such
@@ -2527,7 +2527,7 @@ can keep data derived from them in a state whose `getState` records nothing, so 
 the extension's imported state here (`usageStateWrapper`), and of the closure's module list, as the entries come one
 array per closure module (`noteWrapperModules`).
 
-Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+Not inlined and not specialized: its body names a private state primitive, and a copy of it in a
 workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
 interpreter runs for reports it.
 -/
@@ -2544,7 +2544,7 @@ interpreter runs for reports it.
 Sets the extension state to the given value. See `AsyncMode` for details on how modifications from
 different environment branches are reconciled.
 
-Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+Not inlined and not specialized: its body names a private state primitive, and a copy of it in a
 workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
 interpreter runs for reports it.
 -/
@@ -2667,7 +2667,7 @@ def getGen (ext : EnvExtension σ) (env : Environment) : Nat :=
 
 end EnvExtension
 
-/-- The module whose initializers `runInitAttrs` is running, while it runs them (LINUX-2693): the registrar of an
+/-- The module whose initializers `runInitAttrs` is running, while it runs them: the registrar of an
 extension registered meanwhile (`extensionRegistrar?`). -/
 private builtin_initialize initializingModuleRef : IO.Ref (Option Name) ← IO.mkRef none
 
@@ -2969,7 +2969,7 @@ guard is off (no full recording and no offer level, `usageGuardEnabled`), or `ex
 (`usageDeclKeyedMember`), which only a registration the toolchain built every function of keeps, so that the state
 holds the module's own entries alone. Any other extension of
 the reader's type, a workspace's whose import callback puts imported entries in that state, is read through the
-recording `getState` instead (LINUX-2693). It allocates nothing.
+recording `getState` instead. It allocates nothing.
 -/
 @[inline] def localStatePrecise (ext : PersistentEnvExtension α β σ) : Bool :=
   !usageGuardEnabled usageGuardPrecise || usageDeclKeyed ext.toEnvExtension.idx
@@ -3166,7 +3166,7 @@ def findModuleEntries {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExten
 Adds the entry `b` to the extension's local state through its registered `addEntryFn`. Refuses a copy of the
 descriptor (`refused`), whose `addEntryFn` could pass the state's imported data on where no reader records it.
 
-Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+Not inlined and not specialized: its body names a private state primitive, and a copy of it in a
 workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
 interpreter runs for reports it.
 -/
@@ -3203,7 +3203,7 @@ private def getStateRaw {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExt
 /-- The refusal of `getState` on a keyed-entries extension (`ImportReadPolicy.keyedEntries`): such an extension's
 entries are read only by key (`KeyedEntriesExtension.findEntries`), and a read of the whole state would be recorded as
 no question describes it. A panic, `fallback` for the read, and a record of the refusal (`noteUsageRefused`), so that no
-compile that was refused a read is kept (PC-S3-entries). -/
+compile that was refused a read is kept. -/
 @[noinline] def refuseKeyedState {α : Type} (name : Name) (fallback : α) : α :=
   have : Inhabited α := ⟨fallback⟩
   noteUsageRefused name <| panic! s!"environment extension '{name}' holds keyed entries: read them by key \
@@ -3230,7 +3230,7 @@ The arrays of entries that the closure's modules export for `ext`, without the e
 of the extension's imported state (`usageStateWrapper`), whose `whole` answer is this list; the modules' positions and
 the number of modules without entries are not in it, so no read of the closure's module list is recorded.
 
-Not inlined and not specialized (LINUX-2693): its body names a private state primitive, which a copy in other code would
+Not inlined and not specialized: its body names a private state primitive, which a copy in other code would
 name too.
 -/
 @[noinline, nospecialize]
@@ -3246,7 +3246,7 @@ The local part of `ext`'s state for a precise declaration reader that looks up a
 (`TagDeclarationExtension.isTagged` and `tag`, `MapDeclarationExtension.find?`, `contains` and `insert`,
 `TagAttribute.hasTag`, `ParametricAttribute.getParamFromExt?`, `EnumAttributes.getValue`): read raw when the
 registration keeps the state to the module's own entries (`localStatePrecise`), and otherwise through the recording
-`getState`, which records a read of the extension's imported state (LINUX-2693). Not inlined and not specialized: it
+`getState`, which records a read of the extension's imported state. Not inlined and not specialized: it
 is an allowed reader of the sealed set (its raw branch), which no compile may copy, and the module-usage census's
 read-site inventory stops its walk here only while this value names the guard and both reads.
 -/
@@ -3260,7 +3260,7 @@ def getLocalState {α β σ : Type} [Inhabited σ] (ext : PersistentEnvExtension
 /--
 Set the current state of the given extension in the given environment.
 
-Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+Not inlined and not specialized: its body names a private state primitive, and a copy of it in a
 workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
 interpreter runs for reports it.
 -/
@@ -3290,7 +3290,7 @@ current state, which holds imported data when the registration says so, and can 
 records it, for instance into the local entries that a `SimplePersistentEnvExtension` exports; so this records a read
 of the extension's imported state (`recordStateRead`), as `getState` does.
 
-Not inlined and not specialized (LINUX-2693): its body names a private state primitive, and a copy of it in a
+Not inlined and not specialized: its body names a private state primitive, and a copy of it in a
 workspace's interpreted code would name that primitive in the copy, where the usage record of the module the
 interpreter runs for reports it.
 -/
@@ -3475,7 +3475,7 @@ here, once, by when this runs: they hold for a registration fixed while the tool
 workspace may call after that fixes its registration in a `builtin_initialize`, and what a caller of the helper, or
 whoever reaches the stored registration by its private name, can still choose is `k` alone. No function the import runs
 may come from `k` (`tests/elab/sealedDataCensus.lean`, check 9): `k` is the extension's name, a phase, a setting, or a
-function that only its exporter runs, over a state that holds no imported entry (LINUX-2693).
+function that only its exporter runs, over a state that holds no imported entry.
 
 Where `layout k` is `.sortedMap` the registrar sorts every view the extension exports, last, and a registration fixed
 while the toolchain initializes is certified as a sorted map (`PersistentEnvExtension.isSortedMap`); no other is.
@@ -3662,8 +3662,8 @@ def PersistentEnvExtension.exportedEntries {α β σ : Type} [Inhabited σ]
 User code inside the exporter still runs with all recorders active.
 
 A copy in the table of registered extensions is refused in the record alone, so that neither the module nor an importer
-is ever kept: the copy's exporter runs, and the module's files hold the entries that they hold when nothing is recorded
-(LINUX-2693). It raises no panic (`EnvExtension.refuseDescriptor`), as nothing is lost. -/
+is ever kept: the copy's exporter runs, and the module's files hold the entries that they hold when nothing is
+recorded. It raises no panic (`EnvExtension.refuseDescriptor`), as nothing is lost. -/
 @[noinline]
 def PersistentEnvExtension.exportedEntriesForOutput {α β σ : Type} [Inhabited σ]
     (ext : PersistentEnvExtension α β σ) (env : Environment) : OLeanEntries (Array α) :=
@@ -3679,7 +3679,7 @@ Compute extension entries for all levels at once by calling `exportEntriesFn` on
 Returns an `OLeanEntries` of arrays mapping extension names to their exported data.
 
 An extension in `exports` is not exported again: an exporter can return another array the second time, and the usage
-records describe the first (LINUX-2693). It is found by the address of its object: a copy has the same name and slot.
+records describe the first. It is found by the address of its object: a copy has the same name and slot.
 -/
 private def computeExtEntries (env : Environment) (exports : Array DoneExport := #[]) :
     IO (OLeanEntries (Array (Name × Array EnvExtensionEntry))) := do
@@ -3766,7 +3766,7 @@ private def writeModuleWith (env : Environment) (fname : System.FilePath) (write
   else
     saveModuleData fname env.mainModule (← mkModuleData env (extEntries? := some extEntries))
 
-/-- Writes the module's `.olean` files. Not inlined and not specialized (LINUX-2693): its body calls `mkIRData`, which
+/-- Writes the module's `.olean` files. Not inlined and not specialized: its body calls `mkIRData`, which
 reads the IR entries through a private native alias of a member of the sealed-reader set
 (`Lean.sealedDataReaders`), and a copy of it in other code would name that reader. -/
 @[noinline, nospecialize]
@@ -3874,7 +3874,7 @@ where
       -- The slot's policy holds for the registered object alone. A copy put in its place (`persistentEnvExtensionsRef`
       -- is public) runs functions of its own and may put the original back before the module is saved, so the import
       -- records the refusal before it runs one, which keeps no compile of the module, and reads the list and the state,
-      -- under the name registered for the slot (LINUX-2693).
+      -- under the name registered for the slot.
       -- the refusal whenever its guard is on, the offer level's compile too; the notes record only with reads on
       let cbEnv ← if !usageGuardEnabled usageGuardImportCallback then pure env else if extDescr.refused then do
           let name := (((← EnvExtension.envExtensionsRef.get)[extDescr.toEnvExtension.idx]?).map (·.name)).getD extDescr.name

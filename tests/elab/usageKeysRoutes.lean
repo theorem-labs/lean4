@@ -1,6 +1,6 @@
 import Lean
 /-!
-The public routes to a keyed index's state (LINUX-4034, R2). A finer key reads the simp set, the simprocs and grind's
+The public routes to a keyed index's state. A finer key reads the simp set, the simprocs and grind's
 theorems by the queries a reader makes, only through readers that are not public (the simp and grind tactics' own
 context), and the instance table through synthesis and `Meta.getGlobalInstancesByKey`, which hand back only what a
 recorded query returns (kind `keyed`); every other public declaration that hands back such a state reads it whole,
@@ -20,8 +20,8 @@ def plantedRoute : CoreM Meta.SimpTheorems := Meta.getSimpTheorems
 grind's and the instance table's routes below). -/
 def plantedSimpGrindField : Meta.Simp.SimpM Meta.Grind.ExtensionStateArray := pure #[]
 
-/-- The types whose values are grind's or the instance table's keyed state, which a library simproc does not make whole
-(LINUX-4034's architect, R1). -/
+/-- The types whose values are grind's or the instance table's keyed state, which a library simproc does not make
+whole. -/
 def grindInstTypes : List Name := [
   ``Meta.Grind.ExtensionState, ``Meta.Grind.ExtensionStateArray, ``Meta.Grind.Params, ``Meta.Grind.Theorems,
   ``Meta.Instances, ``Meta.InstanceEntry]
@@ -89,7 +89,7 @@ def listed : IO (Array (Name × String)) := do
   IO.println s!"unlisted routes: {unlisted.toList}"
   IO.println s!"listed names that are no route: {missing.toList}"
   IO.println s!"unknown kinds: {badKind.toList}"
-  -- The census of grind's and the instance table's routes (LINUX-4034's architect, R1): a library simproc runs in
+  -- The census of grind's and the instance table's routes: a library simproc runs in
   -- `SimpM` and makes only the simp family whole, so code there must reach grind's and the instance table's state only
   -- through a route that records its read (`whole`, `named`, `keyed`) or reads no imported state (`none`). A `field`
   -- hands on a state its holder has: it must name a holder of grind's running state (`grindHolders`). The planted

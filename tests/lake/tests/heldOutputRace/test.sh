@@ -6,8 +6,8 @@ source ../common.sh
 ./clean.sh
 
 # A step that changes a module's outputs or trace reads the trace again in the hold of the module's publication lock,
-# and acts only while it is still the trace that it decided from (items 38-40 of LINUX-2693's r24.1 / r25.9
-# comparison).
+# and acts only while it is still the trace that it decided
+# from.
 # Two workspaces require one path package (`two_workspaces`) and share its build directory. In each row the first build,
 # of source 1, is held at one step (`LAKE_TEST_HOLD_OUTPUT`, `holdOutputStep`), before it takes the module's publication
 # lock. The source changes, and the second build, with a Lake cache of its own and the artifact cache off, compiles

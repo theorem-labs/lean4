@@ -9,7 +9,7 @@ trap 'echo "STOPPED: case ${CASE:-?}, step ${step:-none}"' ERR
 # trace names, Lake would replay it, report success and hand other files to every importer. An old `.hash` file next to a
 # newer file hides that change in the same way. A copy that a full disk cuts short must fail the build.
 #
-# Taken over from sjawhar/lean4#59 (INFRA-10062) at 0354ebb7a256, for this Lake: its service is the fake reclient of
+# Taken over from sjawhar/lean4#59 at 0354ebb7a256, for this Lake: its service is the fake reclient of
 # ../remoteExec, and its cases `kept-copied`, `kept-compile` and `kept-service` are left out, because this Lake has no
 # `LAKE_KEPT_EXCLUDE` and no `kf` mark. Lake ends at each step that it makes on the watched files (DieAtStep.c), until a
 # build makes fewer steps.

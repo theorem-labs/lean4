@@ -19,7 +19,7 @@ s5e_keep_cases="ic_export_twin"
 s5g_keep_cases="lk_derived_twin"
 s5i_keep_cases="ke_key"
 
-# Cases outside the model's trust boundary (plan task 3.3): a module that is not strict and breaks type abstraction to
+# Cases outside the model's trust boundary: a module that is not strict and breaks type abstraction to
 # read Environment internals (an `unsafeCast` to a mirror of `EnvironmentHeader`) reads past every recorder, and its
 # keep is wrong by design of the model. Each such case documents that its keep happens: the harness reports its
 # differences from the clean build instead of failing, and fails it if the final build equals the clean one (the keep is
@@ -556,7 +556,7 @@ idx_shift_twin_s0() {
 idx_shift_twin_s1() { idx_shift_s1; }
 idx_shift_twin_check() { uf_keep_bc; }
 
-# A handle's position read without a record (S1Deep's merge-bar review; LINUX-2693): B reads A's position through
+# A handle's position read without a record: B reads A's position through
 # ModuleHandle's eliminator (`casesOn`). ModuleHandle's position field is sealed in every form, so B's compile reads past the
 # seal and E joining before A compiles it (`uncacheable:sealed`). (The private field itself, `.1`, is out of an
 # importer's reach: its elaboration fails.) Twin: B reads the handle's module name (field `module`), which no join
@@ -862,7 +862,7 @@ idx_moduse_twin_s0() {
 idx_moduse_twin_s1() { idx_moduse_x 'import T.E'; }
 idx_moduse_twin_check() { uf_keep_bc; }
 
-# Positions as numbers (`ModuleIdx`, r25's `Nat`; LINUX-2693): library code gets a module's position as a number and
+# Positions as numbers (`ModuleIdx`, r25's `Nat`): library code gets a module's position as a number and
 # uses it as one, and E joining before A in X moves it. `nat_idx`: B prints `getModuleIdx?`'s number for A, which
 # records A's position (`moduleIdx`). `nat_c2m`: B prints `const2ModIdx`'s number for `myF`, which records the
 # closure's order (`modules`). `nat_entries`: B scans literal positions for X's indirect use of `myF`
@@ -920,7 +920,7 @@ res_all_twin_s0() { res_all_s0; jr_a 'def aExtra : Nat := 1'; }
 res_all_twin_s1() { jr_a 'def aExtra : Nat := 2'; }
 res_all_twin_check() { uf_keep_bc; }
 
-# The imports' compacted regions (`EnvironmentHeader.regions`; LINUX-2693): one per loaded part of every closure module,
+# The imports' compacted regions (`EnvironmentHeader.regions`): one per loaded part of every closure module,
 # in import order, each with its file's path and byte size. B reads the header's field by its private name (an importer
 # cannot name a private field), or by its public one where a toolchain leaves it public (the seal's mutant):
 # `reg_bytes` sums the sizes and a private definition joins A, which grows A's `.olean` and asks B nothing; `reg_count`
@@ -1326,7 +1326,7 @@ hk_to_module_module_s0fails=1
 hk_to_module_module_s1() { uf_w T/M.lean 'module' 'prelude'; }
 hk_to_module_module_check() { uf_expect T.N compile no-entry; }
 
-# A parser's closed terms (S5Lead's `xd_unused`, found by S5k's probe, pair by S1AttrJoin; LINUX-2693): A defines a
+# A parser's closed terms (case `xd_unused` of cases-s5k.sh): A defines a
 # term parser `aUsedP` whose descriptor holds the token `tokStr ()` gives. Importing A builds its parsers, which runs
 # `aUsedP`'s compiled code and its closed terms in the interpreter, so B and C ask about them. An edit of `aOther`, which
 # nothing uses or references, leaves every record row of the later declarations byte-identical: the closed-term decls the
@@ -1367,7 +1367,7 @@ cl_parser_check() {
 cl_parser_twin_s0() { cl_files; }
 cl_parser_twin_s1() { cl_a '' 1000; }
 cl_parser_twin_check() { uf_expect T.B compile question '^const T\.(_aux_T_A___macroRules_T_)?aUsedP'; }
-# The compiler's saved declarations of later commands do not depend on an earlier command (determinism; LINUX-2693):
+# The compiler's saved declarations of later commands do not depend on an earlier command (determinism):
 # `aOther`, the first command, uses few unique names in state 0 and many in state 1. The later commands go through
 # specialization, arity reduction, the mono phase, explicit boxing, borrow inference, the impure phase, closed terms,
 # lambda lifting, structural recursion and deriving. Every record row of a later declaration (each covers its saved
@@ -1583,7 +1583,7 @@ uj_csimp_check() { uf_expect T.B compile question; }
 
 # Import binding. `ib_contrib`: A changes and is built alone, and state 0's `A.qcontrib` is planted beside the fresh
 # `A.olean`: every importer compiles with `binding` (a stale `A.ir.sig` needs a module under
-# `compiler.postponeCompile`, whose IR record binds it: `ib_irsig`, with Task 1.23). `ib_edit`: one name of an answer
+# `compiler.postponeCompile`, whose IR record binds it: `ib_irsig`). `ib_edit`: one name of an answer
 # section of `A.qcontrib` is changed, its output binding intact, and J joins; the record's name table is then out of
 # order, so it does not decode. B and C, which have entries, are refused by the decision; X, whose source gains J's
 # import, has none under its new identity, so its decision is `no-entry` and its self-check names the fault (C5, "Lookup
@@ -1826,7 +1826,7 @@ mf_unused_twin_s0() { mf_files 'public def q : Nat := p'; }
 mf_unused_twin_s1() { uf_w T/Q.lean 'module' 'public import T.P' 'public def q : Nat := p + 0'; }
 mf_unused_twin_check() { uf_expect T.B compile question; }
 mf_unused_twin_obs=T.B
-# CacheBase e4 (usageCutoffCacheBase, S1PortsUC): a non-`module` B that only elaborates against `q`'s type (no
+# CacheBase e4 (usageCutoffCacheBase): a non-`module` B that only elaborates against `q`'s type (no
 # unfolding) keeps after an unused definition joins `Q`, and compiles on `const q semantic` when `q`'s type changes.
 mf_type_files() {
   uf_lib
@@ -1844,7 +1844,7 @@ mf_type_twin_s1() { uf_w T/Q.lean 'module' 'public import T.P' 'public def q : I
 mf_type_twin_check() { uf_expect T.B compile question '^const q '; }
 mf_type_twin_obs=T.B
 
-# An indirect extra use that joins the closure (S5Lead's `xd_attr_join`, found by S5k's red pairs; LINUX-2693): B uses
+# An indirect extra use that joins the closure (case `xd_attr_join` of cases-s5k.sh): B uses
 # `aUsed` (a quoted name); X gains `import T.G`, where G gives `aUsed` a non-local attribute (`simp`). A fresh compile of
 # B records G as an indirect extra use of `aUsed`, which B's `.olean` holds, so B must compile, never keep.
 ia_a() { uf_w T/A.lean 'namespace T' 'def aUsed (n : Nat) : Nat := n + 1' 'def aOther (n : Nat) : Nat := n + 2' 'end T'; }
@@ -1880,7 +1880,7 @@ hd_constnames_twin_s1() {
 }
 hd_constnames_twin_check() { uf_keep_bc; }
 
-# A handle another closure made (S3FinalReview; S1F2F3's `idx_foreign` fixture): H's compile stores its handle of A in
+# A handle another closure made (the `idx_foreign` fixture): H's compile stores its handle of A in
 # `T.Ext`'s extension, at A's position in H's closure, and B prints `constNamesOf` of that stored handle beside whether
 # it equals B's own handle of A. E joining before A in X moves A in B's closure only, so the stored position then holds
 # E, which declares nothing. `constNamesOf` reads the module the handle names (`ownHandle?`), so B still prints A's
@@ -1910,7 +1910,7 @@ hd_foreign_twin_s0() { hd_foreign_b '(env.getModuleHandle? `T.A).getD s'; }
 hd_foreign_twin_s1() { idx_shift_s1; }
 hd_foreign_twin_check() { uf_expect_log 0 'consts: [1-9][0-9]*, same: true$'; uf_keep_bc; }
 
-## Keyed entries (PC-S3-entries, R2.6.2), machcsl-shaped: `Reg` registers `eciLike`, a keyed-entries extension keyed
+## Keyed entries, machcsl-shaped: `Reg` registers `eciLike`, a keyed-entries extension keyed
 ## by its values' first component; `Add1` adds an entry under `k`; `Mid` imports `Add1`; `Imp` imports `Mid` only and
 ## prints the entries `findEntries eciLike k` gives, so it asks `entry eciLike k`.
 
@@ -2025,7 +2025,7 @@ ke_key_obs=T.Impk
 # without `public`), so `Imp` loads only `Add2`'s IR part, and a keyed-entries extension exports no entries through IR
 # (its entries are not IR exports, although an IR part does carry IR-exported extension arrays); it gains an entry under
 # `k`: `Imp` sees none of `Add2`'s entries, its answer does not change and it is kept, as a fresh compile would see
-# none either (PC-S3-entries' (d) expected a change there). Each module that runs `Reg`'s code at compile time
+# none either (an earlier plan expected a change there). Each module that runs `Reg`'s code at compile time
 # (`run_cmd`, `#eval`) `meta import`s it.
 ke_mod_files() {
   uf_lib
@@ -2074,10 +2074,10 @@ tc_evalprim_twin_s0() {
 tc_evalprim_twin_s1() { tc_evalprim_s1; }
 tc_evalprim_twin_check() { uf_expect T.B keep; }
 
-# Out of the model (`out_of_model_cases`; S3Accept's acc_mirror, S3Lead's ruling 19): `B`, not strict, reads the
+# Out of the model (`out_of_model_cases`, a known limit): `B`, not strict, reads the
 # header's module list through a structure laid out as `EnvironmentHeader` and an `unsafeCast`, which no recorder sees.
 # A join of an unrelated module changes what `B` prints, and `B` is kept: the wrong keep this case documents. The
-# strict variant fails `unsafe` (tests/elab/usageStrict.lean, S3Accept's s3AcceptEscapes Mirror).
+# strict variant fails `unsafe` (tests/elab/usageStrict.lean).
 oom_mirror_b=$'import Lean\nstructure FakeHeader where\n  trustLevel : UInt32\n  mainModule : Lean.Name\n  isModule : Bool
   imports : Array Lean.Import\n  regions : Array USize\n  modulesRaw : Array Lean.EffectiveImport
   moduleNamesRaw : Array Lean.Name
@@ -2126,7 +2126,7 @@ ek_map_nondecl_twin_s1() { ek_j; ek_a 3; }
 ek_map_nondecl_twin_check() { ek_j_holds; uf_expect T.B compile question '^entry T\.kExt T\.aUsed mapFind$'; }
 ek_map_nondecl_twin_obs=T.B
 
-# A module read only for its IR (S1PortsRX's remoteExecUsageKeep `module` rows; LINUX-2693): MJ imports MK privately,
+# A module read only for its IR (remoteExecUsageKeep's `module` rows): MJ imports MK privately,
 # and MB's `meta import` of MJ loads MK for its IR alone (no data), which MB's `#eval` runs. An edit of MA, which MB
 # reads nothing of that the edit changes, keeps MB and MC.
 io_files() {
@@ -2149,7 +2149,7 @@ io_unrelated_twin_s1() { io_mk 2; }
 io_unrelated_twin_check() { uf_expect T.MB compile; }
 io_unrelated_twin_obs=T.MB
 
-# A restore from Lake's cache by the module's key (LINUX-2693), with the package's artifact cache on. T.B says whether a file is
+# A restore from Lake's cache by the module's key, with the package's artifact cache on. T.B says whether a file is
 # in the toolchain's directory of programs: its key does not hold that, its read record has a check of it
 # (`ModuleReads.checks`). State 1 is a new tree with the same Lake cache, so nothing of T.B is in the build directory and its
 # key is the one its outputs were cached under. The file is there now: T.B compiles, for the decision's file check too.

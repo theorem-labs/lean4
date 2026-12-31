@@ -820,7 +820,7 @@ def main : IO UInt32 := do
     let q : Question := {kind := .tables, selector := .loaded}
     discard <| w.addEntry (w.asking #[(q, ← w.answer q)])
     return w
-  -- the githash pair (task 1.5): a compile that read the githash compiles when only COMPILE.json's githash changes,
+  -- the githash pair: a compile that read the githash compiles when only COMPILE.json's githash changes,
   -- with the same compiler digest and identity; its twin that read no githash keeps
   expectRule failures "a githash reader, same githash" "keep" fun dir => do
     let w ← mkWorld dir

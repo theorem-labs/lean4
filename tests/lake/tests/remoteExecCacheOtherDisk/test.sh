@@ -3,8 +3,8 @@ source ../common.sh
 ./clean.sh
 source ../remoteExec/lazy.sh
 
-# A shared artifact cache on another file system than the checkout, or on one without hard links (item 18 of A12,
-# LINUX-2693). Lake gives a checkout the service's outputs from the cache by a hard link (`Cache.restoreServiceOutput`).
+# A shared artifact cache on another file system than the checkout, or on one without hard
+# links. Lake gives a checkout the service's outputs from the cache by a hard link (`Cache.restoreServiceOutput`).
 # Where the link fails, it must copy the entry, or go on with the file that it fetched, and not fail the build.
 
 if [ "$UNAME" != Linux ]; then

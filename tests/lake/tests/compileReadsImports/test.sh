@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# A compile-time read of an import's build output through the file layer is part of the importer's key (LINUX-2693,
-# layer 1, class 4; ported from seal-routes red cases r4c and r4b, dispatch://LINUX-2693/artifact/honest-cut-md@v2).
+# A compile-time read of an import's build output through the file layer is part of the importer's key
+# (ported from two red-team cases of the seal routes).
 # The decision answers questions about a handed import's `.olean` from its contribution record, not from its bytes, so
 # a read of those bytes that no question sees would escape it.
 #
 # `T.M` holds `theorem T.m1`; state 1 adds `theorem T.m2`, a name N does not use and no entry of an extension, so that a
-# Lake whose key leaves the read out keeps N (v5's cutoff recompiled N, the control included, when M added a `@[simp]`
+# Lake whose key leaves the read out keeps N (old cutoffs recompiled N, the control included, when M added a `@[simp]`
 # theorem). `T.N` imports `T.M` and prints a value it reads at compile time, from M's `.olean` in the first `LEAN_PATH`
 # entry (not through `findOLean`, whose search of the search path is an observation of its own, so that the read is the
 # case's one observation its key does not determine). The one tree of each case restores its artifacts into the build
@@ -30,7 +30,7 @@
 # Each case: fresh builds of states 0 and 1, each in a tree with a usage store of its own (they must differ, but for a
 # control), then one tree: state 0, the edit, state 1. Each build writes its decisions (`OUT.dec.jsonl`). Result:
 #   GAP         state 1 did not compile N (no `Built T.N`) and N's replayed value differs from the fresh state 1's
-#   NO GAP      state 1 recompiled N, which printed the fresh value, and (Verification v43, a read case) warned naming
+#   NO GAP      state 1 recompiled N, which printed the fresh value, and (a read case) warned naming
 #               M's `.olean` (r4s: the search for `Init`), wrote no usage store entry for N and published nothing of
 #               N's outputs to the tree's own Lake cache, the store included (else KEYED OR PUBLISHED)
 #   KEPT        the decision kept N, which printed the fresh value (a control's expected result)

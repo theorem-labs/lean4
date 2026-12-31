@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The two test hooks that hold a module's compile (LINUX-2693): `LAKE_TEST_HOLD_DIR`, which holds it before `lean`
+# The two test hooks that hold a module's compile: `LAKE_TEST_HOLD_DIR`, which holds it before `lean`
 # starts, and `LAKE_TEST_HOLD_AFTER` (passed to `lean` as `LEAN_TEST_HOLD_AFTER`), which holds it after it observes a
 # path. Both only wait, so neither can hide an observation:
 #   - the gate file of `LEAN_TEST_HOLD_AFTER` never appears in the read record, and the observation before the hold does

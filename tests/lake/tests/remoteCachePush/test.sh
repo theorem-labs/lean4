@@ -200,7 +200,7 @@ case_push_mismatch() {
   # its entry is dropped and recorded, the artifact is quarantined, and the push
   # succeeds. A local build then has no cached outputs to restore: it keeps the
   # module from the usage store, whose blobs are copies the hard link does not
-  # reach (task 1.16: the store is in the cache root, so a removed `.lake/build`
+  # reach (the store is in the cache root, so a removed `.lake/build`
   # keeps it), through a decision that restores the bytes the build wrote; with
   # the store's cutoff disabled, it compiles the target again.
   push_fresh
@@ -1097,7 +1097,7 @@ case_push_unpack_readonly() {
 }
 
 case_push_unmeasured() {
-  # A build whose Lean runtime cannot be measured (plan task 4.21) compiles every module and publishes nothing for
+  # A build whose Lean runtime cannot be measured compiles every module and publishes nothing for
   # them: no Lake cache mapping under their keys, no queue line, no `-o` entry and no indexed store entry. The runtime
   # is unmeasurable for a real reason: every `lean` the build runs preloads (`LD_PRELOAD`, which `LAKE_LEAN_ENV` hands
   # to the compiles and the probe) a library this case builds, whose constructor maps a `memfd`. That mapping matches no

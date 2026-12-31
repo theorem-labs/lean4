@@ -11,7 +11,7 @@
 #           setup file, which it reads in the compile's own stage directory: a compile that reads a handed path
 #           directly. That is a compile-time byte read of an import artifact, which Lake never keys
 #           (`Lake.ModuleReads.classify`:
-#           the key holds the import's answers to the compile's questions, not its bytes; S1 `fb5f54a5`), so the
+#           the key holds the import's answers to the compile's questions, not its bytes), so the
 #           importer fails closed: no key, compiled on every build. The reader fails the compile when it finds no entry
 #           for T.Dep, or no `.olean` in it
 #   api     (`Elab.inServer = true` in N's lean options, which a package may set) the docstring of T.g
@@ -56,8 +56,8 @@
 # (`allowed`).
 # The test fails unless every server/ir/sig run gives NO GAP, every keyed run RECOMPILED, the misnamed run INVALID with
 # the reader's message, and every KEYS-PARTS, KEYS-LEVEL, KEYS-KEYED and KEYS-UNKEYED line OK; it fails on an empty case
-# set. Control for KEYS-UNKEYED: the mutant `linux-2693/s1-mutant-import-read-keyed`, which keys such a read, keeps the
-# path importers.
+# set. Control for KEYS-UNKEYED: a mutant that keys such a read (commit 2a1516ebf540 on sjawhar/lean4) keeps the path
+# importers.
 : "${CASES=path-plain path-public path-meta path-all path-nonmodule path-misnamed api-plain api-public api-meta api-all api-trans api-transdirect spath-plain spath-trans leanir}"
 if [ -z "${CASES// /}" ]; then echo "KEYS-SUMMARY: FAIL: no case to run"; exit 2; fi
 # Lake's own keys only: every build turns the decision off for its workspace's store (`usage_cutoff_off` of common.sh:

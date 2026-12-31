@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# IdentityRedTeam's external-writer import identity matrix (LINUX-2693, Verification v44's c-seal): 183 cases, each a
+# The external-writer import identity matrix of a red-team report: 183 cases, each a
 # writer that changes an import artifact or a module's own output at one point of a build (`harness.py`), with the
 # artifact cache off, restoring and direct; every build decides through the usage store. `judge.py` judges the results against the
-# class report v3 gave each case at f5b06938e65e (`expected.tsv`): every `Defect` and `NO GAP` case must be NO GAP,
+# class the red-team report gave each case (`expected.tsv`): every `Defect` and `NO GAP` case must be NO GAP,
 # a GAP is allowed only in a `Boundary 2` case (an in-place edit while a compile reads the file), and none may be
 # INVALID (each case's own control, a fresh build, must behave as the harness requires). After a write into a restored
 # or relinked output Lake waits 0.2 s, so that no case is NO GAP only because Lake distrusts a recent change. One case has

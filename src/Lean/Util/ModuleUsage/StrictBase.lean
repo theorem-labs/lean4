@@ -103,7 +103,7 @@ private def makesCell (env : Environment) (c : Name) : Bool :=
 
 /-- Whether the action `initFn` of an `initialize`, through the definitions declared outside the toolchain that its
 body reaches, calls a toolchain constant that makes a mutable cell (`makesCell`): a cell its value hides in a
-closure (S3Accept's ClosureCell). A persistent extension's registration makes none. -/
+closure. A persistent extension's registration makes none. -/
 private def actionMakesCell (env : Environment) (initFn : Name) : Bool := Id.run do
   let mut todo := #[initFn]
   let mut seen : NameSet := {}

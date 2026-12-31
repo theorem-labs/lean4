@@ -1,5 +1,5 @@
 import Lean
-/-! The arrays an import callback gets (`PersistentEnvExtension.importCallbackInput`, LINUX-2693): one that is not
+/-! The arrays an import callback gets (`PersistentEnvExtension.importCallbackInput`): one that is not
 declared pure gets the non-empty per-module arrays alone, in import order, which is what the extension's `whole` answers
 for; a pure one gets one array per closure module, and so does a copy of any descriptor, which is not the registered
 object: code that copies one and pairs the arrays with the header's module names, as a grader does, must find array `i`

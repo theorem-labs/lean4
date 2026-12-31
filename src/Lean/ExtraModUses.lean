@@ -203,7 +203,7 @@ module use of each module it returns (`extraModUsesByChecks`), so that Lake comp
 changes. A recording reader: monomorphic, not inlined and not specialized, so that
 no other code, the toolchain's or a workspace's, gets a copy of the unrecorded read in it. `recordExtraModUseFromDecl`
 is generic and its callers specialize it, so a copy of that read in it would sit in the caller's own code, where the
-interpreter names the reader for the module it runs for (LINUX-2693).
+interpreter names the reader for the module it runs for.
 -/
 @[noinline, nospecialize] public def indirectExtraModUses (env : Environment) (declName : Name) :
     BaseIO (Array Name) := do

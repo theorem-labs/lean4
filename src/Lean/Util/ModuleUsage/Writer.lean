@@ -622,7 +622,7 @@ private def Closure.keyedEntryItemIn (c : Closure) (x : ExtInfo) (extName decl :
 
 /-- `entry` of keyed-entries extension `x` (`extName`) and key `decl` with field `providers`, as
 `KeyedEntriesExtension.findEntries` reads it: every closure module that holds entries under `decl`, in import order,
-each through the view `s` chooses (C1 row 4, PC-S3-entries); a key need not name any declaration. -/
+each through the view `s` chooses (C1 row 4); a key need not name any declaration. -/
 private def Closure.keyedEntriesAnswer (c : Closure) (s : Selector) (x : ExtInfo) (extName decl : Name) : Answered :=
     Id.run do
   let mut rows := #[]
@@ -979,8 +979,8 @@ registration's keyed reader (`ownEntriesByKey?`): one lookup, however many entri
 command adds one, as each definition does to the declaration ranges. Every declaration-keyed registration in Lean's
 tree has one. An extension without it, as every map that a package registers, has the unvouched marker for a local part,
 which equals nothing. Its exporter can be the package's and is not run for one: the reads of that run would come after
-the compile's snapshot of them (`ReadSnapshot`), and what it prints would be of a state that no output describes
-(LINUX-2693).
+the compile's snapshot of them (`ReadSnapshot`), and what it prints would be of a state that no output
+describes.
 
 The `sig` and `value` of a constant also take its own-table entries that `env` holds (`sigTableRows`): a later command
 can add or change them (`attribute [reducible] f`, an instance priority), and the command read those of `env`. They

@@ -98,7 +98,7 @@ func TestServiceRestoresAcrossCheckouts(t *testing.T) {
 	}
 
 	run(local, false)
-	// A service build takes no ordinary output (task 4.21), so one that may not compile refuses and restores nothing.
+	// A service build takes no ordinary output, so one that may not compile refuses and restores nothing.
 	out, err := c.run(t, localCache, true, []string{"LAKE_REMOTE_EXEC_FALLBACK=fail"}, "build", "--no-build", "+P.B")
 	nativeRouteExit(t, out, err, 3)
 	integrityAbsent(t, filepath.Join(localCache, artifact))

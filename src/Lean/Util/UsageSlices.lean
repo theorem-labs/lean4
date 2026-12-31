@@ -10,7 +10,7 @@ public import Init
 public section
 
 /-!
-The slice registry (`doc/dev/usage-trace.md`, C3's slice manifest): the slices of the question-traces plan whose code
+The slice registry (`doc/dev/usage-trace.md`, C3's slice manifest): the slices of the question traces whose code
 is in this binary. Each slice that changes `lean` registers itself with one line in the module that defines its
 recorders, `builtin_initialize registerUsageSlice `<slice>``, so the registry holds a slice exactly when its code is
 compiled in. `lean --usage-slices` prints it (`usageSlicesJson`), the toolchain build writes that output to

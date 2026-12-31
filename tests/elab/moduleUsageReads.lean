@@ -1,6 +1,6 @@
 import Lake
 /-!
-LINUX-2693: compile real non-module-system imports with question traces, check that each kind of imported read asks
+Compile real non-module-system imports with question traces, check that each kind of imported read asks
 its question (C1: a read by name asks `const … exact`, a fold `allConsts`, a header read `header`, a declaration entry
 `entry`, loaded module entries `modEntries`, a whole state `whole`, a scope `scope`, instance synthesis `inst`) and that
 every recorded answer is the one Lake computes from the providers' contribution records (its self-check, D8); check
@@ -295,7 +295,7 @@ run_cmd do
 "##
 
 /-- A workspace's `MapDeclarationExtension` of payloads: `mkMapDeclarationExtension` builds every function its relaxed
-flags vouch for (`fixPersistentRegistration`), so a workspace's registration keeps them (LINUX-2693). -/
+flags vouch for (`fixPersistentRegistration`), so a workspace's registration keeps them. -/
 def attrMap : String := r##"import Attr
 open Lean
 initialize payloadMapExt : MapDeclarationExtension Payload ← mkMapDeclarationExtension `payloadMapExt

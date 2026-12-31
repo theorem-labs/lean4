@@ -13,7 +13,7 @@ public import Lean.Meta.Tactic.Simp.Attr
 public import Lean.Meta.BinderNameHint
 import Lean.Meta.WHNF
 import Lean.Util.UsedByChecks
-import all Lean.Meta.Tactic.Simp.Types  -- the running simp set's raw reader, for the retrieval loops (LINUX-4034's seal)
+import all Lean.Meta.Tactic.Simp.Types  -- the running simp set's raw reader, for the retrieval loops (the simp set's seal)
 public import Lean.Meta.HasAssignableMVar
 public section
 namespace Lean.Meta.Simp
@@ -219,7 +219,7 @@ self-check of reads by key. Called once per retrieval, so the rewriting loop sta
 Remark: the parameter tag is used for creating trace messages. It is irrelevant otherwise.
 
 `usageTree` is the tree `s` is (`Lean.usageTreeId`: a simp set's `pre` or `post` trie, `0` for a set built in this
-module): the usage data records each index query with it (LINUX-4034).
+module): the usage data records each index query with it.
 -/
 def rewrite? (e : Expr) (s : SimpTheoremTree) (erased : PHashSet Origin) (tag : String) (rflOnly : Bool)
     (usageTree : UInt64 := 0) : SimpM (Option Result) := do

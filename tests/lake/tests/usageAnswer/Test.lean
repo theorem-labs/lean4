@@ -283,7 +283,7 @@ def views (failures : IO.Ref (Array String)) : IO Unit := do
       hasIR := true })
     "views: the IR-only import has no data"
 
-/-- Keyed entries (PC-S3-entries, R2.6.1): `entry ext k` with field `providers` (as `findEntries` asks it) over the
+/-- Keyed entries: `entry ext k` with field `providers` (as `findEntries` asks it) over the
 stored keys of several contributors' `entries`. -/
 def keyedEntries (failures : IO.Ref (Array String)) : IO Unit := do
   let qk := ask {kind := .entry, names := #[`ext, `k], field := .providers}

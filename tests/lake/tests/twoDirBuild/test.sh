@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Lean FRO. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
-# Task 1.12's two-directory control: the commit under test, already built at /scratch/src (build/release), is built a
+# The two-directory control: the commit under test, already built at /scratch/src (build/release), is built a
 # second time from a copy of its sources at another path, with another build directory, and the two toolchains'
 # `compilerDigest` must be one (src/CMakeLists.txt maps the source and build directories out of every compile,
 # `-ffile-prefix-map`). On a difference, `diff.py` lists each identity file whose normalized bytes differ, with the
@@ -50,7 +50,7 @@ fi
 "$B/bin/lean" --verify-toolchain
 echo "one digest from two build directories, and the second toolchain verifies"
 
-# Task 1.12's row "another compiler configuration" (the plan's two LLVM archives; the image has one C/C++ compiler): a
+# The row "another compiler configuration" (two LLVM archives; the image has one C/C++ compiler): a
 # build input chosen outside the source tree, here the C++ compiler's configuration, binds the toolchain through the
 # bytes it builds. The same sources, configured in a third build directory with one more C++ flag than the second build
 # (`LEAN_EXTRA_CXX_FLAGS=-fno-inline`), must build other bytes (else UNKNOWN: the configuration changed nothing) and

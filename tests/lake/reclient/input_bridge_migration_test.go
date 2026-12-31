@@ -541,7 +541,7 @@ func TestUnavailablePromotionNeverSendsTheImporter(t *testing.T) {
 }
 
 // A service build takes nothing that an ordinary build made, in the checkout or in the cache, because its key also holds
-// Lake's launcher and the runtime of the workers (task 4.21). It compiles both modules, and then restores its own outputs.
+// Lake's launcher and the runtime of the workers. It compiles both modules, and then restores its own outputs.
 func TestServiceRestoresVerifiedOrdinaryOutputs(t *testing.T) {
 	c := startCachePolicyCase(t)
 	seed, root := inputBridgeTree(t), inputBridgeTree(t)

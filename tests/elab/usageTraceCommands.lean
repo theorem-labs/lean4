@@ -1,5 +1,5 @@
 import Lean.Util.ModuleUsage.Contrib
-/-! Per-command attribution in the `.qtrace` record (task 1.2 of the question-traces plan): `lean --qtrace` on a
+/-! Per-command attribution in the `.qtrace` record: `lean --qtrace` on a
 module whose commands each read a different name of an imported module lists each name's questions under the command
 that read it, including a theorem whose proof elaborates asynchronously (`Elab.async`, on for a compile) and the read
 that a linter registered by the imported module makes in each command's asynchronous linter task, and no question

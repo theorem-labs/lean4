@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: a module that read past the seal, or opens a sealed one (`import all`, `Lean.sealedDataModules`), below a
+# A module that read past the seal, or opens a sealed one (`import all`, `Lean.sealedDataModules`), below a
 # private import. The compile of a `module` file does not load it, so its record is not in the closure that a decision looks
 # at, while an import's exported code can hold a read past the seal that shows neither a name nor a field. A decision that
 # would keep a `module` file looks at the record of every workspace module below it (`Lake.Usage.checkBelow`).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The shared store (C4, plan tasks 4.2 and 4.4): a build records its entries in a fake Cloud Storage bucket
+# The shared store (C4): a build records its entries in a fake Cloud Storage bucket
 # (`fake_cache.py`), with the writer's token only, and a build of an empty tree elsewhere keeps from them and says so.
 # The workspace is the question-trace demo's (`../../examples/usageDemo/states.sh`): the `module` files Demo.N, Demo.A
 # and Demo.B and the plain file Demo.C. Each verdict is read from the decision records (`LAKE_USAGE_DECISIONS`).

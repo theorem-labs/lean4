@@ -228,7 +228,7 @@ private def indexKeyClass? (type : Expr) (className : Name) : MetaM (Option Name
   | _ => return none
 
 /-- Return globals and locals instances that may unify with `type`. The instance table is read by key
-(`noteTreeKeyed`, LINUX-4034): the unification query `getUnifyIn` records, with metavariables (the outParams
+(`noteTreeKeyed`): the unification query `getUnifyIn` records, with metavariables (the outParams
 `synthInstance` replaced) as wildcards; the instances of the class, and of the alias the index keys `type` under when
 that differs (`indexKeyClass?`), are recorded too (`noteUsageInstance`), and their `inst` questions stand for the read
 by key (`classReads`). -/
@@ -284,7 +284,7 @@ def getInstances (type : Expr) : MetaM (Array Instance) := do
 
 /-- The global instances whose discrimination keys may unify with `type`, a class application under binders or not, for
 code that inspects the instance table without synthesis (`(← getGlobalInstancesIndex).getUnify type` returns the same
-entries). Erased instances stay in, as there. The table is read by key, as `getInstances` reads it (LINUX-4034): the
+entries). Erased instances stay in, as there. The table is read by key, as `getInstances` reads it: the
 unification query, `type`'s metavariables as wildcards, stands for the read, the entries it returns are recorded for
 the self-check of reads by key, and the class, with the alias the index keys `type` under when that differs
 (`indexKeyClass?`), is recorded, and its `inst` questions stand for the read by key (`classReads`). -/

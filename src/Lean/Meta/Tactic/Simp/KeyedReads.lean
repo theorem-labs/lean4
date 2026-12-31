@@ -10,7 +10,7 @@ import all Lean.ScopedEnvExtension  -- for the raw state reader of the getters b
 public section
 
 /-!
-The simp set and the simprocs read by key (LINUX-2693 Key 2), for the simp tactics' own context only
+The simp set and the simprocs read by key (the index keys), for the simp tactics' own context only
 (`Lean.Elab.Tactic.mkSimpContextByKey`). They sit in a module of their own: the raw state reader they need takes
 `import all Lean.ScopedEnvExtension`, which in `SimpTheorems` or `Simproc` would change how the compiler sees the stock
 getters there (`Simp.getSimprocs`), and so the heartbeats of code that names them.

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# LINUX-2693: output that an import callback writes while N imports M (a `dbgTrace` in a fold, a `panic!` on an entry
+# Output that an import callback writes while N imports M (a `dbgTrace` in a fold, a `panic!` on an entry
 # it does not expect, a message from a scoped extension's `finalizeImport`) is part of N's compile output, which Lake
 # replays for a kept N. Such a callback is the registrant's own code, so the import of an extension registered by a
 # workspace records a read of its imported entries, whatever the simple helpers' default policy says: an edit of the
-# entries compiles N again, and N's output is a fresh build's. The cases are the red-team lane RedChannels'
+# entries compiles N again, and N's output is a fresh build's. The cases are the red-team group RedChannels'
 # (RedChannels-01, -06), with a callback that starts printing and one that stops; each but the controls kept a stale N
-# on the first sealed-reads round (86e72731f7).
+# on an earlier form of the toolchain.
 #
 # The import of a simple extension only keeps its entries: the callback runs when the state is first needed. In the
 # cases marked ADDS, N adds an entry of its own (`addEntry`), so the callback runs, and prints, in the middle of N's

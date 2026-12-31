@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""judge.py LOG: judges IdentityRedTeam's replay (`harness.py`'s `IDENTITY-RESULT` lines in LOG) against the classes
-of `expected.tsv` (report v3's class of each case at f5b06938e65e, the usage cutoff dimension collapsed: the classes
+"""judge.py LOG: judges the red-team replay (`harness.py`'s `IDENTITY-RESULT` lines in LOG) against the classes
+of `expected.tsv` (the red-team report's class of each case, the usage cutoff dimension collapsed: the classes
 were the same with it off and on). Accepted when every expected case ran and no other did, none is INVALID, every
 `Defect` and `NO GAP` case is NO GAP, and a GAP is only in a `Boundary 2` case. A case is GAP when the harness says
-GAP, or, for a `promise-*` case, when its next build is GAP; and for the own-output cases of Verification v44's fourth
+GAP, or, for a `promise-*` case, when its next build is GAP; and for the own-output cases of the
 import-state case (a module's own output rewritten at rest, the artifact cache off, must be compiled, not replayed)
 unless `T.B` is Built, or Kept from the usage store (which restores the entry's bytes), in the build that judges it
 (its next build, for `promise-*`). Prints a line per class and a line per case that breaks the rule, then

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: `Lean.mintToolchainMark` returns a mark only while the toolchain itself initializes, so a workspace cannot
+# `Lean.mintToolchainMark` returns a mark only while the toolchain itself initializes, so a workspace cannot
 # mint one for a registration of its own (`ToolchainMark`). K's `initialize` asks for one and N prints whether it got
 # one, by three routes:
 #   initialize   K plain: its `initialize` runs when N imports it, after the frontend ended initialization

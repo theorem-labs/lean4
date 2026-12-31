@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The stored-hash check applies with the artifact cache off, and to a module's own outputs as to its imports
-# (LINUX-2693, Verification v44, fourth import-state case). With no artifact cache, a module whose trace is current is
+# The stored-hash check applies with the artifact cache off, and to a module's own outputs as to its
+# imports. With no artifact cache, a module whose trace is current is
 # replayed on the hashes its `.hash` files hold; its outputs stamp keeps (stat, hash) pairs, as git's index does, so
 # that an output rewritten at rest is read again, and its other bytes are never replayed: the module compiles. `T.C`
 # imports `T.B`, which imports `T.A`. A put-back writes the bytes of `T.B`'s `.olean` with one byte changed in the
@@ -11,7 +11,7 @@
 #                 one): the next build must not replay `T.B` on its trusted hash but compile it, or keep it from the
 #                 usage store (which restores the entry's bytes), and leave `B.olean` with the bytes it built (else GAP)
 #   ownfresh      the same, right after the build that compiled `T.B` (no stamp yet)
-#   semanticidle  IdentityRedTeam's `semantic-idle-off-0`: `T.B`'s `.olean` rewritten at rest, with its modification
+#   semanticidle  the red-team case `semantic-idle-off-0`: `T.B`'s `.olean` rewritten at rest, with its modification
 #                 time moved, by the `.olean` of another `T.B` (`def b : Nat := 7`) after a build of `T.B`; `T.C`
 #                 proves `b = 7` by `decide`. The next build of `T.C` must compile `T.B`, or keep it from the store,
 #                 and then fail at `T/C.lean`, as a fresh build does (else GAP: the build compiled `T.C` against the

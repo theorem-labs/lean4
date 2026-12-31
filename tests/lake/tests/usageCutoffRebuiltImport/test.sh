@@ -3,7 +3,7 @@
 # Released under Apache 2.0 license as described in the file LICENSE.
 
 # An import rebuilt in the same build as its importer leaves the importer with a key and a cache entry, so the next
-# build compiles nothing (LINUX-2693). T.B imports T.A and uses `a`. Build 0 has `a := 1`, build 1 `a := 2`, and build 2
+# build compiles nothing. T.B imports T.A and uses `a`. Build 0 has `a := 1`, build 1 `a := 2`, and build 2
 # `a := 1` again with a comment added at the end: A's source hash is new, so A compiles, to the bytes build 0 put in
 # Lake's cache, which are not the file in the build directory. B gets a comment too, so that it compiles (otherwise the
 # cache holds its outputs for build 0's inputs). Lake then makes the build directory's `.olean` a link to the cache's

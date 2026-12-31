@@ -798,7 +798,7 @@ func TestServiceCutoffArchiveExportsRestoreInOrdinaryMode(t *testing.T) {
 			fresh := writeCacheTestTree(t, archivePromotionPackage, files)
 			archivePromotionRun(t, c, fresh, false, nil, "cache", "add", mappings)
 			// The exports' keys bind the runtime that compiled them and Lake's launcher; an ordinary build keys under its
-			// own runtime, so it restores none of them and compiles each module itself, to the same bytes (task 4.21: one
+			// own runtime, so it restores none of them and compiles each module itself, to the same bytes (one
 			// tree never mixes the two; an accepted loss of remote reuse)
 			out, err := c.run(t, fresh, false, nil, "build", "-v", "+P.Root")
 			if err != nil {

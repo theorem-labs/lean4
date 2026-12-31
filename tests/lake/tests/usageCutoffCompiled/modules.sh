@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage decisions for `module` files (LINUX-2693 follow-up, the design's T1-T23), selected by usageCutoffModules
+# Usage decisions for `module` files, selected by usageCutoffModules
 # rather than all_cases. Every fixture is a `module` file unless its case says otherwise. Each case's state-1 build in
 # the cut tree is compared with a fresh build and with a clean build (`run_case`); its `_c_check` asserts which
 # modules compiled and which the decision kept, and its `_xfail_check`, if any, the one of those its named expected
@@ -221,7 +221,7 @@ md_t8_stmt_c_check() { md_built M && md_kept N && md_kept N2; }
 # Each proof is `decide +kernel`, which the elaborator hands to the kernel without unfolding the definitions it names.
 # The definitions are `noncomputable`, so they have no IR and an edit of their bodies leaves every `.ir` as it was: the
 # IR pins, which pin the `.ir` of each module whose IR the reader loads, cannot fire. The kernel's lookup of each
-# unfolded name is a by-name read, which the reader's record keeps whole for a `module` file (design R3.9; the level
+# unfolded name is a by-name read, which the reader's record keeps whole for a `module` file (the level
 # guard that once pinned the body's module whole is removed).
 
 # T9, a non-module reader (as usageCutoff's K/U/N): N loads U privately, K loaded U's exported level. An edit to U's

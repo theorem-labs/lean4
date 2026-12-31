@@ -1256,7 +1256,7 @@ environment, the measurement the build started when it began (`UsageContext.runt
 the build, per `lean` and environment, is the build's pin (`UsageContext.runtimes`), which every later call returns and
 every check of the build measures again (`Lake.commitCheckpoint`): a runtime replaced during the build fails the check,
 so nothing keyed by the old one commits. Both the compile identity (`usageToolchain`) and the module's key
-(`Module.recFetchPreSetup`, `ModulePreSetup.withRuntime`) take it, so they bind the same runtime (C3, plan task 4.21).
+(`Module.recFetchPreSetup`, `ModulePreSetup.withRuntime`) take it, so they bind the same runtime (C3).
 -/
 def localRuntimeDigest : JobM (Option Sha256) := do
   let lean ← getLean
@@ -1275,7 +1275,7 @@ def localRuntimeDigest : JobM (Option Sha256) := do
 
 /--
 Queues the Lake cache mapping of `mod`'s outputs (`publishAfterAdmission`), unless the Lean runtime cannot be measured
-(`localRuntimeDigest`): the key then binds no runtime, and nothing is published under it (plan task 4.21).
+(`localRuntimeDigest`): the key then binds no runtime, and nothing is published under it.
 -/
 def Module.publishMapping (mod : Module) (publish : IO Unit) : JobM Unit := do
   if (← localRuntimeDigest).isNone then return
@@ -1453,7 +1453,7 @@ def Module.recFetchPreSetup (mod : Module) : FetchM (Job ModulePreSetup) := ensu
     let traceNoRuntime ← getTrace
     let localNoRuntime := baseInputs.foldl (·.mix ·) ((BuildTrace.nil "local").mix extraDepJob.getTrace)
     -- The runtime the module's compile identity uses (C3): the key binds it too, for compiled and kept modules alike;
-    -- where it cannot be measured, the key matches nothing and the module publishes nothing (plan task 4.21)
+    -- where it cannot be measured, the key matches nothing and the module publishes nothing
     let runtime? := (← localRuntimeDigest).map (·.hex)
     if runtime?.isNone then
       logVerbose s!"{mod.name}: the Lean runtime cannot be measured (`lean --runtime-digest`), so its key matches no \
@@ -4676,7 +4676,7 @@ def linkCacheEntry (cache : Cache) (descr : ArtifactDescr) (file : FilePath) : J
   discard <| (removeFileIfExists tmp).toBaseIO
 
 /--
-Publishes a keep's outputs by input hash, as a compile's are (C4, task 1.14): each part the entry lists is checked on
+Publishes a keep's outputs by input hash, as a compile's are (C4): each part the entry lists is checked on
 disk against the SHA-256 the entry gives it (`parts`); then the parts are saved to Lake's cache
 (`Module.cacheOutputArtifacts`), and the outputs go to the write-back queue of the shared remote cache, if it is on, and
 to the local cache mapping, both with the keep's store and control generation `keep`, which a build under another
@@ -5187,8 +5187,8 @@ The entry of a fresh compile of `spec` whose outputs are the files `files` (each
 record is `keys` (the bytes its job read, as are the question trace `trace?` and the times `times?`), and whose
 contribution record is at `qcontrib`: each blob goes into the store's `cas/` now, and the entry
 to the build's list (`UsageContext.entries`), which the build's next checkpoint whose check passes writes. A Lean
-runtime that cannot be measured (`localRuntimeDigest`) writes neither: the entry's identity would bind no runtime (plan
-task 4.21), and the self-check does not look at the runtime.
+runtime that cannot be measured (`localRuntimeDigest`) writes neither: the entry's identity would bind no runtime, and
+the self-check does not look at the runtime.
 First the self-check (`Lake.Usage.SelfCheck`), which gives the closure's list that the entry names: a compile that
 loaded an import through the search path, whose closure's records do not bind, or that read an item no digest vouches
 for, writes no entry. With the question trace `trace?` (`UsageContext.fullTrace`) the recorded answers are compared
@@ -7817,7 +7817,7 @@ def Module.outputAtRest (mod : Module) (path : FilePath) (hash : Hash) (reads : 
 `Module.unchangedOutputs?`'s check of the outputs alone, where it cannot take the module (a `.hash` file is missing, or
 an output has one link): each output whose stat is not its stamp's line, or that is racily clean, is read again, and
 other bytes than the trace's are never left to the full path's restore, which takes an output that is its cache entry's
-link as it is (Verification v44's betweenown row): the entry leaves the cache, and the file is removed. An output with
+link as it is: the entry leaves the cache, and the file is removed. An output with
 no stamp line is left to that restore.
 -/
 def Module.dropRewrittenOutputs (mod : Module) (descrs : ModuleOutputDescrs) (stamp? : Option String) :
@@ -8978,7 +8978,7 @@ where
   -/
   trackOutputsIfEnabled (jobHash : Hash) arts : JobM ModuleOutputArtifacts := do
     if arts.untraced || arts.cacheSkipped then return arts
-    -- An unmeasured runtime publishes nothing (plan task 4.21): the `-o` file gets no entry
+    -- An unmeasured runtime publishes nothing: the `-o` file gets no entry
     if (← localRuntimeDigest).isNone then return arts
     let some ref ← Internal.getOutputsRef? mod.pkg | return arts
     let track : JobM ModuleOutputArtifacts := do

@@ -2,10 +2,10 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# The decision keeps a module across an unused edit of its import with the artifact cache on (LINUX-2693). T.B imports
+# The decision keeps a module across an unused edit of its import with the artifact cache on. T.B imports
 # T.A and uses `a`; T.A gets a declaration T.B does not use; the next build must keep T.B. Rows: the build service (the
 # fake) or a local build, each with the artifact cache off, on, and on with its artifacts restored into the build
-# directory (LAKE_RESTORE_ARTIFACTS). On v5 (86e72731f7) the service with the cache on and nothing restored kept nothing:
+# directory (LAKE_RESTORE_ARTIFACTS). Earlier the service with the cache on and nothing restored kept nothing:
 # T.A's import artifacts were the cache's files, and T.A's records were not beside them. Each row is KEPT (T.B's
 # decision keeps an entry, and T.B is not compiled) or NOT KEPT, with T.B's line of the second build and its decision.
 #

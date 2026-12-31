@@ -9,7 +9,7 @@ source ../common.sh
 # build of the same sources does. The control, in a second workspace with the same history: the edit of `X` alone
 # keeps `M`, so this test sees a keep where one is right.
 #
-# The same hole without a conflict (the form of INFRA-9656): the code of a module that `M` loads beside its exported
+# The same hole without a conflict: the code of a module that `M` loads beside its exported
 # part. `M` has `meta import T.Mid` and prints what `getModuleIdxFor?` gives for `Mid`'s private name `helper`; `Mid`
 # gains that private `helper`, which only `Mid`'s IR part lists. A clean build then prints `(some N)` where the earlier
 # build printed `none`, so `M` must be compiled again. The twin: `Mid` gains a private name `M` does not ask for, and

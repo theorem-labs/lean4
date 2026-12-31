@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The import loader's own search of the search path goes unrecorded, and only it (LINUX-2693, layer 1, c-seal's search
+# The import loader's own search of the search path goes unrecorded, and only it (the seal check's search
 # cases): its header phase ends after the loader's search and loads, once per process, so code that runs later and
 # searches the search path is recorded like any compile-time observation. Between the two builds of each case, the
 # package root `Zz` of a module `Zz.M` is created inside an existing `LEAN_PATH` entry (the workspace's library

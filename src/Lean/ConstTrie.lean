@@ -964,7 +964,7 @@ extension's registrar), without a record or a strict-mode report. A strict modul
 a strict-mode error of
 `kind` (`Lean.addDecl`), and a compile whose terms or interpreted code name or run one (`evalConst` by name included)
 writes it in its usage record (`sealedReads`, as `toolchainOnly.<name>`), so that Lake keeps neither it nor any
-importer (LINUX-2693).
+importer.
 -/
 public def toolchainOnlyPrimitives : Array (Name × Name × String) := #[
   (.anonymous, `IO.monoNanosNowUnobserved, "clock"),

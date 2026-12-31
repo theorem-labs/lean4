@@ -2,7 +2,7 @@
 Ends Lake at its DIE_AT_STEP-th step on files whose path contains DIE_IN. The steps are just before each removal, rename,
 link and opening to write, and just after each opening, when the file is still empty. With NO_LINKS set, links to such
 files fail, as between two disks. The processes that Lake starts inherit the library and are left alone.
-(From sjawhar/lean4#59, INFRA-10062.)
+(From sjawhar/lean4#59.)
 */
 #define _GNU_SOURCE
 #include <dlfcn.h>

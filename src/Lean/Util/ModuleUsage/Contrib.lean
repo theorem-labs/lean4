@@ -35,7 +35,7 @@ constant, 2 compiled name), the `semantic`, `exact`, `value` and `sig` digests, 
 digests, and `meta` as `Enc.bool`), `header` (a digest); and `byCommand`, per command that set any key, its index and
 its rows (section tag, view tag, names, words, `Enc.opt` of the new value's digest, `none` for a removal), in order of
 index and of row. No compile writes a `byCommand` row: the section stays in the format, empty, so that a record's bytes
-are the same whether or not its compile recorded its commands (LINUX-2693).
+are the same whether or not its compile recorded its commands.
 -/
 
 namespace Lean.ModuleUsage

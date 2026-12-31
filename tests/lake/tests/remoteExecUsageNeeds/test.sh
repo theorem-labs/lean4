@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A module that reads a file of its library's `needs` (LINUX-2693). The module's key holds the file's bytes and its compile
+# A module that reads a file of its library's `needs`. The module's key holds the file's bytes and its compile
 # identity does not, so its store entry must hold a check of the file, whichever route wrote the entry
 # (`Lake.ReadVerdict.checks`): without one, a decision after the file changed keeps the old outputs. T.R prints
 # `data/keyed.txt` and imports T.A, of which it uses nothing.

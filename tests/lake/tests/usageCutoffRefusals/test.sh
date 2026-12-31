@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The usage decision's refusals (LINUX-2693 step 2): a module whose store entry is missing a part or holds another
+# The usage decision's refusals: a module whose store entry is missing a part or holds another
 # module's, or whose trace has a flag, compiles again; so does one whose closure loses a module it names, or for which a
 # new declaration shadows a name it resolved, or which read data that changed through one of the paths the cases after
 # `rf_shadow` name (each is described in ../usageCutoffCompiled/reads.sh). A module whose import lost its contribution

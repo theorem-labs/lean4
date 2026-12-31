@@ -319,7 +319,7 @@ cat "$TEST/ro.out"
 test_exp "$rc" = 0
 no_match_text "Built Bc" "$TEST/ro.out"
 
-# --- runtime: the Lean runtime replaced within one Lake process (plan task 4.21), with the same paths and environment.
+# --- runtime: the Lean runtime replaced within one Lake process, with the same paths and environment.
 # The compiles load a copy of the system `libm.so.6` (R1) first on their `LD_LIBRARY_PATH`. While B's compile is held,
 # one byte of that copy the loader never reads is changed in place (R2). The build's final check measures the runtime
 # again: it fails naming the runtime, and nothing keyed by R1 after its last passing check stays: with R1 back, the next

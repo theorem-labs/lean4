@@ -3,7 +3,7 @@ source ../common.sh
 ./clean.sh
 source ../remoteExec/usage-cutoff.sh
 
-# LINUX-2693: a module's question records do not depend on the route that compiled it, so that the records the build
+# A module's question records do not depend on the route that compiled it, so that the records the build
 # service made and those a local compile made agree, and stores share them. The same compile through both routes
 # writes byte-equal records: its question trace (`.qtrace`, but for the compile identity, which names the launcher of a
 # service compile) and contribution record (`.qcontrib`), though Lake gives `lean` an absolute `LEAN_PATH` for a local
@@ -14,7 +14,7 @@ source ../remoteExec/usage-cutoff.sh
 #   routes   T.A and T.B built locally and through the (fake) build service: each module's `.olean` and records are equal.
 #   path     T.A compiled by hand with Lake's local arguments, once with an absolute `LEAN_PATH` and once with a
 #            relative one: the two `.qtrace` and `.qcontrib` are byte-equal.
-#   control  INFRA-9385's promotedreaders fixture, whose elaborator reads `LEAN_PATH`: its compile records other
+#   control  the promotedreaders fixture, whose elaborator reads `LEAN_PATH`: its compile records other
 #            lookups with a relative `LEAN_PATH` than with an absolute one, so the check of `path` sees a difference
 #            there (each record is faithful to its compile, and the two compiles differ in that input).
 OUT=.lake/build/lib/lean/T

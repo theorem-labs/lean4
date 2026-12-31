@@ -247,7 +247,7 @@ extra arguments recorded for each of them only makes sense for `e`. The simplifi
 candidates afresh when it revisits the rewritten expression.
 
 `usageTree` is the tree `s` is (`Lean.usageTreeId`: a simproc set's `pre` or `post` trie, `0` for a set built in this
-module): the usage data records each index query with it (LINUX-4034).
+module): the usage data records each index query with it.
 -/
 def simprocCore (post : Bool) (s : SimprocTree) (erased : PHashSet Name) (e : Expr) (usageTree : UInt64 := 0) :
     SimpM Step := do
@@ -370,7 +370,7 @@ def mkSimprocExt (name : Name := by exact decl_name%) (ref? : Option (IO.Ref Sim
   ModuleUsage.registerIndexedExtension { name }
   registerScopedEnvExtension {
     name          := name
-    -- the tag the usage data records this set's queries with, kept by every update of the state (LINUX-4034)
+    -- the tag the usage data records this set's queries with, kept by every update of the state
     mkInitial     :=
       if let some ref := ref? then
         return { (← ref.get) with usageTree := usageTreeTag name }

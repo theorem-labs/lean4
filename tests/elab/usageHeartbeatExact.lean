@@ -1,15 +1,15 @@
 import Lean
 
 /-!
-Usage recording leaves each command's heartbeats as they are (LINUX-2693's heartbeat-equality case, LINUX-4034's
-c-heartbeats). Each file of `files` is compiled with `LEAN_HEARTBEAT_REPORT=1` and `-DElab.async=false`, three times
+Usage recording leaves each command's heartbeats as they are (the heartbeat-equality
+check). Each file of `files` is compiled with `LEAN_HEARTBEAT_REPORT=1` and `-DElab.async=false`, three times
 with usage recording off and three times with it on (the question-trace flags `--qtrace`, `--qcontrib`, `--qtimes`).
 For every command whose `.hbreport` row is the same
 in each side's three compiles, the two sides' rows must be the same; a row that differs there is compiled until each
-side has twelve compiles and judged as c-heartbeats judges it (`differing`), so a command with two values in repeated
-compiles cannot fail by landing on one value in each side's first three. Each of these files had commands that made
-more or fewer heartbeats with recording on while the recorders allocated on the compile's own heap and kept references
-to its objects.
+side has twelve compiles and judged as the heartbeat-equality check judges it (`differing`), so a command with two
+values in repeated compiles cannot fail by landing on one value in each side's first three. Each of these files had
+commands that made more or fewer heartbeats with recording on while the recorders allocated on the compile's own heap
+and kept references to its objects.
 
 The plant: with `LEAN_USAGE_HB_PLANT=1`, every recorded read allocates one counted object more. At least one command
 that is the same in the three compiles without recording must then differ, so this comparison can fail.
@@ -23,15 +23,15 @@ kernel refuses) with recording on: no recorder runs, so every command that is th
 the same as with recording off and the reservation refused alike (without the reservation the compile's heap gets
 another address space, which moves address-sensitive commands such as `simprocEval3.lean` 23:0 by itself). Beside it
 runs the heap-only arm, the test-only `LEAN_USAGE_HEAP_SHARED_FALLBACK_TEST=1`, which keeps today's recorders running in
-the compile's arenas after the refusal: c-seal reports that arm with no required outcome, so its count of commands
-that c-heartbeats' rule fails, the probe's control rows apart, is a `measurement:` line, whose value the comparison of
-this test's output leaves out (`normalize_measurements`).
+the compile's arenas after the refusal: that arm is reported with no required outcome, so its count of commands that
+the heartbeat-equality check's rule fails, the probe's control rows apart, is a `measurement:` line, whose value the
+comparison of this test's output leaves out (`normalize_measurements`).
 
 The third half is the required control: the test-only `LEAN_USAGE_HEAP_COMPILE_HEAP_TEST=1` makes the recorders work as
-they did before LINUX-2693's heartbeat fix (on the compile's heap, keeping its objects and the values they hand back by
+they did before the heartbeat fix (on the compile's heap, keeping its objects and the values they hand back by
 reference). Each of its two arms, the switch alone and the switch on the shared fallback of a refused reservation, must
 change no command with recording off, and, set on both sides, must make recording on fail at least ten commands of
-`compileHeapFiles` by c-heartbeats' rule.
+`compileHeapFiles` by the heartbeat-equality check's rule.
 -/
 
 open Lean
@@ -88,21 +88,21 @@ def twiceMedian (xs : List Nat) : Int :=
   let n := s.size
   if n % 2 == 0 then ((s[n / 2 - 1]! + s[n / 2]! : Nat) : Int) else 2 * (s[n / 2]! : Int)
 
-/-- c-heartbeats' judgement of a command from its values with recording off, `xs`, and in the other setting, `ys`, both
-non-empty: whether it fails. Where each side is constant (an exact command) it fails if the two values differ; otherwise
-(a noisy command) if `d`, the median of `ys` minus the median of `xs`, exceeds its bound either way: the larger of twice
-the range of `xs` and 1 heartbeat. -/
+/-- The heartbeat-equality check's judgement of a command from its values with recording off, `xs`, and in the other
+setting, `ys`, both non-empty: whether it fails. Where each side is constant (an exact command) it fails if the two
+values differ; otherwise (a noisy command) if `d`, the median of `ys` minus the median of `xs`, exceeds its bound either
+way: the larger of twice the range of `xs` and 1 heartbeat. -/
 def fails (xs ys : List Nat) : Bool :=
   if xs.all (· == xs.head!) && ys.all (· == ys.head!) then xs.head! != ys.head!
   else
     let spread := xs.foldl max 0 - xs.foldl min xs.head!
     (twiceMedian ys - twiceMedian xs).natAbs > 2 * max (2 * spread) 1
 
-/-- The commands that differ between two settings of one file, judged as c-heartbeats judges them, each with its key
-and named with its values and `side`, the second setting's name. `as` and `bs` are compiles of the two settings
-(recording off first), and `a i` and `b i` make the `i`th compile of each. A command that is the same in each side's
-compiles of `as` and `bs` but differs between them is compiled until each side has twelve compiles: it fails if each
-side stays constant through all twelve, and where a side varies it is judged as a noisy command (`fails`), on
+/-- The commands that differ between two settings of one file, judged as the heartbeat-equality check judges them, each
+with its key and named with its values and `side`, the second setting's name. `as` and `bs` are compiles of the two
+settings (recording off first), and `a i` and `b i` make the `i`th compile of each. A command that is the same in each
+side's compiles of `as` and `bs` but differs between them is compiled until each side has twelve compiles: it fails if
+each side stays constant through all twelve, and where a side varies it is judged as a noisy command (`fails`), on
 twenty-four compiles a side if it exceeds its bound at twelve. A command with two values in repeated compiles, which
 address-sensitive work gives (`simprocEval3.lean`), can land on one value in each side's first three compiles. Only the
 commands whose key `judged` accepts are judged. -/
@@ -241,12 +241,12 @@ def refusedFiles : List String := ["simprocEval3.lean", "heartbeatReportProbe.le
   IO.println s!"measurement: usageHeartbeatExact.heapOnlyFails {heapOnly.size} {cmds}"
 
 /-- For the compile-heap switch (`LEAN_USAGE_HEAP_COMPILE_HEAP_TEST=1`, tests only), which makes the recorders work as
-before LINUX-2693's heartbeat fix: a file of simp's reads, and the probe. -/
+before the heartbeat fix: a file of simp's reads, and the probe. -/
 def compileHeapFiles : List String := ["simpSInt.lean", "heartbeatReportProbe.lean"]
 
 /-- An arm of the heartbeat control over `compileHeapFiles`: `arm`, environment variables that `base` holds too. The
 commands that `arm` changes against `base`, both with recording off, and the number of commands that recording on fails
-by c-heartbeats' rule under `arm`, the probe's control rows apart. -/
+by the heartbeat-equality check's rule under `arm`, the probe's control rows apart. -/
 def armCheck (base arm : Array (String × Option String)) : IO (Array String × Nat) := do
   let mut offDiffer : Array String := #[]
   let mut moved := 0

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Each runtime primitive that observes the file system or the machine's state records its observation in the read
-record (`lean --reads=file`, `Lean.ReadRecord`) under an operation Lake classes (LINUX-2693, blocking findings 8 and 9,
-the architect's item 2, and the smaller findings on `dlopen` and on listings).
+"""Each runtime primitive that observes the file system or the
+machine's state records its observation in the read record
+(`lean --reads=file`, `Lean.ReadRecord`) under an operation Lake classes.
 
 Each case compiles a file `P.lean` whose `#eval` calls one primitive, in a directory of its own, with every observation
 written (`LEAN_READ_RECORD_FULL=1`), and checks the record for the entry the primitive must make (`want`). Its control

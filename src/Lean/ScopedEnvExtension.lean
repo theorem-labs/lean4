@@ -208,7 +208,7 @@ structure ScopedEnvExtension (α : Type) (β : Type) (σ : Type) where
 
 /-- Whether a reader refuses `ext`: its guard is on (`usageGuardEnabled`), and `ext` is not the scoped descriptor object
 that registration made for its state index (`EnvExtension.refused`). A copy with its `descr` replaced would run the
-copy's functions on the extension's state, whose imported data a read of its own descriptor records (LINUX-2693). -/
+copy's functions on the extension's state, whose imported data a read of its own descriptor records. -/
 @[inline] def ScopedEnvExtension.refused (ext : ScopedEnvExtension α β σ) : Bool :=
   usageGuardEnabled usageGuardScoped && !usageRegisteredDescriptor ext.ext.toEnvExtension.idx 2 ext
 
@@ -237,7 +237,7 @@ unsafe def fixScopedRegistrationUnsafe {κ α β σ : Type} (build : κ → Scop
       -- A policy the caller passes is merged onto the helper's default: the extension keeps `scoped` whatever else it
       -- asks for, since `activateScoped` records a read of each activated scope and the usage writer writes the scope's
       -- rows only for a scoped policy (`ModuleUsage.ownReadDigests`), so a policy without it, `{ pureReplay := true }`
-      -- say, made every scope read digest no rows (LINUX-2693).
+      -- say, made every scope read digest no rows.
       usagePolicy := { usagePolicy with «scoped» := true }
       -- exportEntriesFn traverses only newEntries; exportEntry? receives no imported sigma.
       exportStateImports := false
@@ -404,7 +404,7 @@ readers, which `import all` this file, may call it: `getReducibilityStatusCore`'
 `Meta.isInstanceCore`, `Meta.getInstancePriority?`, `Meta.getInstanceAttrKind?` and `Meta.SynthInstance.getInstances`,
 and the readers by key (`Meta.SimpExtension.getTheoremsByKey`, `Meta.Simp.getSimprocsByKey`,
 `Meta.Grind.Extension.getStateByKey`), which record their read (`noteTreeKeyed`) and whose queries of the state the
-usage data records instead (LINUX-4034).
+usage data records instead.
 -/
 private def ScopedEnvExtension.getStateRaw [Inhabited σ] (ext : ScopedEnvExtension α β σ)
     (env : Environment) (asyncMode := ext.ext.toEnvExtension.asyncMode)
@@ -494,7 +494,7 @@ structure SimpleScopedEnvExtension.Descr (α : Type) (σ : Type) where
 /-- The scoped extension that a simple one is (`registerSimpleScopedEnvExtensionWithPolicy`), with its read policy. Its
 import adds the global entries when the state is first read, unless `importGlobals?` makes the state at import. The later
 time changes no record: the import records what it hands the callback (`importCallbackInput`), the function is pure, and
-who reads the state records the read (LINUX-2693). -/
+who reads the state records the read. -/
 def SimpleScopedEnvExtension.Descr.toScoped (descr : SimpleScopedEnvExtension.Descr α σ)
     (usagePolicy : ImportReadPolicy := { «scoped» := true }) : ScopedEnvExtension.Registration α α σ :=
   let coreDescr : ScopedEnvExtension.Descr α α σ := {
@@ -588,7 +588,7 @@ When a module is exported, `summarize` summarizes the global entries it exports 
 summaries are stored by a separate persistent extension. On import, `addImported` adds the global entries of all imported
 modules to the initial state, given in module order, each with its entries and its summary (`none` for modules without
 global entries). It must build the state that adding the entries one by one builds: whoever reads the state records what
-it reads of the entries, and nothing records the summaries (LINUX-2693).
+it reads of the entries, and nothing records the summaries.
 -/
 @[implemented_by fixScopedRegistrationWithSummariesUnsafe]
 opaque fixScopedRegistrationWithSummaries {κ α σ ι : Type}

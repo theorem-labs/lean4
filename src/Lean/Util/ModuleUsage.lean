@@ -1505,7 +1505,7 @@ private def isRawStateEliminator (env : Environment) (c : Name) : Bool :=
 
 /--
 Whether naming `c` takes apart a structure that holds raw extension states (`holdsRawStates`), and so extracts its
-fields, the raw-state ones included, with no record (LINUX-2693): `c` is one of the structure's eliminators or no-confusion
+fields, the raw-state ones included, with no record: `c` is one of the structure's eliminators or no-confusion
 principles (`rec`, `recOn`, `casesOn`, `brecOn`, `below`, `binductionOn`, `ibelow`, `noConfusion`, `noConfusionType`),
 or a matcher (`match_<n>`, the compiled form of `match` and of anonymous-constructor patterns) whose value applies one.
 The fields' projection functions are members of S (`Lean.sealedDataReaders`), and a raw projection is
@@ -1630,8 +1630,8 @@ module behind a private import (`Lake.Usage.Closure.ofSetup`); and, as `extern.<
 contains; and, as `toolchainOnly.<c>`, each toolchain-only primitive of those sets (`Lean.toolchainOnlyPrimitives`: it
 reads or hides reads past every record). Sorted. A reader the compile only found by name (its by-name reads, `found`) is
 no sealed read: finding it reads its declaration, not import data, and every path that runs a declaration found by name
-puts it in `used` (the interpreter records each declaration it resolves, `evalConst`'s included, `recordUsedName`;
-LINUX-2693). Nor is the use of a specialization that a reader made: the compiler names one after the
+puts it in `used` (the interpreter records each declaration it resolves, `evalConst`'s included,
+`recordUsedName`). Nor is the use of a specialization that a reader made: the compiler names one after the
 declaration that needed it first and gives it to every later module that needs the same, so its owner says nothing about
 what it reads, and judged by its code it counts as the module's own copy would if none were ready. (No copy holds the
 body of a reviewed reader: the census's check 6.) Only where the import carries no code for it does its owner count. A

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The collector identity's permission rows (plan task 4.14), through a shared store and the identity's real bindings:
+# The collector identity's permission rows, through a shared store and the identity's real bindings:
 # a collection creates a mark under `usage/v1/gc/unreferenced/`, a second collection reads it and keeps it, and a
 # collection after the blob is referenced again removes it; the identity lists `cas/` and reads `idx/` and
 # `manifests/`. Controls: the identity's write of an entry under `cas/`, of an index under `idx/`, and of anything under

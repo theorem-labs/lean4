@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lake's own usage-store defaults (`Lake.remoteCacheSettings`, plan task 4.20): with `LAKE_REMOTE_CACHE` and
+# Lake's own usage-store defaults (`Lake.remoteCacheSettings`): with `LAKE_REMOTE_CACHE` and
 # `LAKE_CONFIG` unset and both `lake-usage.toml` and `storage-token.sh` of the build service's settings directory passing
 # Lake's trust check, Lake takes the remote cache `lake-usage`, that configuration (read through the descriptor it
 # checked) and that token script (unless `LAKE_CACHE_TOKEN_CMD` is set); else today's values, and when a settings file

@@ -4,7 +4,7 @@ source ../common.sh
 source ../remoteExec/usage-cutoff.sh
 source ../remoteExec/usage-keep.sh
 
-# LINUX-2693: the question records of a module that Lake takes from the build service (`.qtrace`, `.qcontrib`, C2)
+# The question records of a module that Lake takes from the build service (`.qtrace`, `.qcontrib`, C2)
 # come with its outputs, and its compile's entry goes to the local usage store (C4), so that a decision reads only that
 # store: no decision fetches anything from the service, and a keep needs no service.
 #

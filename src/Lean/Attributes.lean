@@ -179,7 +179,7 @@ structure TagAttribute where
   deriving Inhabited
 
 /-- `registerTagAttribute`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every
-function its read policy vouches for is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+function its read policy vouches for is the toolchain's code, whoever calls the helper. -/
 private builtin_initialize tagAttributeRegistration :
     FixedRegistration (Name × EnvExtension.AsyncMode × Bool) (PersistentEnvExtension Name Name NameSet) ←
   fixPersistentRegistration (α := Name) (β := Name) (σ := NameSet) fun (ref, asyncMode, logWrites) =>
@@ -287,7 +287,7 @@ structure ParametricAttributeImpl (α : Type) extends AttributeImplCore where
 /-- `registerParametricAttributeExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`)
 at `EnvExtensionEntry`, as an initializer's value cannot be a function of the parameter type. It takes the registrant's
 `filterExport`, which runs when a module's data is written, on the module's own entries, and never at an import, which
-builds an empty state (LINUX-2693). -/
+builds an empty state. -/
 private builtin_initialize parametricAttributeRegistration :
     FixedRegistration (Name × Bool × (Environment → Name → EnvExtensionEntry → Bool) × Bool)
       (PersistentEnvExtension (Name × EnvExtensionEntry) (Name × EnvExtensionEntry)

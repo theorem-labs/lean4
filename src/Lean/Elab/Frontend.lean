@@ -442,7 +442,7 @@ def runFrontend
   let strictOpts := setup?.elim opts fun s => opts.mergeBy (fun _ _ hOpt => hOpt) s.options.toOptions
   let strict := ModuleUsage.Strict.enabled strictOpts
   let recording := records || strict
-  -- The offer level (LINUX-2693): a contribution record without a question trace (`--qcontrib` without `--qtrace`, and
+  -- The offer level: a contribution record without a question trace (`--qcontrib` without `--qtrace`, and
   -- not strict) records the seal inputs and guards the readers as a full recording does (`enableSealInputs`), so that
   -- the record and the `.olean` are a full recording's, and runs no read collector.
   let full := strict || (oleanFileName?.isSome && qtraceFileName?.isSome)
@@ -518,7 +518,7 @@ def runFrontend
       -- `Language.Lean.process` (taken when the loaded header doesn't match the new file's
       -- imports) calls `importModules`, which in turn requires the flag to be set. Restore it.
       unsafe enableInitializersExecution
-      -- As after an import (`Elab.processHeaderCore`), this thread's heartbeats count from here (LINUX-2693).
+      -- As after an import (`Elab.processHeaderCore`), this thread's heartbeats count from here.
       IO.setNumHeartbeats 0
     return snap
   let processor := Language.Lean.process
@@ -620,7 +620,7 @@ def runFrontend
         -- the contribution record's rows, whose `moduleDigest` the `.olean` carries. Complete only if the seal inputs
         -- were recorded from before the imports loaded, and this process ran every command: the commands an
         -- `--incr-load` snapshot gives ran their interpreter, their `addDecl` calls and their refused reads in the
-        -- process that saved it, so the seal inputs miss them (LINUX-2693)
+        -- process that saved it, so the seal inputs miss them
         let sealInputs := (← sealInputsEnabled) && (← usageGuardsRequested)
         let contrib? := if records then
             some <| ModuleUsage.Contrib.ofEnvironment written {

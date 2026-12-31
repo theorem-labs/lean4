@@ -1,5 +1,5 @@
-# The case harness of usageCutoffExtPolicy and usageCutoffImportOutput (LINUX-2693), after the drivers of the red-team
-# lanes RedChannels and extstate. A test defines, then sources this file:
+# The case harness of usageCutoffExtPolicy and usageCutoffImportOutput, after the drivers of the red-team
+# groups RedChannels and extstate. A test defines, then sources this file:
 #   CASES             the cases to run, in order
 #   mk DIR CASE       the package of CASE at state 0 in DIR: library T, root T (T.lean imports T.N)
 #   edit DIR CASE     turns DIR, the package at state 0, into state 1 in place; it edits only modules N imports

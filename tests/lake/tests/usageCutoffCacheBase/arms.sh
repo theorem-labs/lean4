@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# arms.sh ROUTE: LINUX-2390's arms A and B through one route (`test.sh` runs both). Arm B compiles its base; arm A is a
+# arms.sh ROUTE: the arms A and B through one route (`test.sh` runs both). Arm B compiles its base; arm A is a
 # fresh tree of the same sources whose base is restored wholly from a cache: through `service`, the build service's
 # action cache (the fake service of the remoteExec tests); through `cache`, Lake's own artifact cache
 # (`LAKE_ARTIFACT_CACHE`, `LAKE_RESTORE_ARTIFACTS`), as a pod restores. Each arm then takes the same five edits. After

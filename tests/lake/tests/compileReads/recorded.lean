@@ -1,6 +1,6 @@
 import Lake.Build.ModuleReads
 /-!
-A read record that says its observations were not recorded (`"recorded": false`) is not a key (LINUX-2693, round 1):
+A read record that says its observations were not recorded (`"recorded": false`) is not a key:
 Lake never writes one, and a module whose record is not known gets a trace no other build computes, so neither its
 cache entry nor its outputs entry is published under a stable key. Checked: such a record is not known, and its trace
 (`ModuleReads.trace?`) differs from one call to the next. The control: the same record that says it was recorded is

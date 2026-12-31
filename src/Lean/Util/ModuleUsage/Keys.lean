@@ -8,7 +8,7 @@ public import Lean.Util.ModuleUsage.Trace
 public section
 
 /-!
-A compile's key record, the `.qkeys` file (`lean --qkeys`; LINUX-2693): the keys of the questions the compile asked of
+A compile's key record, the `.qkeys` file (`lean --qkeys`): the keys of the questions the compile asked of
 its imports, each once, without the command that asked, and without an answer but for a namespace's (`Keys.nsAnswer?`):
 many modules can add to one namespace, so a module that comes or goes seldom changes what a reader of it saw. Lake
 compares two contribution records of an import and asks this record whether the compile read a key that differs

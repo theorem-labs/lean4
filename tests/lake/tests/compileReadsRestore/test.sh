@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A module whose compile reads files that its library `needs` is keyed before its compile by those files' bytes, so a
-# fresh tree with the same Lake cache restores it (LINUX-2693, layer 1): no record of an earlier compile is needed.
+# fresh tree with the same Lake cache restores it: no record of an earlier compile is needed.
 # `T.N` reads `data/sel.txt` (`text = true`) and `data/bin.dat` (`text = false`), each an `input_file` of its library's
 # `needs`, and prints them. With the artifact cache on and one `LAKE_CACHE_DIR`:
 #   restore  tree `a` builds `T.N`; tree `b`, the same sources with no `.lake`, builds it: `b` must restore `T.N`

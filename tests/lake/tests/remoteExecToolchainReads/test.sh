@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A compile that reads a file of its toolchain (LINUX-2693): `bv_decide` looks for `cadical` and runs it. What it saw holds
+# A compile that reads a file of its toolchain: `bv_decide` looks for `cadical` and runs it. What it saw holds
 # for the toolchain a compile would run on now: with the build service on, the image that LAKE_REMOTE_EXEC_TOOLCHAIN names
 # by its digest; with it off, this machine's (`Lake.ReadCheck.check`). T.B proves by `bv_decide`; T.P says whether a file is
 # in the toolchain's `bin`; T.A is an import that neither reads. Rows (`CASES` names the ones to run, all by default):

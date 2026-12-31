@@ -114,7 +114,7 @@ nc_q_init_obs=M
 # not known (`Lake.codeArg?`). `L`'s `moreLeancArgs` gain
 # `-ffast-math`, which changes the object of `L.P` (and of `L`'s other modules) and none of its `.olean` parts or
 # contributions: a change of native code alone, which M sees as the value `pfast` returns: M compiles. This is the `P`
-# case of task 1.13's mutant (loaded libraries out of the identity, their loads not observed), which must keep M
+# case of the mutant (loaded libraries out of the identity, their loads not observed), which must keep M
 # wrongly; `nc_ffi_call` is its `pc1_add` case.
 nc_linkargs_s0() { nc_files; }
 nc_linkargs_s1() { nc_lakefile '"-Wl,-z,max-page-size=16384"' ''; }

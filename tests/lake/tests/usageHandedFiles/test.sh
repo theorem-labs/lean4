@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A store entry names the files its compile read, and workspaces with one cache share the store (LINUX-2693). A decision
+# A store entry names the files its compile read, and workspaces with one cache share the store. A decision
 # must ask about the files that this build's compile would read, not about the ones of the workspace that wrote the entry.
 # P.M's text is the file `data/x.txt` of its package, a `needs` file. Each row builds in one tree, then in another with
 # the same cache. A row that expects a compile is red where the entry's check is made of the first tree's file:

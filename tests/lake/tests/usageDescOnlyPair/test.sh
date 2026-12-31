@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Lean FRO. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
-# Task 1.12's desc-only pair: the commit under test, already built at /scratch/src (build/release), configured again
+# The desc-only pair: the commit under test, already built at /scratch/src (build/release), configured again
 # with only `-DLEAN_SPECIAL_VERSION_DESC=x` and built at another path. Its `compilerDigest` differs (the version text is
 # compiled into the toolchain). A workspace built with the first toolchain fills the store both share; an empty copy
 # built with the second keeps nothing: every module compiles with `no-entry`, since no entry has its identity.

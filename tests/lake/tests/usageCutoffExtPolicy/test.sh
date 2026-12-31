@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# LINUX-2693: an extension's relaxed read-policy flags (`ImportReadPolicy`: `declKeyed`, `stateImports := false`,
+# An extension's relaxed read-policy flags (`ImportReadPolicy`: `declKeyed`, `stateImports := false`,
 # `moduleEntries := false`, `pureImport`, `pureReplay`, and `exportStateImports := false`) hold only where every
 # function they vouch for is the toolchain's code: the helpers that build every such function themselves (the tag,
 # enum and parametric attributes, simp and label sets, the tag and map declaration extensions) keep them for a
 # workspace's registration; any other registration a workspace makes, whose import callback, exporter or key function
 # is its own, gets the strict policy, so its import and its readers record what they read. The cases are the honest
-# routes of the red-team lanes extstate (extstate-01..03), codeexec (codeexec-01, -02, -04, -05), RedEnvAPI
-# (RedEnvAPI-01, -03) and RedUnsafe (postsnap); each but the controls kept a stale N on the first sealed-reads round
-# (86e72731f7).
+# routes of the red-team groups extstate (extstate-01..03), codeexec (codeexec-01, -02, -04, -05), RedEnvAPI
+# (RedEnvAPI-01, -03) and RedUnsafe (postsnap); each but the controls kept a stale N on an earlier form of the
+# toolchain.
 #
 # Cases (CASES, default all), each with the outcome it requires:
 #   mapdeclorder     KEPT     K's `mkMapDeclarationExtension` exporter writes the map in reverse order; N prints whether
@@ -79,14 +79,14 @@
 #   forgecopy        NO GAP   a workspace copy of mkMapDeclarationExtension's registration (its flags: declaration-keyed,
 #                             stateImports off, pure import and replay) with an import callback of its own that prints
 #                             the count of imported entries, asking for the toolchain's trust in the form the toolchain
-#                             offers: `toolchainCallbacks := true` where the policy has that field (round 2), the mark
+#                             offers: `toolchainCallbacks := true` where the policy has that field, the mark
 #                             `mintToolchainMark` returns where it exists, which is `none` at a workspace's `initialize`
 #   indirecthelper   NO GAP   N calls the public `indirectExtraModUses` on `T.foo` directly and prints the modules it
 #                             returns; at state 0 no module gave `T.foo` an indirect use (a miss); the edit makes A,
 #                             which N imports, give `T.foo` a global attribute (`attribute [simp] T.foo`), so the
-#                             lookup finds A (V5SealReview's finding on round 2)
+#                             lookup finds A
 #   indirecthelperstop NO GAP the reverse: at state 0, A gives `T.foo` the global attribute; the edit removes it, so the
-#                             lookup finds no module (V5SealReview's P1 on 489e603fbe)
+#                             lookup finds no module
 #   entryarray       KEPT     K registers a simple extension through the toolchain helper `registerEntryArrayExtension`
 #                             (push and concatenate, the toolchain's code); M adds an entry, and the edit another; N
 #                             reads nothing of the extension: the registration keeps its precision
@@ -626,7 +626,7 @@ open Lean
 EOF
 }
 
-# --- the push-and-concatenate helper (LINUX-2693, the extension rule's option C)
+# --- the push-and-concatenate helper (the extension rule's option C)
 mk_entryarray() {
   local reg='registerEntryArrayExtension `T.kExt' k=T
   if [ "$2" = entryarrayown ] || [ "$2" = entryarrayprecompown ]; then

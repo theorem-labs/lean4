@@ -66,7 +66,7 @@ docstring lists its steps.
 
 ### Lazy-output protocol
 
-Build Job `linux-2371-lazy-capture-glzrf` captured the eight other responses on 2026-12-04.
+A build Job captured the eight other responses on 2026-12-04.
 It used the same r19 toolchain and githash with client image digest
 `sha256:f5ea0591aa1d543ff2c58fe435cae95c73ad34e007677fe3fac5ee5904bc8e04`. The Job read the
 endpoint, audience and CA for the build service using its own identity. It ran:

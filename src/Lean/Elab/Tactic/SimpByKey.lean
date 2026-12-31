@@ -13,7 +13,7 @@ public section
 
 /-!
 The `simp`, `simp_all` and `dsimp` tactics, which read the default simp set and simprocs by key
-(`mkSimpContextByKey`, LINUX-4034). They sit in a module of their own, which `Lean.sealedDataModules` lists, so that
+(`mkSimpContextByKey`). They sit in a module of their own, which `Lean.sealedDataModules` lists, so that
 `Lean.Elab.Tactic.Simp`, which pinned dependencies `import all` (Batteries' `Lean/Meta/Simp`, for
 `mkDischargeWrapper`), holds no sealed reader and is not listed.
 -/
@@ -25,7 +25,7 @@ open TSyntax.Compat
 /--
 `mkSimpContext` with the default simp set and simprocs read by key (`SimpExtension.getTheoremsByKey`,
 `Simp.getSimprocsByKey`): for a simp tactic that runs the context itself and hands it to no other code; the simprocs it
-runs reach the running simp set only through its recorded readers (the sealed `Simp.Context`, LINUX-4034's seal). Its
+runs reach the running simp set only through its recorded readers (the sealed `Simp.Context`, the simp set's seal). Its
 body is `mkSimpContext`'s with the two getters replaced, so it compiles to the same code, which allocates and counts the
 heartbeats `mkSimpContext` does; keep the two bodies equal.
 -/

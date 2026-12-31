@@ -110,7 +110,7 @@ private def fixDeclExt (phase : Phase) : IO (FixedRegistration Name (DeclExt pha
 
 /-- `mkDeclExt`'s registrations, one per phase, since the table's type depends on it, fixed while the toolchain
 initializes (`fixPersistentRegistration`): every function their read policy vouches for is the toolchain's code, whoever
-calls the helper (LINUX-2693). -/
+calls the helper. -/
 private structure DeclExtRegistrations where
   base   : FixedRegistration Name (DeclExt Phase.base.toPurity)
   mono   : FixedRegistration Name (DeclExt Phase.mono.toPurity)
@@ -197,7 +197,7 @@ builtin_initialize impureSigExt : SigExt .impure ← mkSigDeclExt .impure
 /-- `ext`'s entry for `declName`, recording `declName` alone (`findExtEntryByName?`): for a table of
 `declDigestedCompilerTables` only (`baseExt`, `monoExt`), whose entries the declaration's usage digest covers. Private,
 so that no caller passes it another table: the public lookups are `getDeclCore?`, which checks the table's name, and
-`getBaseDecl?` and `getMonoDecl?`, which pass a fixed digested table (LINUX-2693). -/
+`getBaseDecl?` and `getMonoDecl?`, which pass a fixed digested table. -/
 @[noinline]
 private def getDigestedDeclCore? (env : Environment) (ext : DeclExt pu) (declName : Name) : Option (Decl pu) :=
   findExtEntryByName? env ext declName findDeclAtSorted? (·.find?)
@@ -205,7 +205,7 @@ private def getDigestedDeclCore? (env : Environment) (ext : DeclExt pu) (declNam
 /-- `ext`'s signature for `declName`, recording `declName` alone (`findExtEntryByName?`): for a table of
 `declDigestedCompilerTables` only (`impureSigExt`), whose entries the declaration's usage digest covers. Private, so
 that no caller passes it another table: the public lookups are `getSigCore?`, which checks the table's name, and
-`getImpureSignature?`, which passes `impureSigExt` (LINUX-2693). -/
+`getImpureSignature?`, which passes `impureSigExt`. -/
 @[noinline]
 private def getDigestedSigCore? (env : Environment) (ext : SigExt pu) (declName : Name) : Option (Signature pu) :=
   findExtEntryByName? env ext declName findSigAtSorted? (·.find?)
@@ -213,7 +213,7 @@ private def getDigestedSigCore? (env : Environment) (ext : SigExt pu) (declName 
 /--
 `ext`'s entry for `declName`. For a table of `declDigestedCompilerTables` it records `declName` alone
 (`getDigestedDeclCore?`); for any other, such as a workspace's own `DeclExt` (`mkDeclExt`), whose entries no declaration
-digest covers, it is `findExtEntry?`, which records the module arrays and the state it reads (LINUX-2693).
+digest covers, it is `findExtEntry?`, which records the module arrays and the state it reads.
 -/
 @[noinline]
 def getDeclCore? (env : Environment) (ext : DeclExt pu) (declName : Name) : Option (Decl pu) :=
@@ -226,7 +226,7 @@ def getDeclCore? (env : Environment) (ext : DeclExt pu) (declName : Name) : Opti
 /--
 `ext`'s signature for `declName`. For a table of `declDigestedCompilerTables` it records `declName` alone
 (`getDigestedSigCore?`); for any other, such as a workspace's own `SigExt` (`mkSigDeclExt`), whose entries no
-declaration digest covers, it is `findExtEntry?`, which records the module arrays and the state it reads (LINUX-2693).
+declaration digest covers, it is `findExtEntry?`, which records the module arrays and the state it reads.
 -/
 @[noinline]
 def getSigCore? (env : Environment) (ext : SigExt pu) (declName : Name) : Option (Signature pu) :=
@@ -237,7 +237,7 @@ def getSigCore? (env : Environment) (ext : SigExt pu) (declName : Name) : Option
     findExtEntry? env ext declName findSigAtSorted? (·.find?)
 
 /-- The base-phase code of `declName` (`getDigestedDeclCore?` of `baseExt`). Not inlined: its body calls the private
-precise core, which a copy in other code would call too (LINUX-2693). -/
+precise core, which a copy in other code would call too. -/
 @[noinline]
 def getBaseDecl? (declName : Name) : CoreM (Option (Decl .pure)) := do
   return getDigestedDeclCore? (← getEnv) baseExt declName
@@ -268,7 +268,7 @@ def saveImpureDeclCore (env : Environment) (decl : Decl .impure) : Environment :
   let env := impureExt.modifyState env (fun s => s.insert decl.name decl)
   impureSigExt.addEntry env decl.toSignature
 
-/-! The fields of sealed structures that saved code reads, for the module's usage record (LINUX-2693). -/
+/-! The fields of sealed structures that saved code reads, for the module's usage record. -/
 
 /-- The names that a structure with a sealed field can have: each member of `Lean.sealedDataReaders` without its last
 part, in its public and in its private form. A member is such a field's projection function or a reader beside it. -/

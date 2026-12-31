@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A module's read verdict (`<module>.reads.json`, LINUX-2693 class 4) is always written, a known one included, and is an
+# A module's read verdict (`<module>.reads.json`) is always written, a known one included, and is an
 # output of the module like its others: restored with them from the Lake cache. A missing verdict is unknown, as an
 # unreadable one or one of another version is: the module compiles, so a missing verdict never stands for a clean one.
 # These rows test Lake's own trace, which reads the verdict, so each tree's usage store has the decision turned off

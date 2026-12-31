@@ -2,7 +2,7 @@ import Lean
 open Lean
 
 /-!
-The exactness of LINUX-4034's heartbeat probe (`heartbeatReportProbe.lean`): compiled with `LEAN_HEARTBEAT_REPORT=1` and
+The exactness of the heartbeat probe (`heartbeatReportProbe.lean`): compiled with `LEAN_HEARTBEAT_REPORT=1` and
 `-DElab.async=false` once with usage recording off and once on (the question-trace flags `--qtrace` and `--qcontrib`),
 every probe's `.hbreport` row is the same both ways, and each twin (`hbprobe.control.<the probe's full name>`, as
 `hbprobe.control.hbprobe.kind.simp`, and `hbprobe.control.base`, the +1 control alone) is exactly 1 heartbeat higher

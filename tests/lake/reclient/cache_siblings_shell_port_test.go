@@ -51,7 +51,7 @@ func TestUnavailableSidecarRestoreStillServesOrdinaryBuilds(t *testing.T) {
 	traffic := observeSession(c, nil)
 	integrityOK(t, os.Remove(archivePromotionOutput(seed, "D", "olean")))
 	for _, tc := range []struct{ root, writable string }{{seed, "1"}, {reader, ""}} {
-		// The service takes no ordinary output (task 4.21), so without a worker the build fails and restores nothing.
+		// The service takes no ordinary output, so without a worker the build fails and restores nothing.
 		before := len(traffic.requests(sessionProbe))
 		out, err := c.run(t, tc.root, true, []string{"LAKE_REMOTE_EXEC_FALLBACK=fail", "LAKE_REMOTE_EXEC_INSTANCE=lean",
 			"LAKE_ARTIFACT_CACHE=" + tc.writable, "LAKE_RESTORE_ARTIFACTS=0"}, "build", "+P.D")

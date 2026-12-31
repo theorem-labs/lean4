@@ -235,7 +235,7 @@ where
 
 /-- The primitives strict mode's `unsafe` kind forbids a strict module's own declarations to use: each can read or
 change the compile's data past every recorder (a cast of the header to a structure of the same layout; a cell made
-outside any `initialize`). `implemented_by` and pointer helpers are not among them (LINUX-2693, plan task 3.3). -/
+outside any `initialize`). `implemented_by` and pointer helpers are not among them. -/
 private def strictUnsafePrimitives : Array Name := #[``unsafeCast, ``unsafeBaseIO, ``unsafeIO, ``unsafeEIO]
 
 /-- The constants a strict module's own declarations may not name, each with the kind it is reported as:

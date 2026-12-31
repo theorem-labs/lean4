@@ -15,7 +15,7 @@ import (
 // TestNativeLostObjectIsMadeAgain: with lazy outputs, a build that needs an object whose local file is gone and whose
 // blob the build service lost makes it again: the fetch, which downloads to a private name, finds the object's native
 // job by the object's own file (`materializeHeldFiles?`'s `asFile`), and that job runs once more, past the action
-// cache. LINUX-2693; red on mutant m-n1-tmp, which looks the producer up by the private
+// cache. Red on a mutant that looks the producer up by the private
 // name and fails with "no native job of this build made it".
 func TestNativeLostObjectIsMadeAgain(t *testing.T) {
 	// The local compiler fails, so the object is the service's; with Lake's cache off, only the service has its bytes

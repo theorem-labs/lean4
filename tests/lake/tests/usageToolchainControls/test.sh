@@ -5,7 +5,7 @@ source ../common.sh
 
 ./clean.sh
 
-# Task 1.12's controls that need no second toolchain build (the Lake-only pair is usageLakeOnlyPair, the two build
+# The controls that need no second toolchain build (the Lake-only pair is usageLakeOnlyPair, the two build
 # directories twoDirBuild). Each row builds a small workspace, empties `.lake/build` so that the next build decides
 # from the store, and judges the decision records:
 #   runtime    a copy of the system `libm.so.6` in a directory on the compile's `LD_LIBRARY_PATH` (`LAKE_LEAN_ENV`): the
@@ -43,8 +43,8 @@ source ../common.sh
 #              toolchain entries being relative to the toolchain's `lib/lean`
 #   redirect   in that copy, that module's parts and record made symbolic links (inside the toolchain tree) to
 #              another Lake module's (`Lake.Util.Error`), the manifest's lines rewritten to match (coherent, so the copy
-#              is admitted): the importer's decision refuses it, `binding` naming the module. Control: the mutant
-#              `linux-2693/s1-mutant-entry-classifier` classifies that one toolchain entry as a workspace entry (the
+#              is admitted): the importer's decision refuses it, `binding` naming the module. Control: a mutant that
+#              classifies that one toolchain entry as a workspace entry (commit 8debbab206d8 on sjawhar/lean4; the
 #              toolchain still loads, and every other row's closure is classified as before); it fails these two rows
 #              and no other
 #   norecords  a copy with every `.qcontrib` removed, their manifest lines dropped: Lake lists the toolchain closure
@@ -59,15 +59,15 @@ source ../common.sh
 #   olean      in such a copy, the manifest's line of a closure module's `.olean` rewritten to another SHA-256: the
 #              listing reads no header the manifest does not bind, so the setup has no `importArtsComplete`
 #   entryold   a store entry of entry version 2 (its Lake left the checks of `needs` files out of a service compile's
-#              entry, LINUX-2693) is refused with rule `version`, and the module compiles; before that rewrite it keeps
+#              entry) is refused with rule `version`, and the module compiles; before that rewrite it keeps
 #   startadmission  a toolchain that fails admission at the build's start: the build succeeds, compiling, and writes no
 #              commit record, mapping or store entry; after verification the next build compiles again
 #   waited     a build waits for the workspace's lock, and the toolchain is replaced meanwhile by another build of Lean, whole
 #              and verified: the build uses the new one for no key of the old one (`toolchain-unverified`, naming the digest
 #              file), writes no commit record, mapping or store entry, and the old toolchain, put back, reuses nothing of it
 #   runtimekey the module's key binds the runtime its identity uses: a build on R1, then R2, neither replays nor
-#              restores R1's results; R1 again restores (plan task 4.21)
-# The LLVM archive row of task 1.12 (another compiler builds another compilerDigest) is in twoDirBuild: the archive
+#              restores R1's results; R1 again restores
+# The LLVM archive row (another compiler builds another compilerDigest) is in twoDirBuild: the archive
 # binds the toolchain through the bytes it builds, which only a second build shows.
 fails=0
 fail() { echo "FAILURE: $*"; fails=$((fails + 1)); }
@@ -227,14 +227,14 @@ else
 fi
 
 echo "# ROW runtimekey"
-# The module's key binds the runtime its compile identity uses (plan task 4.21): a build on runtime R1 (a copy of the
+# The module's key binds the runtime its compile identity uses: a build on runtime R1 (a copy of the
 # system `libm.so.6` first on the compile's `LD_LIBRARY_PATH`) publishes T.K's Lake cache entry and store entry; on R2
 # (one unloaded byte of that copy changed in place; the same environment, so only the runtime differs), a build from an
 # empty build directory restores neither (rk1, artifact cache on): T.K compiles. That build left R2's trace; with R1
 # back and the build directory kept (rk2, no artifact cache), T.K does not replay R2's trace: it compiles or is kept
 # from R1's entry, never a plain replay. With R1 and an empty build directory (rk3), R1's entry restores or keeps: T.K
 # does not compile. The mutant whose key holds the runtime only for a module whose code generation is postponed (the
-# key before task 4.21) restores R1's entry at rk1.
+# earlier key) restores R1's entry at rk1.
 if [ -z "$LIBM" ] || [ ! -f "$LIBM" ]; then fail "runtimekey: UNKNOWN: lean loads no libm.so.6"
 else
   RK=$WORK/rklib; mkdir -p "$RK"; cp "$LIBM" "$RK/libm.so.6"; chmod u+w "$RK/libm.so.6"
@@ -816,8 +816,8 @@ else fail "olean: T.K's setup sets importArtsComplete, its closure listed from a
 
 rm -rf "$TL"  # the copies of the rows above (copy_toolchain)
 echo "# ROW entryold"
-# A store entry of version 2 can lack the checks of its library's `needs` files without saying so (`Lake.ReadVerdict.checks`,
-# LINUX-2693): it is refused by the rule `version`, and the module compiles. The workspace's entries written again at
+# A store entry of version 2 can lack the checks of its library's `needs` files without saying so
+# (`Lake.ReadVerdict.checks`): it is refused by the rule `version`, and the module compiles. The workspace's entries written again at
 # version 2 (each under its new name, the index of this Lake's identity pointing at it; a Lake that wrote version 2 has
 # its index under another identity, and one of version 7 shares this one), its outputs emptied: T.K compiles with rule
 # `version`. Control: before that

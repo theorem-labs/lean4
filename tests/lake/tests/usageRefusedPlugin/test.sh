@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: where the kernel refuses the usage recorders' memory, `lean` leaves recording off for the compile
+# Where the kernel refuses the usage recorders' memory, `lean` leaves recording off for the compile
 # (`lean_usage_heap_usable`, src/runtime/mimalloc.cpp), also when a plugin registers an extension with a computed name.
 # The registration keeps a copy of that name in the recorders' heap, and plugins load before the frontend asks whether
 # there is one: a heap that such a copy makes is in the compile's own memory and must not count as the reserved one.

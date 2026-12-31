@@ -4,7 +4,7 @@ source ../common.sh
 ./clean.sh
 
 #---
-# A library's modules are taken in module-name order, not in the order a directory lists its entries (LINUX-2693).
+# A library's modules are taken in module-name order, not in the order a directory lists its entries.
 # `L`'s shared library depends on `P`'s and `Q`'s in the order `L`'s modules reach them, and `R`, which imports a module
 # of `L` from outside it, loads `L`'s, so the order of `P` and `Q` in `R`'s setup follows `L`'s module order. A
 # directory lists its entries in an order its filesystem chooses: a hash order on ext4, which differs between

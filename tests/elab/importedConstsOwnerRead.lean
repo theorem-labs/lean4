@@ -5,7 +5,7 @@ The imported-constants views store, for each name, the index of the first module
 opaque storage. Code outside the environment learns the module of an imported name only through
 `getModuleHandleFor?`, so that whatever that function records or checks about such reads sees all of
 them. The views still answer value lookups, folds and module-index-free constructions.
-These regression tests for LINUX-2693 assert rejection of unsupported reads, not diagnostic wording.
+These regression tests assert rejection of unsupported reads, not diagnostic wording.
 -/
 
 open Lean

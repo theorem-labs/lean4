@@ -24,7 +24,7 @@ import (
 // restored bytes; such a fetch after the swap makes the row UNKNOWN. No action may take the other bytes: Lake reads
 // the import once a build, checks it against the hash that the importer's key holds, reads it again up to three times,
 // and fails and names the file and both hashes; the path goes with the digest of the bytes it checked, which the
-// client checks again (`importRequestDigest`, `expectedDigest`). LINUX-2693. It must be red
+// client checks again (`importRequestDigest`, `expectedDigest`). It must be red
 // on the mutants m32-import-unchecked (no digest sent with the path) and m32-unchecked-whole (no check at all,
 // 4269c96ce609). With the Lake cache's copies removed, both mutants passed.
 func TestImportByPathTakesNoReplacedBytes(t *testing.T) {

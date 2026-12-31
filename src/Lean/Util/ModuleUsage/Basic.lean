@@ -37,13 +37,13 @@ def Digest.vouchedEq (a b : Digest) : Bool :=
 
 /-- The read sites of the indexed extensions' recorder, as `<site rule>.<lookup>`: each a lookup of an indexed
 extension whose read the recorder records, and each with a probe command `hbprobe.site.<site>` and its twin in
-tests/elab/heartbeatReportProbe.lean, which tests/elab/heartbeatReportProbeCheck.lean holds to this list (LINUX-4034's
-c-heartbeats: recording adds no heartbeat). -/
+tests/elab/heartbeatReportProbe.lean, which tests/elab/heartbeatReportProbeCheck.lean holds to this list (the
+heartbeat-equality check: recording adds no heartbeat). -/
 def recordedReadSites : Array String := #[
   -- simp: the queries of the simp set's tries, the names rewriting asks about (a local definition's among them, in
   -- `isLetDeclToUnfold`), the names erasing asks about (a declaration's equation list in `eraseCore`, the converse
   -- orientation in `addSimpTheorem`'s `eraseIfExists`), rewriting itself (its queries and the entries they return), the
-  -- by-key reads of the set, and the running set's whole read and keyed retrieval (LINUX-4034's seal)
+  -- by-key reads of the set, and the running set's whole read and keyed retrieval (the simp set's seal)
   "simp.getMatchWithExtra", "simp.getMatchLiberal", "simp.erased", "simp.toUnfold", "simp.isLetDeclToUnfold",
   "simp.isLemma", "simp.eraseCore", "simp.eraseIfExists", "simp.rewrite", "simp.tactic", "simp.contextWhole",
   "simp.getMatchingSimpTheorems",

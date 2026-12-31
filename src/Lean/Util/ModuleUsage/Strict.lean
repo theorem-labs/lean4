@@ -154,7 +154,7 @@ def check (inp : Input) : IO MessageLog := do
     let judged? : Option (String × String) ← match r.kind with
       | 10 => pure (some ("allConsts", ""))
       | 13 => pure (some ("modules", ""))
-      -- keyed on the extension's registrar, not its name (S3Accept's WrapWhole): the toolchain's is allowed, a strict
+      -- keyed on the extension's registrar, not its name: the toolchain's is allowed, a strict
       -- module's forbidden, and one no registration recorded forbidden too (fail closed)
       | 6 => do
         match ← extensionRegistrar? r.a with

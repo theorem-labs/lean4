@@ -9,7 +9,7 @@
 #              record of the outputs, `qc` and `qcs`; and the only store entry of that identity), it is reused by none:
 #              each route says why, and `T.K` compiles with `binding` naming `searchFree`, while the setup and
 #              COMPILE.json say the flag is on. This is the row that catches a route that reads the flag from the
-#              current setup (mutant `linux-2693/s1-mutant-setup-flag`)
+#              current setup (a mutant that does so: commit 32a1b597a044 on sjawhar/lean4)
 #   first      the same record in place of the one that an ordinary build's first compile leaves, which records no
 #              questions and has no store entry: `T.K` is reused as long as its own record is there, by no route with the
 #              other one, and again once a compile has written one with `searchFree`

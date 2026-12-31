@@ -10,7 +10,7 @@ import all Lean.ScopedEnvExtension  -- for the raw state reader of `Extension.ge
 public section
 
 /-!
-Grind's extension states read by key (LINUX-4034, Key 2 of LINUX-2693's finer keys), for grind's own run only. In a
+Grind's extension states read by key (the index keys), for grind's own run only. In a
 module of its own: the raw
 state reader it needs takes `import all Lean.ScopedEnvExtension`, which in `Grind.Extension` would change how the
 compiler sees the stock getters there, and so the heartbeats of code that names them.

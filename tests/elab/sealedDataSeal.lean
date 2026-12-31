@@ -2,7 +2,7 @@ import Lean
 
 /-!
 Code outside `Lean.Environment` and `Lean.ConstTrie` cannot read what a `SealedData` holds except through a recording
-reader (LINUX-2693). `ModuleData.entriesSealed` is a public field, so such code can still build a `ModuleData`
+reader. `ModuleData.entriesSealed` is a public field, so such code can still build a `ModuleData`
 (`entriesSealed := .mk xs`, where stock r24 wrote `entries := xs`), and it reads the entries only through the
 recording `ModuleData.entries`.
 

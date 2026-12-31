@@ -230,7 +230,7 @@ def Question.malformed? (q : Question) : Option String :=
 its read. `exact`: the read has an exact model in C1, and the site records it at that kind (a lookup records `const`
 or `resolve`, a keyed read its key's row). `wholeRead`: the operation itself returns a whole set, as
 `SimpExtension.getTheorems` returns the simp extension's whole state, so its coarse kind is its model.
-`coarsePending kind field slice`: the read has a finer model, `kind` with `field`, that `slice` of the plan delivers and
+`coarsePending kind field slice`: the read has a finer model, `kind` with `field`, that `slice` delivers and
 that has not landed, so the site still records a coarser kind; that slice changes the site to `exact`. Each recorded
 read takes the class of its recorder kind (`classOfRead`), and the census (`tests/elab/usageAccessorCensus.lean`)
 checks every call site's declared class against it. A question's classes are those of every site that asked it (C2);

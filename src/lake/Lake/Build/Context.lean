@@ -392,7 +392,7 @@ public structure UsageContext where
   /--
   The Lean runtimes the build's keys bind, by `lean` and compile environment (`Lake.localRuntimeDigest`): the first
   measurement in the build is its pin. Every check of the build measures each again (`Lake.commitCheckpoint`): a
-  change fails the check, and the segment does not commit, as a toolchain replacement does (plan task 4.21).
+  change fails the check, and the segment does not commit, as a toolchain replacement does.
   -/
   runtimes : Std.Mutex (Std.HashMap String RuntimePin)
   /-- The build's checkpoint (`Lake.commitCheckpoint`), which an input lock's release runs when another Lake process

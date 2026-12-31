@@ -8,7 +8,7 @@ public import Lean.Environment
 public section
 
 /-!
-The indexed extensions (LINUX-2693 Key 2): each extension a reader can read by key (`Lean.noteTreeKeyed`) registers
+The indexed extensions (the index keys): each extension a reader can read by key (`Lean.noteTreeKeyed`) registers
 here, so that the question trace's writer knows which extensions a read by key names and how it asks for them
 (`ModuleUsage.treeKeyedQuestions`).
 -/

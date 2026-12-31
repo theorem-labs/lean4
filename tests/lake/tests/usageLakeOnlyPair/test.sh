@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Lean FRO. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
-# Tasks 1.16 and 1.12: a usage store survives a toolchain change that keeps the compiler. The commit under test, already
+# A usage store survives a toolchain change that keeps the compiler. The commit under test, already
 # built at /scratch/src (build/release), is built again from a copy whose only change is in `src/lake/` (committed, so
 # that its githash differs too), at another path. The two toolchains must have one `compilerDigest`. A workspace built
 # with the first toolchain fills the store (in the cache root both toolchains share); an empty copy of the workspace

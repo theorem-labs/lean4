@@ -44,7 +44,7 @@ case_t21_index() {
 
 # T22. An `import all` importee's outputs rewritten behind Lake's back (compiled from other contents, its source and
 # records as they were), with the artifact cache off and under `--rehash`: Lake reads them, finds other bytes than the
-# importee's trace, and compiles it again (Verification v44's fourth import-state case: an output rewritten at rest is
+# importee's trace, and compiles it again (the rule for an import state: an output rewritten at rest is
 # compiled, not replayed), so the importer is decided against the importee's own parts and the build succeeds.
 case_t22_tamper() {
   export LAKE_ARTIFACT_CACHE=false LAKE_CACHE_DIR="$PWD/t22.cache"

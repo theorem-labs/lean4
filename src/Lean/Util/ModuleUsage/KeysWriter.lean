@@ -14,7 +14,7 @@ import Lean.Compiler.IR.CompilerM
 public section
 
 /-!
-The writer of a compile's key record (`.qkeys`, `Keys`), LINUX-2693: the questions the full recording's trace asks
+The writer of a compile's key record (`.qkeys`, `Keys`): the questions the full recording's trace asks
 (`traceOf`), without their answers and commands. The recorders keep each key once for the process, in one native table
 per recorder kind (`src/library/usage_keys.h`), and a table goes into the record as it is: the questions of its kind are
 asked of one read of the kind (`questionsOf`), not of each. What the trace's writer asks beside the recorded reads

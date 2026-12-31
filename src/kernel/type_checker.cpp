@@ -1053,14 +1053,14 @@ bool type_checker::succeeded_before(expr const & t, expr const & s) const {
     }
 }
 
-/* Variant 4's rule (LINUX-1736, dispatch://LINUX-1736/comment/af9fbdb7-db74-4346-85ac-7890299960bc): a checker that
+/* The rule of the switch to the closure: a checker that
    `use_equiv_closure` marked switches from the pair cache `m_success` to the closure `m_eqv_manager` (see
    `type_checker::state`) once its pair cache holds at least `CLOSURE_SWITCH_MIN_PAIRS` pairs and
    `CLOSURE_SWITCH_CORE_PER_PAIR` x pairs >= its entries into `is_def_eq_core` (`m_core_steps`), that is, at least one
    pair per 64 core calls on average. It counts the pairs in `state::m_success_pairs`, which lists the pairs of the
    pair cache (see `use_equiv_closure`). The numbers come from the pair cache's growth, measured per declaration in
-   the diagnostic runs `l1736-count-a1-hqjs5` (pair cache only) and `l1736-threads-a1-7r4z4` (this rule; see
-   dispatch://LINUX-1736/comment/2beacaf8-37f4-4e03-8e13-3f6be7bc356c):
+   two diagnostic runs, one with the pair cache only and
+   one with this rule:
    - Of the declarations that the closure made slower, three never hold 65,536 pairs (`snb0` 27,098,
      `dnp_notifyInfo_eq` 4,611, `restH_keepX` 5,037), so the size bound keeps them on the pair cache.
      `rcuSwRecsFrom_nil` holds 43,802 pairs after 67,108,864 core calls and 83,851 at its end, so from its 65,536th

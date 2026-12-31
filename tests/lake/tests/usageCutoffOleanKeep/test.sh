@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A module's `.olean` holds only what its own inputs and the imported data its compile read decide (LINUX-2693 step 2):
+# A module's `.olean` holds only what its own inputs and the imported data its compile read decide:
 # nothing of the compiler tables of every module of the closure. So a build that keeps a module whose questions all
 # hold, and gives it the outputs of an earlier compile, holds the bytes a fresh compile writes.
 # `T.X` imports `T.A`, which imports `T.Q`; `T.Q` gains a `@[csimp]` entry, which `T.X` does not read. The entry changes

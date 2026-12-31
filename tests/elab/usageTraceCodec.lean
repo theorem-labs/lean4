@@ -326,7 +326,7 @@ def recorded : IO String := do
   IO.println s!"command restored: {(← usageCommand) == before}"
 
 -- An unknown field tag decodes to nothing, never to field `none` (fail-closed; a bare `none` inside `Field`'s
--- namespace once named `Field.none`, LINUX-2693).
+-- namespace once named `Field.none`).
 #guard (Field.ofTag? 200).isNone && (Field.ofTag? 255).isNone
 #guard (Field.ofTag? 0) == some .none && (Field.ofTag? 7) == some .importAll
 

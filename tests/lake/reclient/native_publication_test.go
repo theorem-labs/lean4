@@ -17,7 +17,7 @@ import (
 // (`LAKE_TEST_HOLD_NATIVE_FETCH`); W2 builds the library of other content meanwhile, which puts W2's bytes and trace in
 // place; then W1 goes on. W1 may fail, saying that the build output changed while Lake was fetching it, but it must not
 // put its own bytes under W2's trace: the file holds W2's bytes, and so it does after W2's next build. Both orders.
-// Item 33 of LINUX-2693; red on mutant m33-fetch-unchecked, which renames without reading the trace under the lock.
+// Red on a mutant that renames without reading the trace under the lock.
 func TestNativeFetchPublishesOnlyItsTrace(t *testing.T) {
 	for _, order := range []struct {
 		name  string
@@ -201,7 +201,7 @@ func nativeReplayRace(t *testing.T, first int) {
 // bytes its trace records (`SavedTrace.describesFile`, `artifactAtRest?`). The first build after a publication reads
 // each such file once and stores its stamp; a build after it with nothing changed reads none of the module objects and
 // none of the library (`../tests/usageKeepPush/Interpose.c` records Lake's first read of each). The control: with
-// `--rehash`, Lake reads them, so the probe sees such a read. Item 33 of LINUX-2693; red on mutant
+// `--rehash`, Lake reads them, so the probe sees such a read. Red on mutant
 // m33-describes-rereads, which reads each file at every build.
 func TestNativeUnchangedBuildHashesNoNativeFile(t *testing.T) {
 	dir := t.TempDir()
@@ -248,7 +248,7 @@ func TestNativeUnchangedBuildHashesNoNativeFile(t *testing.T) {
 // (`NativeAction.fetch`'s `inspect`). While another process holds the native lock of the library (as another
 // workspace that shares the package's build directory does while it links), such a build ends. The control: the
 // lock that the test holds is the one that Lake takes, so a build after an edit, which links the library again, is
-// seen waiting for it in /proc/locks. LINUX-2693; red on 9b0b75161be2, which takes the
+// seen waiting for it in /proc/locks. Red on an earlier form of Lake, which takes the
 // lock on every replay.
 func TestNativeUnchangedReplayTakesNoLock(t *testing.T) {
 	for _, lazy := range []string{"0", "1"} {

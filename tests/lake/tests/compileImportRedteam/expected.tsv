@@ -1,4 +1,4 @@
-# case	class at f5b06938e65e, from IdentityRedTeam report v3 (dispatch://LINUX-2693/artifact/import-identity-redteam-md@v3); the usage cutoff dimension (-0, -1) collapsed, each pair having one class
+# case	class from a red-team report on import identity; the usage cutoff dimension (-0, -1) collapsed, each pair having one class
 idle-cp-off	Defect
 idle-cp-p-off	Defect
 idle-putback-off	Defect

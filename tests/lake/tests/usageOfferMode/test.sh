@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The offer level (LINUX-2693): `lean -o --qcontrib` without `--qtrace` runs no read collector, but writes the record a
+# The offer level: `lean -o --qcontrib` without `--qtrace` runs no read collector, but writes the record a
 # full recording writes, byte for byte, and the same outputs. Every case compiles its modules three ways, each in a
 # directory of its own and on the imports that way built: `full` (`--qtrace`, the whole collector), `offer`
 # (`--qcontrib` alone), and, for each mutant, `offer` with one seal input switched off by the test-only groups of

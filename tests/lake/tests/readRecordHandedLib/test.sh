@@ -40,8 +40,8 @@
 #     row's case in `ModuleReads.classify` (the compile has no key, so no entry).
 #   - swapped: the libraries exchange their bytes (each is made with the other's value) and their order in `dynlibs`.
 #     The identity holds the libraries' bytes in load order with no path, so it is the same, but libsa.so now holds
-#     libsb.so's bytes: Sw.Uses compiles, its entry found and refused. Red where the place check names the kind alone
-#     (LINUX-2693). Control: `swapped-bytes`, each library now has the other's former bytes.
+#     libsb.so's bytes: Sw.Uses compiles, its entry found and refused. Red where the place check names the kind
+#     alone. Control: `swapped-bytes`, each library now has the other's former bytes.
 source ../common.sh
 
 TEST_DIR=$PWD

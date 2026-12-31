@@ -805,7 +805,7 @@ func TestServiceStampRequiresCurrentRecord(t *testing.T) {
 					}
 					wanted[mod] = integrityRead(t, usagePortStem(root, mod)+".olean")
 				}
-				// Neither the stamp nor the usage cutoff gives a service build an ordinary output (task 4.21).
+				// Neither the stamp nor the usage cutoff gives a service build an ordinary output.
 				calls := observeNativeRoute(c, nil)
 				decisions, rule := filepath.Join(t.TempDir(), "decisions.jsonl"), "cutoff-disabled"
 				if enabled {
@@ -929,7 +929,7 @@ func TestKeptModuleDoesNotTakeOutputStamp(t *testing.T) {
 	usagePortTargets(t, calls())
 
 	usageSetControl(t, c.cache, false, generation+1)
-	// For an ordinary build only the generation makes the keep stale. A service build takes no ordinary output (task 4.21).
+	// For an ordinary build only the generation makes the keep stale. A service build takes no ordinary output.
 	out, err := c.run(t, root, false, nil, "build", "--no-build", "+P.B")
 	nativeRouteExit(t, out, err, 3)
 	integrityEqual(t, stem+".trace", kept)

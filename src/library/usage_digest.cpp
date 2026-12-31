@@ -1174,8 +1174,8 @@ extern "C" LEAN_EXPORT obj_res lean_usage_expr_consts(b_obj_arg e) {
 
 namespace {
 /* `LEAN_USAGE_HEAP_COMPILE_HEAP_TEST=1`, a test switch read once at startup (`src/runtime/mimalloc.cpp` reads it too):
-the recorders make the fault the heartbeat comparison (LINUX-2693's heartbeat-equality case, LINUX-4034's c-heartbeats)
-exists to catch, the one the recorders before LINUX-2693's heartbeat fix made. They allocate on the compile's own heap
+the recorders make the fault the heartbeat comparison (the heartbeat-equality check)
+exists to catch, the one the recorders before the heartbeat fix made. They allocate on the compile's own heap
 (`lean_usage_heap_enter` stays in it); keep the compile's own objects by reference instead of copies
 (`keepable_as_is`); keep, for each recorded read, a cell on that heap with a reference to the object read and to the
 value the hook returns to its reader (`compile_heap_keep`); and the tree recorder holds a reference to each node, child
@@ -1194,7 +1194,7 @@ region's or an initializer's, whose reference count never changes; no region is 
 `lean_compacted_region_free`) or already the recorder heap's, and else a copy in the recorder heap
 (`lean_usage_heap_enter`), uncounted. So the compile's heap hands out the same blocks in the same
 order with recording on and off, and the heartbeats that address-keyed caches and hash maps make it count are the
-same (LINUX-4034's c-heartbeats). The copy shares the persistent and recorder-heap parts of `o`, and the sharing
+same (the heartbeat-equality check). The copy shares the persistent and recorder-heap parts of `o`, and the sharing
 within it. A closure, thunk, task, reference or external object is kept by reference: no recorder keeps one. Under
 `g_compile_heap_test` every object is kept as it is, by reference. */
 bool keepable_as_is(object * o) {
@@ -1264,7 +1264,7 @@ extern "C" LEAN_EXPORT obj_res lean_usage_heap_leave_io() {
     return box(0);
 }
 
-/* The plant of the heartbeat-equality case (LINUX-2693's c-seal, LINUX-4034's c-heartbeats): with
+/* The plant of the heartbeat-equality check and of the seal check: with
 `LEAN_USAGE_HB_PLANT=1` in the environment, read once at startup, every recorded read allocates one counted object
 more, as a recorder that worked on the compile's own heap and counted it would, so the exact rule must fail. */
 static bool const g_hb_plant = [] {
@@ -1828,7 +1828,7 @@ extern "C" LEAN_EXPORT obj_res lean_usage_register_descriptor(b_obj_arg idx, uin
     return box(0);
 }
 /* Whether `d` is the descriptor object of kind `kind` registered for state index `idx`: the same object, so that a
-copy with a function or its name replaced is not (LINUX-2693). A reader that records its read refuses a descriptor this
+copy with a function or its name replaced is not. A reader that records its read refuses a descriptor this
 rejects (`Lean.EnvExtension.refused`). It allocates nothing, so that a check made only while reads are recorded leaves
 the heartbeats as they are with recording off. */
 extern "C" LEAN_EXPORT uint8 lean_usage_registered_descriptor(b_obj_arg idx, uint8 kind, b_obj_arg d) {
@@ -1852,7 +1852,7 @@ extern "C" LEAN_EXPORT obj_res lean_usage_refused_names() {
     return g_refused->to_array();
 }
 
-/* The offer level's addDecl test (`Lean.recordDeclConsts` without a full recording, LINUX-2693). Of the constants of the
+/* The offer level's addDecl test (`Lean.recordDeclConsts` without a full recording). Of the constants of the
 terms of each declaration given to `addDecl`, it keeps those that `Lean.ModuleUsage.sealedReadsOf` can count, so that a
 declaration the environment later forgets (`withoutModifyingEnv`, `example`, `#eval`) still names them: a registered
 name (the readers past the seal and the toolchain-only primitives), or a name whose last component is a string that is
@@ -1924,7 +1924,7 @@ extern "C" LEAN_EXPORT obj_res lean_usage_seal_const_names() {
 extension registered with `Lean.usageEntriesMember`, whether or not the module holds entries of it, and of each other
 extension the module holds entries of, unless its registration left it out (`g_entry_excluded`). That covers an
 extension this process never registered, whose registering module it did not load: a `module` file's exported view
-skips the private imports of its imports (LINUX-2693). */
+skips the private imports of its imports. */
 extern "C" LEAN_EXPORT obj_res lean_usage_note_entries(obj_arg x) {
     uint32_t flags = usage_flags();
     if (LEAN_LIKELY(!(flags & usage_flag_notes))) return x;
@@ -2213,8 +2213,8 @@ extern "C" LEAN_EXPORT obj_res lean_usage_note_state(b_obj_arg idx, b_obj_arg ex
     if (registered == nullptr) return x;
     if (registered != ext && !lean_name_eq(registered, ext)) {
         // Not the name registered for index `i` (any caller may call the recorder): record the name given, if the
-        // index records `kind`, and set no bit, so that it stands for no later read of the extension at `i`
-        // (LINUX-2693).
+        // index records `kind`, and set no bit, so that it stands for no later read of the extension at
+        // `i`.
         lock_guard<mutex> lock(g_reads_mutex);
         if (i < g_state_policies->size() && ((*g_state_policies)[i] & kind)) {
             object * k = g_states->insert_kept(ext);
@@ -2436,7 +2436,7 @@ extern "C" void lean_set_task_command_hooks(uint64_t (*capture)(), uint64_t (*sw
 namespace {
 /* A task takes on the command its spawner's reads were attributed to (`Task.spawn`, `IO.asTask`, `BaseIO.asTask`,
 `map`, `bind`: src/runtime/object.cpp), as `Lean.withUsageCommand` does for Lean's own tasks, so a read a command's
-task makes is that command's (LINUX-2693, S3Accept's TaskClock, TaskEnv, TaskConsts). */
+task makes is that command's. */
 uint64_t task_command_capture() { return g_usage_command; }
 uint64_t task_command_swap(uint64_t cmd) {
     uint64_t prev = g_usage_command;
@@ -2493,9 +2493,9 @@ extern "C" LEAN_EXPORT obj_res lean_usage_attributed_reads() {
     return r;
 }
 
-/* Index keys (LINUX-4034, Key 2 of LINUX-2693's finer keys): the queries a reader makes of discrimination trees
+/* Index keys: the queries a reader makes of discrimination trees
 (`Lean.noteTreeRoot`, `Lean.noteTreeKey`). A retrieval reports each key it computes with the node and its children. The
-recorder keeps no reference to them (recorders keep none of the compile's objects, LINUX-2693's heartbeat rule): it
+recorder keeps no reference to them (recorders keep none of the compile's objects, the heartbeat rule): it
 knows a node by its identity (`tree_id`: its address and its expression data); a child position takes the key of the
 first node of its identity computed after it, unless the retrieval dropped the child first (`tree_slot`). It writes
 the query's key tree in preorder, the children in the order the retrieval pops them (the last element of

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A switch that reaches a keyed compile is in its key (LINUX-2693, round 1 blocking finding 1). The usage recorders'
+# A switch that reaches a keyed compile is in its key. The usage recorders'
 # test-only switches (`usageTestEnv`) go to every compile. Three of them turn on a behaviour that no production compile
 # has and are keyed (`usageKeyedTestVars`): `LEAN_USAGE_SEALED_DROP_TEST` (readers left out of the record),
 # `LEAN_USAGE_HEAP_SHARED_FALLBACK_TEST` (recording kept on in the compile's arenas after a failed reservation) and

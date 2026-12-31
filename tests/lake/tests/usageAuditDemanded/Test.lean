@@ -1,6 +1,6 @@
 import Lake.Build.Usage.Audit
 /-! The sampled audit's check of a digest that a request demands of an import that it sends by path
-(`Lake.Usage.demandsKeptBytes`, LINUX-2693): the build sends such an import with the digest of
+(`Lake.Usage.demandsKeptBytes`): the build sends such an import with the digest of
 the bytes that its key holds (`Lake.importRequestDigest`), and the client sends those bytes or nothing. The audit
 accepts the request only if those are the bytes that the keep was decided on. Red on mutant m32-audit-accepts, which
 accepts any digest.

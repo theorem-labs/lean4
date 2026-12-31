@@ -3,7 +3,7 @@ import Lake
 import Std
 
 /-!
-Census of the seal (LINUX-2693). Lake never keeps a module whose import closure reaches a module of
+Census of the seal. Lake never keeps a module whose import closure reaches a module of
 `Lean.sealedDataModules` through `import all` (`Lake.UsageDecide.sealBreach?`). Five checks over **every module the toolchain
 ships** keep that sound. The modules are the `.olean` files of the toolchain's `lib/lean`, not a list of prefixes: each
 top-level module (a root: `Init`, `Std`, `Lean`, `Lake`, `LakeMain`, `LeanChecker`, `LeanExport`, `LeanIR`, `Leanc`, and
@@ -17,8 +17,8 @@ natives (`@[extern]` or `@[implemented_by]`) whose type mentions a sealed type (
 `ModuleData`, `EnvironmentHeader`), the private definitions that extract a field holding raw extension states from a
 structure that holds them (`Lean.ModuleUsage.holdsRawStates`: `Kernel.Environment`, `Environment`, `AsyncConst`,
 `ConstPromiseVal`, and `EnvironmentHeader` with its private module-list fields; printed below), in any form, which a
-cast or `EnvExtension.getStateImpl` turns into any extension's imported entries (LINUX-2693,
-dispatch://LINUX-2693/comment/0cf3b95a-ac7b-4bb8-a778-02cc960ab1e3): a raw projection
+cast or `EnvExtension.getStateImpl` turns into any extension's imported entries:
+a raw projection
 (`Expr.proj`) of such a field, the fields' projection functions included, or the use of an eliminator, no-confusion
 principle or matcher of such a structure (`takesApart`). Those forms themselves are sealed by their form: Lean's usage
 record names each one a compile names (`Lean.ModuleUsage.takesApartConst`, `projectsRawState`). With the unrecorded
@@ -29,7 +29,7 @@ alias of the member's code). A field that a value copies into the same field of 
 (`{ s with f := x }` passes `s.g` in `g`'s slot) is moved, not read, so that mention does not count (`readsOf`).
 The private implementation of a public reader (its `implemented_by` target) leaves S only when the census proves it
 records the read of each environment it reads before it reads (`recordsBeforeRead`): a compile that calls the public
-reader names the implementation, and reads with a record (`EnvExtension.getStateUnsafe`; LINUX-2693). Only definitions and opaques, which have code that runs, are members: a constructor builds a value and reads
+reader names the implementation, and reads with a record (`EnvExtension.getStateUnsafe`). Only definitions and opaques, which have code that runs, are members: a constructor builds a value and reads
 none, and a theorem, a recursor, an axiom or a type has no code, so naming one reads nothing (a projection of the
 environment's header finds the header's private constructor by name). The toolchain ships S as `Lean.sealedDataReaders` and its C symbols as `Lean.sealedDataSymbols`: a compile that
 names a member (or binds one of the symbols with `@[extern]`) writes it in its usage record (`sealedReads`), and Lake
@@ -133,7 +133,7 @@ private def plantedStateRaw (ext : Lean.EnvExtension Nat) (env : Lean.Environmen
 by `ext`'s own index and name, in the environment it reads, before it reads (`noteUsageState`), and reads only `ext`
 through the environment the recorder returns: it leaves S (`recordsBeforeRead`), as `EnvExtension.getStateUnsafe`
 does. `plantedRawNat`, the implementation of `plantedOpaque`, which reads without a record, stays in S: check 1
-reports it; so do SealRedTeam's `lyingRecordImpl`, whose record names another extension than it reads, and
+reports it; so do the red team's `lyingRecordImpl`, whose record names another extension than it reads, and
 `noRecordImpl`. -/
 private unsafe def plantedRecordImpl (ext : Lean.EnvExtension Nat) (env : Lean.Environment) : Nat :=
   let env := Lean.noteUsageState ext.idx ext.name Lean.usageStateWrapper env
@@ -264,7 +264,7 @@ elab "projExts% " s:term:max : term => do
 /-- A function that projects the state array with a raw projection: it joins S. -/
 private def plantedProj (s : PlantedStates) : Nat := (projExts% s : Array Lean.EnvExtensionState).size
 
-/-! SealRedTeam's census shapes (commit 3bbd80d44cec, `usageCutoffSealRedteam/census.lean`), unchanged: a raw
+/-! A red team's census shapes, as it wrote them: a raw
 projection built by an elaborator inside a body (`projectedByExpr`) and a reader whose field type names the raw array
 through an alias (`aliasReader`) must join S, as the ordinary projection (`projectedNormally`) does, and the copy
 (`copiedNormally`) must not. -/
@@ -282,7 +282,7 @@ private def projectedNormally (s : RawBox) : Array EnvExtensionState := s.exts
 private def copiedNormally (s : RawBox) : RawBox := { s with other := 1 }
 private def aliasReader (s : AliasBox) : Nat := s.exts.size
 
-/-! SealRedTeam's second shapes (commit d2de7e414289), unchanged: the public forms of the same reads must fail check 2,
+/-! The red team's second shapes, as it wrote them: the public forms of the same reads must fail check 2,
 a public native over an alias of a sealed type must fail check 4 as the direct one does, and an implementation that
 records another extension (`noteUsageState 0 `forged`) before it reads must stay in S, with its public reader reported,
 as the one that records nothing does. -/
@@ -556,7 +556,7 @@ def allowed : List (Name × String) := [
     instance index keys its lookup under, before it reads, and hands on only the entries its recorded query returns \
     (LINUX-4034), SynthInstance.lean:292-305"),
   (`Lean.Meta.isInstanceCore, "records noteFound, Instances.lean:374-377"),
-  -- the running simp set (LINUX-4034's seal): its recorded readers
+  -- the running simp set (the simp set's seal): its recorded readers
   (`Lean.Meta.Simp.Context.simpTheorems, "records noteTreeWhole of each set's extension tag, a whole read, \
     Simp/Types.lean:212-215"),
   (`Lean.Meta.Simp.Context.isErased, "records the name it asks about (SimpTheoremsArray.isErased), \
@@ -582,7 +582,7 @@ def allowed : List (Name × String) := [
     "records noteTreeKeyed (LINUX-4034); private, Simp/KeyedReads.lean:42-44"),
   (mkPrivateNameCore `Lean.Meta.Tactic.Grind.KeyedReads `Lean.Meta.Grind.Extension.getStateByKey,
     "records noteTreeKeyed (LINUX-4034); private, Grind/KeyedReads.lean:28-30"),
-  -- the tactics that read a keyed index by key (LINUX-4034): each runs its simp or grind call with a state its private
+  -- the tactics that read a keyed index by key: each runs its simp or grind call with a state its private
   -- by-key reader made (noteTreeKeyed) and hands no state on, so its own code is the only reader of that state
   (`Lean.Elab.Tactic.evalSimp, "runs simp with mkSimpContextByKey's context, Elab/Tactic/SimpByKey.lean"),
   (`Lean.Elab.Tactic.evalSimpAll, "runs simp_all with mkSimpContextByKey's context, Elab/Tactic/SimpByKey.lean"),
@@ -700,12 +700,12 @@ def allowed : List (Name × String) := [
     returns the number of modules it could not read back and its only outputs are their `.qcontrib` files; it reads \
     the parts it is given from disk (Writer.lean, reconstructedOf), not an environment's import data, and no compile \
     runs it"),
-  -- the toolchain mark (LINUX-2693): the mint and the mark's eliminators; the registration helpers are check 9's
+  -- the toolchain mark: the mint and the mark's eliminators; the registration helpers are check 9's
   (`Lean.mintToolchainMark, "builds a mark only while the toolchain's own linked initializers run \
     (toolchainStartup); any other caller gets none, and a mark authorizes nothing, Environment.lean:2117-2119"),
   (`Lean.ToolchainMark.casesOn, "the eliminator of a mark: it takes a mark and builds none, Environment.lean:2111"),
   (`Lean.ToolchainMark.recOn, "the eliminator of a mark: it takes a mark and builds none, Environment.lean:2111"),
-  -- registration (LINUX-2693): each registers the read policy and the descriptor objects it built, for a fresh state
+  -- registration: each registers the read policy and the descriptor objects it built, for a fresh state
   -- index, while the process initializes
   (`Lean.registerEnvExtension, "registers the EnvExtension it built for a fresh index (registerUsageDescriptorNative), \
     Environment.lean:2432"),
@@ -719,7 +719,7 @@ def allowed : List (Name × String) := [
     the exporter it builds reads the scope stack (getStateRaw) for the module's new entries alone, \
     ScopedEnvExtension.lean:536-583")]
 
-/-- The writers (LINUX-4034's seal): public declarations that reach a sealed raw value only to write it, and hand back no
+/-- The writers (the simp set's seal): public declarations that reach a sealed raw value only to write it, and hand back no
 read of it; a write reads nothing an importer's change can alter, so it records nothing. -/
 def writers : List (Name × String) := [
   (`Lean.Meta.Simp.Context.eraseTheorem, "erases a name from the running simp set (SimpTheoremsArray.eraseTheorem, \
@@ -903,7 +903,7 @@ def helperCast : String := "gives the extension that the helper just registered 
 /-- The private extension and reference declarations of the sealed modules whose state is not a reader's, each with
 why reading it gives no import data without a record (check 5). -/
 def stateExplained : List (Name × Name × String) := [
-  -- the casts of the registration helpers (LINUX-2693): Lean makes a private constant of each `unsafe` term
+  -- the casts of the registration helpers: Lean makes a private constant of each `unsafe` term
   (`Lean.EnvExtension, `Lean.registerEntryArrayExtension.unsafe_1, helperCast),
   (`Lean.EnvExtension, `Lean.registerEntryArrayExtension.unsafe_impl_2, helperCast),
   (`Lean.EnvExtension, `Lean.mkMapDeclarationExtension.unsafe_4, helperCast),
@@ -1065,7 +1065,7 @@ def recordedExt? (a : Expr) (d : Nat) : Option Nat := do
   return i
 
 /--
-Whether a value records the read it makes before it makes it (LINUX-2693): under its binders it is `let e := r; b`,
+Whether a value records the read it makes before it makes it: under its binders it is `let e := r; b`,
 where every recorder call of `r` (`stateRecorders`) records the extension state of one binder `x` of type
 `EnvExtension`, by `x`'s own index and name (`noteUsageState x.idx x.name kind env`, on a binder `env` of type
 `Environment`), `r` names no member of `s`, and `b` reads through `x` and `e` alone: it names `x`, no other binder of
@@ -1119,7 +1119,7 @@ def producesMark (ty : Expr) : Bool :=
   ty.getForallBody.getUsedConstants.contains markType
 
 /--
-The mark producers (LINUX-2693): every private declaration of a shipped module whose type's conclusion is a toolchain
+The mark producers: every private declaration of a shipped module whose type's conclusion is a toolchain
 mark, the private constructor of `ToolchainMark` included. They join S: a compile that names one, through `import all`
 of its module or a built private name, holds a mark it did not mint, so its record names a reader past the seal. A mark
 authorizes nothing (`registerPersistentEnvExtensionWithPolicy` ignores its `mark?`); this keeps what it is evidence of
@@ -1356,7 +1356,7 @@ partial def refusesFirst (v : Expr) (may : List Name := []) (ok : Name → Bool 
   | .const c _ => ok (opName c) || !isGuardedOp c
   | _ => true
 
-/-- Check 7 (LINUX-2693): the public declarations that take an extension descriptor and record a read, read or write
+/-- Check 7: the public declarations that take an extension descriptor and record a read, read or write
 state through it, or run one of its functions (`guardedOps`) before they refuse a copy of it (`refusesFirst`): each
 must refuse a descriptor that is not the registered object first, so that it neither records under a copy's name, which
 hides a later read of the extension (`lean_usage_note_state`'s bit per index), nor runs a copy's functions. For a
@@ -1688,7 +1688,7 @@ partial def callerUses (env : Environment) (e : Expr) (ctx : List Bool) (field :
     | _ => callerUses env f ctx field ++ walkArgs
   | _ => #[]
 
-/-- A reviewed registration helper (LINUX-2693): a public function a workspace may call, whose registration keeps its
+/-- A reviewed registration helper: a public function a workspace may call, whose registration keeps its
 relaxed read policy because `stored`, a private constant of the helper's module, was fixed while the toolchain
 initialized. `functions` is how many functions of its caller `stored` takes (`exportFields`). -/
 structure FixedHelper where
@@ -1749,7 +1749,7 @@ def fixFaults (env : Environment) (n : Name) : Array Name :=
   | some v => (callerUses env v [] none).foldl (fun a x => if a.contains x then a else a.push x) #[]
   | none => #[`noValue]
 
-/-- Check 9 (LINUX-2693): what keeps a relaxed read policy after the toolchain initialized vouches for the toolchain's own
+/-- Check 9: what keeps a relaxed read policy after the toolchain initialized vouches for the toolchain's own
 functions alone. (a) A shipped declaration fixes a registration (`fixers`) only as the initializer of a constant of
 `fixedHelpers`, as one of `fixedParts`, or as one of `openRegistrars`. (b) Each such initializer and part uses no function
 that it does not build, parameters, captured references and the constant's own input included, outside `exportFields`

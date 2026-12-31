@@ -8,7 +8,7 @@
 #    scratch writes under that githash, in a workspace with a store of its own.
 # 2. `xd`: the output of the library's `extraDepTargets` target changes. `T.B` reads that file with `include_str`, which
 #    no import records, so a kept `T.B` would replay the old text. The library also declares the file in `needs` (an
-#    `input_file`), so that `T.B`'s read of it is keyed (LINUX-2693: a read of an undeclared file gives no key) and
+#    `input_file`), so that `T.B`'s read of it is keyed (a read of an undeclared file gives no key) and
 #    stored as a file check of `T.B`'s entry, which no longer holds: `T.B` compiles with rule `io`.
 # The controls, in each case's package: a build with nothing changed replays `T.B` without deciding it, and a new
 # declaration in `T.A`, which changes `T.B`'s trace but nothing `T.B` asked, keeps it. Also, in `tc`, `LEAN_GITHASH`

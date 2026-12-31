@@ -5,7 +5,7 @@ import Lean
 its arguments.
 Its Lean declaration must borrow them too (`@&`): an owned argument is one the callee must release, so the caller
 passes a reference that the C function never drops, and every call leaks one reference to the view and one to the
-name (LINUX-2693).
+name.
 -/
 
 open Lean IR

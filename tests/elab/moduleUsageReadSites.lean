@@ -1,6 +1,6 @@
 import Lean
 /-!
-LINUX-2693: run the shared all-import read-site inventory in moduleUsageCensus.lean. Keeping its
+Run the shared all-import read-site inventory in moduleUsageCensus.lean. Keeping its
 explicit extension and reader tables there avoids a second copy and does not require a prebuilt
 olean of a neighboring elab test. The child imports both Lean and Lake and examines environment
 values and compiled references; it never scans source text.

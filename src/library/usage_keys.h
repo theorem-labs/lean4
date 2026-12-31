@@ -8,7 +8,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 #include "runtime/object.h"
 
 namespace lean {
-/* The keys level of usage recording (LINUX-2693, `lean --qkeys`): which keys the compile read, each once for the whole
+/* The keys level of usage recording (`lean --qkeys`): which keys the compile read, each once for the whole
 process, without the command that read it, without its answer, and without any order. One table per kind of read
 (`attributed_kind` in `src/library/usage_digest.cpp`), and more for the names the writer adds itself
 (`Lean.ModuleUsage.keySiteDeclConst` and its siblings).

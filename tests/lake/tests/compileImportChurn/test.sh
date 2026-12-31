@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A compile's key holds each import artifact by the object Lake hashed (LINUX-2693, Verification v44): a (state, hash)
+# A compile's key holds each import artifact by the object Lake hashed: a (state, hash)
 # pair taken around one read of the artifact's bytes, as git's index keeps them. The status-change time moves on every
 # hard link and unlink, which every route that shares a Lake cache makes on its entries (a restore links, a tree's or
 # the gc's removal unlinks), and on a rewrite in place whose size and modification time are put back (`cp -p`). `T.C`

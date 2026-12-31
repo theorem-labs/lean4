@@ -108,7 +108,7 @@ def Origin.converse : Origin → Option Origin
 
 /-- The identity under which the tree recorder notes a simp theorem that a retrieval returned (`noteOriginReturned`):
 the hash of its origin's key mixed with its orientation, so that a theorem a module adds in the converse orientation of
-an imported entry (`simp [← thm]`) is never taken for that entry, nor the reverse (LINUX-4034). -/
+an imported entry (`simp [← thm]`) is never taken for that entry, nor the reverse. -/
 def Origin.returnedId (o : Origin) : UInt64 :=
   mixHash (hash o.key) (match o with | .decl _ _ true => 2 | _ => 1)
 
@@ -667,7 +667,7 @@ structure SimpTheorems where
   toUnfoldThms : PHashMap Name (Array Name) := {}
   /-- The hash of the name of the simp extension whose state this is (`Lean.usageTreeId`), set once the import has
   folded in the imported entries (`mkSimpExt`) and kept by every update; `0` for a set built here (`simp only [...]`)
-  and during that fold. The usage data records each query of `pre` and `post` with its tree (LINUX-4034). A scalar, so
+  and during that fold. The usage data records each query of `pre` and `post` with its tree. A scalar, so
   it adds no allocation. -/
   usageTree    : UInt64 := 0
   deriving Inhabited
@@ -862,13 +862,13 @@ def addSimpTheorem (ext : SimpExtension) (declName : Name) (post : Bool) (inv : 
     ext.add (SimpEntry.thm simpThm) attrKind
 
 /-- `mkSimpExt`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`): every function the
-import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+import runs is the toolchain's code, whoever calls the helper. -/
 private builtin_initialize simpRegistration : FixedRegistration Name SimpExtension ←
   fixScopedRegistrationWithSummaries (summarize := SimpModuleSummary.ofEntries)
       (addImported := SimpModuleSummary.addImported) fun name => {
     name     := name
     initial  := {}
-    -- the tag the usage data records this set's queries with, kept by every update of the state (LINUX-4034); set
+    -- the tag the usage data records this set's queries with, kept by every update of the state; set
     -- after the import's fold of the imported entries, which so records no name a reader asks about (`noteEntryName`)
     finalizeImport := fun d => { d with usageTree := usageTreeTag name }
     addEntry := fun d e => d.addSimpEntry e
@@ -884,7 +884,7 @@ private builtin_initialize simpRegistration : FixedRegistration Name SimpExtensi
       else .uniform (some e)
   }
 
-/-- The extension of a simp set, registered as indexed (LINUX-4034). A workspace's set keeps its precision
+/-- The extension of a simp set, registered as indexed. A workspace's set keeps its precision
 (`simpRegistration`). -/
 @[noinline, nospecialize]
 def mkSimpExt (name : Name := by exact decl_name%) : IO SimpExtension := do

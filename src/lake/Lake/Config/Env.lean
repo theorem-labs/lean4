@@ -144,7 +144,7 @@ public structure Env where
   Whether the builds of this Lake write no entry to the usage store (`LAKE_KEEP_ENTRIES=off`), neither for a result of
   the build service (`Module.noteServiceRecords`) nor for a local compile (`Module.buildLean`): for a build whose store
   no later build reads, e.g., a grade in a machine of its own. Only with `usageKeepOff`; `Env.compute` refuses it alone.
-  No key and no compile's environment has it.
+  No key has it, and outside Windows no compile's environment has it.
   -/
   usageEntriesOff : Bool := false
   /--

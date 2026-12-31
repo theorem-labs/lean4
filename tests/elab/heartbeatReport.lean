@@ -2,7 +2,7 @@ import Lean
 open Lean
 
 /-!
-`LEAN_HEARTBEAT_REPORT=1` (LINUX-2693): `lean` writes a `.hbreport` next to the `.olean`, one row per command with the
+`LEAN_HEARTBEAT_REPORT=1`: `lean` writes a `.hbreport` next to the `.olean`, one row per command with the
 heartbeats used and the budget at its tightest check and the heartbeat exceptions thrown in it, caught or not, and a
 second row, named `synthInstance <command>`, for its checks of instance synthesis's own budget. A module
 that catches a synthesis timeout reports `thrown=1`; a module with ample headroom reports `thrown=0` and checks far from

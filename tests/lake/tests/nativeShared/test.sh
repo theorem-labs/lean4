@@ -2,7 +2,7 @@
 source ../common.sh
 
 # Native files (objects, archives, shared libraries) of a package that two workspaces require by path, and so build in
-# one build directory (LINUX-4202). Each race row holds one build at a set point, with a pause and not by chance, while
+# one build directory. Each race row holds one build at a set point, with a pause and not by chance, while
 # the other build runs; `row.sh` says what each row starts from and checks. A row runs in each order of the two
 # workspaces (`ORDERS`, default `ab ba`), each time in its own tree, and prints `ROW <row>-<order> ok` only when it
 # reached its last check; `CASES` selects rows.

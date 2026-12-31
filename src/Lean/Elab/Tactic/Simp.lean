@@ -434,7 +434,7 @@ def elabSimpArgs (stx : Syntax) (ctx : Simp.Context) (simprocs : Simp.SimprocsAr
           starArg := !ignoreStarArg && (starArg || arg matches .star)
           args := args.push (argStx, arg)
 
-        -- the running simp set changes through the context's writers, which read none of it (LINUX-4034's seal)
+        -- the running simp set changes through the context's writers, which read none of it (the simp set's seal)
         let mut ctx := ctx
         let mut simprocs  := simprocs
         for (ref, arg) in args do

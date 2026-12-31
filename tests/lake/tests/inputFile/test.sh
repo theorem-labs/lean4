@@ -11,7 +11,7 @@ test_no_out -q resolve-deps
 
 # exe_values EXPECTED: runs `lake -q exe test`, whose values (the lines that are not the build's) must be EXPECTED. The
 # module reads `inputs/untraced.txt` and `inputs/barz/untraced.txt` with `include_str` and no declaration, which leaves it
-# with no key (LINUX-2693): the build warns, naming the first of them, and compiles the module on every build.
+# with no key: the build warns, naming the first of them, and compiles the module on every build.
 exe_values() {
   echo '$' lake -q exe test
   if "$LAKE" -q exe test > produced.out 2>&1; then rc=0; else rc=$?; fi

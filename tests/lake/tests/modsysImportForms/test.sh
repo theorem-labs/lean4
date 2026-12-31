@@ -2,7 +2,7 @@
 # For every import form, does Lake hand a compile what its loader reads, and does a compile that reads handed import
 # bytes at compile time fail closed? A part the loader reads that is not handed is read past the setup. A compile-time
 # byte read of a handed import artifact is never keyed (`Lake.ModuleReads.classify`: the key holds the imports' answers
-# to the compile's questions, not their bytes; S1 `fb5f54a5`), so such a root has no key and compiles on every build.
+# to the compile's questions, not their bytes), so such a root has no key and compiles on every build.
 #
 # Each case is a root importing a chain `A` -> `B` -> `C` of `module` files: the root imports `A` with one root form,
 # `A` imports `B` with each form that Lean accepts in a `module` (`import`, `public import`, `import all`, `meta import`,
@@ -32,8 +32,8 @@
 #   UNDERHANDED  the loader (`forms.py`'s port of `Lean.importModulesCore`'s rules) reads a part the setup does not hand
 #   INVALID      a build gave no value, an edit changed a public `.olean` or left an `.ir`, the reader saw no change
 #                although it is handed a part the edit changes, or the observation named is no handed part of the chain
-# The test fails unless every case is OK and `FORMS-CONTROL` is OK. Control for the unkeyed rows: the mutant
-# `linux-2693/s1-mutant-import-read-keyed`, which keys such a read, gives KEYED and KEPT rows.
+# The test fails unless every case is OK and `FORMS-CONTROL` is OK. Control for the unkeyed rows: a mutant
+# that keys such a read (commit 2a1516ebf540 on sjawhar/lean4) gives KEYED and KEPT rows.
 source ../common.sh
 
 ./clean.sh

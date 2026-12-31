@@ -11,7 +11,7 @@ export LAKE_USAGE_KEEP=off
 # file of its own at a random name (`IO.FS.createTempFile`) in `order.d`, which `TMPDIR` names and `LAKE_LEAN_ENV`
 # hands the compile; `order` writes the module names into `order.txt` in that order. A file at a random name is the
 # compile's scratch (a `mktemp`: src/lake/Lake/Build/ModuleReads.lean:435), so each module keeps its key; an append to
-# one `order.txt` that the compiles share is a write outside their scratch, which gives no key (LINUX-2693).
+# one `order.txt` that the compiles share is a write outside their scratch, which gives no key.
 mkdir -p order.d
 export TMPDIR="$PWD/order.d" LAKE_LEAN_ENV=TMPDIR
 order() {

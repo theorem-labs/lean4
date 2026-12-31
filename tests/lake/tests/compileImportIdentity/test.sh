@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A compile's key holds each import artifact by the object Lake took the artifact's hash from (LINUX-2693): a compile's
+# A compile's key holds each import artifact by the object Lake took the artifact's hash from: a compile's
 # open of a handed import artifact is keyed only if it reached that object (its device and inode). The workspaces `a`
 # and `b` require the path package `dep`, so `b` can rebuild `dep`'s module `D` while `a` compiles `T.Slow`, which
 # imports `D`. The cases:

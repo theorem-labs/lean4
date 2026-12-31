@@ -3,7 +3,7 @@ open Lean
 
 /-!
 An extension's usage policy cannot be both namespace-keyed and scoped: both key a read row by namespace, and a row is
-read once per key, so registration refuses the extension before it registers anything (LINUX-2693).
+read once per key, so registration refuses the extension before it registers anything.
 -/
 
 #eval show IO Unit from do

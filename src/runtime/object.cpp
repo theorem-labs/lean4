@@ -809,7 +809,7 @@ extern "C" LEAN_EXPORT void lean_mark_mt(object * o) {
 
 LEAN_THREAD_PTR(lean_task_object, g_current_task_object);
 
-/* The hooks through which a task takes on the command its spawner's reads were attributed to (LINUX-2693): the usage
+/* The hooks through which a task takes on the command its spawner's reads were attributed to: the usage
 recorder (`src/library/usage_digest.cpp`) installs them; `capture` gives the calling thread's command, `swap` sets it and
 gives the one it replaces. Unset, a task runs under the command its worker thread has. */
 static uint64_t (*g_task_command_capture)() = nullptr;

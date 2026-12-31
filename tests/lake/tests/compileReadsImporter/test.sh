@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The importers of a module with no key decide on that module's outputs, as on any import's (LINUX-2693, layer 1,
-# c-seal's importer case): the module with no key compiles on every build, and an importer recompiles only when what it
+# The importers of a module with no key decide on that module's outputs, as on any import's
+# (the seal check's importer case): the module with no key compiles on every build, and an importer recompiles only when what it
 # uses of the module's outputs changed. `T.K` reads `data/u.txt`, which no `needs` declares (`include_str`), so it has
 # no key; `T.I` imports `T.K` and `T.A` and prints what it uses of them. Each build writes its decisions
 # (`LAKE_USAGE_DECISIONS`, `LABEL.dec.jsonl`):

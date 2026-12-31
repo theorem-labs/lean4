@@ -106,7 +106,7 @@ def registerSimplePersistentEnvExtension {α σ : Type} [Inhabited σ] (descr : 
 /-- `registerEntryArrayExtension`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`):
 the push of a new entry and the concatenation of the imported modules' entries are the toolchain's code, whoever calls
 it. An initializer's value has a type in `Type`, so it cannot be a function of the payload type: it is fixed at
-`EnvExtensionEntry`, and the helper casts (LINUX-2693). -/
+`EnvExtensionEntry`, and the helper casts. -/
 private builtin_initialize entryArrayRegistration :
     FixedRegistration (Name × EnvExtension.AsyncMode × Bool)
       (SimplePersistentEnvExtension EnvExtensionEntry (Array EnvExtensionEntry)) ←
@@ -127,7 +127,7 @@ as the tag, simp and label helpers' are. A registration through it keeps its rel
 (`entryArrayRegistration`): the import records nothing, for the concatenation neither throws, prints nor
 reads anything else, and what it builds is observable only through the state, whose readers record the module arrays
 they read (`stateImports`, `moduleEntries`). A registration that passes its own `addImportedFn`, even this same
-concatenation, gets the strict policy, so that its import records a read of its entries (LINUX-2693).
+concatenation, gets the strict policy, so that its import records a read of its entries.
 -/
 @[noinline, nospecialize]
 def registerEntryArrayExtension {α : Type} (name : Name := by exact decl_name%)
@@ -280,14 +280,14 @@ deriving Inhabited
 
 /-- `mkMapDeclarationExtension`'s registration, fixed at `EnvExtensionEntry` as `entryArrayRegistration` is. It takes the
 registrant's exporter, which runs when a module's data is written and never at an import; the state it is given holds no
-imported entry, since the import builds an empty one (LINUX-2693). -/
+imported entry, since the import builds an empty one. -/
 private builtin_initialize mapDeclarationRegistration :
     FixedRegistration (Name × EnvExtension.AsyncMode × Bool ×
         (Environment → NameMap EnvExtensionEntry → OLeanEntries (Array (Name × EnvExtensionEntry))))
       (PersistentEnvExtension (Name × EnvExtensionEntry) (Name × EnvExtensionEntry) (NameMap EnvExtensionEntry)) ←
   -- `find?` and `contains` binary-search the declaring module's array, so the registrar sorts whatever the exporter
   -- returns, last (`ExportLayout.sortedMap`), and takes the first component as the key: an exporter that filters or
-  -- reorders cannot make a read find another declaration's entry or miss its own (LINUX-2693).
+  -- reorders cannot make a read find another declaration's entry or miss its own.
   fixPersistentRegistration (α := Name × EnvExtensionEntry) (β := Name × EnvExtensionEntry)
     (σ := NameMap EnvExtensionEntry) (layout := fun _ => .sortedMap)
     fun (name, asyncMode, logWrites, exportEntriesFn) => do
@@ -399,7 +399,7 @@ def contains [Inhabited α] (ext : MapDeclarationExtension α) (env : Environmen
 
 end MapDeclarationExtension
 
-/-! ## Keyed-entries extensions (LINUX-2693, PC-S3-entries) -/
+/-! ## Keyed-entries extensions -/
 
 /-- An entry of a keyed-entries extension: the key its registration's function gave the value when a command added it
 (`KeyedEntriesExtension.add`), and the value. -/
@@ -410,7 +410,7 @@ An extension whose imported state is only its entries, each stored with the key 
 when a command added it; a key may hold entries of many modules (machcsl's ECI registries). The only read path is
 `findEntries`, which records the `entry` question of the extension and the key (C1 row 4). The fields are private, so
 no reader reaches the state (a raw read would bypass the key) or runs the key function: after the adding command only
-stored keys are read, by the importer, the contribution writer and Lake (PC-S3-entries).
+stored keys are read, by the importer, the contribution writer and Lake.
 -/
 structure KeyedEntriesExtension (α : Type) where private mk ::
   private ext : PersistentEnvExtension (KeyedEntry α) (KeyedEntry α) (Array (KeyedEntry α))
@@ -425,7 +425,7 @@ instance : Inhabited (KeyedEntriesExtension α) := ⟨KeyedEntriesExtension.plac
 /-- `registerKeyedEntriesExtension`'s registration, fixed at `EnvExtensionEntry` as `entryArrayRegistration` is. It
 builds every function the read policy vouches for: an import that builds nothing from the imported entries, which stay
 in the raw arrays; the export of the module's own entries in add order; the projection of the stored key. The
-registrant's own key function is no part of it (LINUX-2693). -/
+registrant's own key function is no part of it. -/
 private builtin_initialize keyedEntriesRegistration :
     FixedRegistration Name (PersistentEnvExtension (KeyedEntry EnvExtensionEntry) (KeyedEntry EnvExtensionEntry)
       (Array (KeyedEntry EnvExtensionEntry))) ←

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A handed input's state at the compile is the one the module's key holds (LINUX-2693, round 1 blocking finding 2), or
+# A handed input's state at the compile is the one the module's key holds, or
 # the compile gets no key. The library `needs` an `input_file` (`data.bin`, by its bytes) and an `input_dir` (`dir/`);
 # T.B imports T.A and turns what it reads at compile time into its value `b` (the length of a file, 0 if absent). T.A's
 # compile waits until the test changes a handed input, so the change lands while Lake takes T.B's key or compiles it.

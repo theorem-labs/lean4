@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A module whose compile has no key publishes nothing to a cache, so `lake build -o` records no outputs entry for it
-# (LINUX-2693, round 1 blocking finding 12): the entry would sit under the job's trace, the key every fresh tree
+# A module whose compile has no key publishes nothing to a cache, so `lake build -o` records no outputs entry for
+# it: the entry would sit under the job's trace, the key every fresh tree
 # computes, and `lake cache put` would publish it. Nor does it get an entry in the usage store, from which a later
 # decision could restore it. Rows, the two trees sharing one Lake cache:
 #   keyless  T.A reads `data.txt`, which the library does not declare, at compile time, so it gets no key (Lake warns

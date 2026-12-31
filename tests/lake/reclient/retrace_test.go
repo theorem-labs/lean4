@@ -89,7 +89,7 @@ func TestServiceReplacesLocalKeptModule(t *testing.T) {
 	}
 	integrityEqual(t, stem+".olean", original)
 	keptTrace := integrityRead(t, stem+".trace")
-	// The service takes no ordinary output, compiled or kept (task 4.21): a build that may not compile leaves both.
+	// The service takes no ordinary output, compiled or kept: a build that may not compile leaves both.
 	out, err := c.run(t, root, true, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_FALLBACK=fail"), "build", "--no-build", "+P.B")
 	nativeRouteExit(t, out, err, 3)
 	if got := calls(); len(got) != 0 {

@@ -12,7 +12,7 @@ public import Lean.Meta.Tactic.Simp.SimpTheorems
 public import Lean.Meta.Tactic.Simp.SimpCongrTheorems
 import Lean.Meta.Tactic.Replace
 import Init.Data.Nat.Internal.Linear
-import all Lean.ConstTrie  -- `SealedData.get`, for the running simp set's raw reader (LINUX-4034's seal)
+import all Lean.ConstTrie  -- `SealedData.get`, for the running simp set's raw reader (the simp set's seal)
 public section
 namespace Lean.Meta
 namespace Simp
@@ -75,7 +75,7 @@ structure Context where
   indexConfig       : ConfigWithKey := default
   /-- `maxDischargeDepth` from `config` as an `UInt32`. -/
   maxDischargeDepth : UInt32 := UInt32.ofNatClamp config.maxDischargeDepth
-  /-- The running simp set, sealed (LINUX-4034): the simp tactics read it by key, so code outside the toolchain reaches
+  /-- The running simp set, sealed: the simp tactics read it by key, so code outside the toolchain reaches
   it only through `Context.simpTheorems` and `getSimpTheorems`, which record a whole read, the retrieval
   `getMatchingSimpTheorems`, which records the keys it computes, and the name readers (`Context.isErased`,
   `Context.isDeclToUnfold`), which record the names they ask about. Its projection is the raw reader, one of
@@ -196,7 +196,7 @@ def Context.setConfig (context : Context) (config : Config) : MetaM Context := d
     indexConfig := (← mkIndexConfig config)
   }
 
-/-- The running simp set, unsealed: the raw reader of LINUX-4034's seal (in `Lean.sealedDataModules`' S). It records
+/-- The running simp set, unsealed: the raw reader of the simp set's seal (in `Lean.sealedDataModules`' S). It records
 nothing; only the recorded readers and the writers below, and the simp tactics' own retrieval loops, call it. -/
 private def Context.simpTheoremsUnsealed (c : Context) : SimpTheoremsArray :=
   c.simpTheoremsRaw.get
@@ -205,7 +205,7 @@ private def Context.simpTheoremsUnsealed (c : Context) : SimpTheoremsArray :=
 def Context.setSimpTheorems (c : Context) (simpTheorems : SimpTheoremsArray) : Context :=
   { c with simpTheoremsRaw := .mk simpTheorems }
 
-/-- The running simp set as a whole read (LINUX-4034's seal): the usage data records each of its sets that is an
+/-- The running simp set as a whole read (the simp set's seal): the usage data records each of its sets that is an
 extension's state as read whole (`noteTreeWhole`). Code that reads the set at a finer grain uses
 `getMatchingSimpTheorems` or the name readers. -/
 @[noinline]
@@ -356,7 +356,7 @@ instance : Nonempty MethodsRef :=
 abbrev SimpM := ReaderT MethodsRef $ ReaderT Context $ StateRefT State MetaM
 
 /-- A writer: the context one discharge level deeper. The combinators over the context's writers below are inlined,
-so that a call allocates no closure for its action; the writer, which builds the context, is not (LINUX-4034's seal). -/
+so that a call allocates no closure for its action; the writer, which builds the context, is not (the simp set's seal). -/
 @[noinline]
 def Context.incDischargeDepth (c : Context) : Context :=
   { c with dischargeDepth := c.dischargeDepth + 1 }
@@ -520,7 +520,7 @@ structure Simprocs where
   erased       : PHashSet Name := {}
   /-- The hash of the name of the simproc extension whose state this is (`Lean.usageTreeId`), set in its initial
   state and kept by every update; `0` for a set built here (`simp only [...]`). The usage data records each query of
-  `pre` and `post` with its tree (LINUX-4034). A scalar, so it adds no allocation. -/
+  `pre` and `post` with its tree. A scalar, so it adds no allocation. -/
   usageTree    : UInt64 := 0
   deriving Inhabited
 
@@ -602,7 +602,7 @@ def getSimpTheorems : SimpM SimpTheoremsArray :=
   return (← readThe Context).simpTheorems
 
 /-- The running simp set as it is, for the simp tactics' own steps, which read it through recorded retrievals and name
-readers; the raw reader of LINUX-4034's seal, private to the toolchain. -/
+readers; the raw reader of the simp set's seal, private to the toolchain. -/
 @[inline]
 private def getSimpTheoremsRaw : SimpM SimpTheoremsArray :=
   return (← readThe Context).simpTheoremsUnsealed
@@ -610,7 +610,7 @@ private def getSimpTheoremsRaw : SimpM SimpTheoremsArray :=
 /--
 The theorems of the running simp set that `e` matches, each with the number of arguments of `e` past its left-hand
 side's, as `DiscrTree.getMatchWithExtra` finds them in every set's `pre` and `post` trees (`withSimpIndexConfig`),
-erased theorems left out. The recorded retrieval of LINUX-4034's seal, for code outside the toolchain that looks up the
+erased theorems left out. The recorded retrieval of the simp set's seal, for code outside the toolchain that looks up the
 running set (machcsl-riscv's `regRead`): it records the keys it computes on each tree, each entry it returns and the
 name it asks about whether erased: the queries, returned entries and names that an `index` question of the trace is
 built from (C1 row 8).

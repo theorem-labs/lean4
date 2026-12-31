@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `lake check` and `lake comparator` use what `lake build` made (LINUX-2693, condition A96). Both set
+# `lake check` and `lake comparator` use what `lake build` made. Both set
 # `LEAN_ABORT_ON_PANIC` for the processes that they start, so that no panic goes on with a default value. A module's key
 # holds that variable, so it reaches the compiles only where the user set it (`Lake.panicGuardVar`). Rows:
 #   reuse    after `lake build`, neither command replaces an `.olean` or a trace: in the sandbox, without it, and with the

@@ -966,7 +966,7 @@ public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord :=
 /-- The record as its one line. -/
 public def DecisionRecord.line (d : DecisionRecord) : String := canonicalJson d.toJson
 
-/-- Whether a record meets the production bar (Task 4.16): a decision whose rule, if any, is one a decision gives
+/-- Whether a record meets the production bar: a decision whose rule, if any, is one a decision gives
 (C5's rule set), or a `selfCheck` record with a closure rule, an ordinary refusal the self-check's closure check made
 (acceptance counts it with its rule and provider). A `selfCheckMiss`, a self-check's difference, never meets it. -/
 public def DecisionRecord.meetsProductionBar (d : DecisionRecord) : Bool :=

@@ -301,8 +301,8 @@ inplace() {
 }
 
 # `.olean` bytes changed in place, with its size and modification time kept: the write moves its status-change time,
-# so Lake reads the file again, finds other bytes than its trace's, and never replays or adopts them (Verification
-# v44's betweenown row): the cache entry the file is a link of leaves the cache, and `T.A` has its own bytes again
+# so Lake reads the file again, finds other bytes than its trace's, and never replays or adopts them:
+# the cache entry the file is a link of leaves the cache, and `T.A` has its own bytes again
 # with no compile, whatever its `.hash` file holds. `T.A`'s trace still names the service's record, so Lake fetches
 # the lost output by its digest: after it removed the file for its `.hash` (`unchangedOutputs?`,
 # `dropRewrittenOutputs`), or, with neither the stamp record nor the `.hash` file, when the replay finds other bytes
@@ -331,8 +331,8 @@ expect_runs 0 -
 
 # Another file with the variant's bytes, a second link and the original modification time, whose `.hash` file holds the
 # variant's hash: its stat is not its stamp's, so Lake reads it, finds other bytes than `T.A`'s trace, and removes it;
-# `T.A` is restored from its cache entry, with its own bytes, and the importer replays (Verification v44's fourth
-# import-state case: an output rewritten at rest is never replayed or adopted)
+# `T.A` is restored from its cache entry, with its own bytes, and the importer replays (the rule for
+# an import state: an output rewritten at rest is never replayed or adopted)
 new_case replaced
 f="$T/$OUT/A.olean"
 test_cmd cp -p "$f" "$W/replaced.orig.olean"

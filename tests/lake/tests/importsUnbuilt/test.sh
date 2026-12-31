@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # An import that the header resolves through `LEAN_PATH` from a directory Lake does not build is not a file the
-# importer's key holds, so it leaves the importer with no key (LINUX-2693, layer 1): the build warns, naming a file of
+# importer's key holds, so it leaves the importer with no key: the build warns, naming a file of
 # that directory, and the importer compiles on every build, so it never replays a stale value. The toolchain is keyed
 # as a whole, by its identity: an import of it keeps the importer's key.
 #

@@ -1000,7 +1000,7 @@ def prefixReaders : List (Name × Bool × String) := [
     throwError "moduleUsageCensus found {errors.size} issue(s) (of {registered.size} registered, {reachedExts.size} reachable extensions):\n{"\n".intercalate errors.toList}"
 
 /-!
-LINUX-2693: unlike the compiler-only census above, this census classifies every persistent
+Unlike the compiler-only census above, this census classifies every persistent
 extension after importing Lean and Lake. Lake's attributes are `builtin_initialize`d, so only Lake's
 own process registers them, and no compile with usage recording reads them. The expected table is
 independent of registration flags.
@@ -1027,7 +1027,7 @@ def summarized : List Name := [
   `Lean.Meta.NormCast.normCastExt.down, `Lean.Meta.NormCast.normCastExt.squash,
   `Lean.Meta.Tactic.BVDecide.metaIntToBitVecExt, `Lean.Meta.Grind.normExt]
 
-/-- Explicit inventory from LINUX-2693/ext-inventory-md, checked against registration, not inferred
+/-- Explicit inventory, checked against registration, not inferred
 from registration. A new extension must acquire an intentional row here. -/
 def extensionGroups : List (ReadClass × String × List Name) := [
   (.usageInternal, "the summaries of an extension's entries, a function of them and of which names their module declares: \
@@ -1390,8 +1390,8 @@ def coarseAccessors : List Name := [
   `Lean.PersistentEnvExtension.exportedEntries, `Lean.PersistentEnvExtension.nonEmptyImportedEntries,
   `Lean.noteUsageHeaders]
 
-/-- Planted failure (LINUX-2693): a reader listed as precise (`recordsK1`, `plantedPreciseRows`) that calls the coarse
-compiler-table lookup `findExtEntry?` directly, as `findExtEntryByName?` did on round 2's undigested branch. The
+/-- Planted failure: a reader listed as precise (`recordsK1`, `plantedPreciseRows`) that calls the coarse
+compiler-table lookup `findExtEntry?` directly, as `findExtEntryByName?` once did on its undigested branch. The
 inventory must report it (`checkReadSites`); a precise reader may reach `findExtEntry?` only through a dispatcher that
 checks the table first (`findExtDispatchers`). Its lookups search what they are passed, as `getDeclCore?`'s do: with
 lookups that ignore their arguments, the compiler drops the inlined reads of the module arrays and the state, and the
@@ -1828,7 +1828,7 @@ def walkStops : List (Name × String) := [
     "unificationHintExtension is crossWhole (UnificationHint.lean: stateImports := false); the read records \
       the table's generation (recordExtGenAccess)")]
 
-/-- Entry points of reduction and realization (dispatch://LINUX-2693/comment/91be954b-8eec-4244-b0fc-30911fe1a0d6).
+/-- Entry points of reduction and realization.
 Each is a walk stop and also a root of its own walk, which needs each coarse recording below it reached through a
 classed row: the stop hides no coarse read it makes itself. -/
 def reductionStops : List (Name × String) :=
@@ -1854,8 +1854,8 @@ def findExtReaders : List (Name × List Name × String) := [
   (`Lean.IR.findEnvDecl, [`Lean.IR.declMapExt], "IR code")]
 
 /-- The public compiler-table lookups that take any table: each passes it to its precise core (`findExtEntryByName?`
-through the core) only when `declDigestedCompilerTables` holds its name, and reads any other with `findExtEntry?`
-(LINUX-2693). `checkReadSites` checks that each one's value names the guard, the core and `findExtEntry?`, and is a
+through the core) only when `declDigestedCompilerTables` holds its name, and reads any other with
+`findExtEntry?`. `checkReadSites` checks that each one's value names the guard, the core and `findExtEntry?`, and is a
 coarse row, not a walked one. -/
 def findExtDispatchers : List (Name × Name × String) := [
   (`Lean.Compiler.LCNF.getDeclCore?, `Lean.Compiler.LCNF.getDigestedDeclCore?, "a DeclExt it is passed"),
@@ -1863,7 +1863,7 @@ def findExtDispatchers : List (Name × Name × String) := [
 
 /-- The local-state lookups of the precise declaration readers (`PersistentEnvExtension.getLocalState`): each reads the
 state raw only behind `localStatePrecise`, which holds only for a registration that keeps the state to the module's
-own entries, and otherwise through the recording `getState` (LINUX-2693, #50 round 1). The walk stops at each one;
+own entries, and otherwise through the recording `getState`. The walk stops at each one;
 `checkReadSites` checks that its value names the guard and both reads. -/
 def localStateDispatchers : List (Name × String) := [
   (`Lean.PersistentEnvExtension.getLocalState, "the local state of a precise reader's extension")]

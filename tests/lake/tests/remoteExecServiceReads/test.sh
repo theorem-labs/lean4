@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A compile on the build service is keyed by the rule of a local one (LINUX-2693, layer 1; `ModuleReads.classify`):
+# A compile on the build service is keyed by the rule of a local one (`ModuleReads.classify`):
 # an observation is keyed only if its spelling, normalized lexically against the record's `cwd` (the action's input
 # root), is a file Lake handed the action, whose bytes the action's input digests hold; what the compile allocates in
 # its output directories is scratch; anything else leaves the module with no key, so the next build in service mode
@@ -21,9 +21,9 @@
 #   realpath    T.Rp takes the real path of the handed `data/keyed.txt`: NO KEY, else KEPT
 #   create      T.Cr creates `data/made.txt` with `.writeNew` and removes it: NO KEY, else KEPT
 #   init        T.In imports T.Ii, whose `initialize` code searches the search path for `Zz.M`: NO KEY, else KEPT
-# r4: a tree of its own, with no `needs` (v5's service stages no declared input), whose artifacts are restored into the
-# build directory (without the restore, v5's service mode sends T.Q again after the change, so that its control shows
-# no stale keep). T.Q prints the size of its import T.Qa's `.olean`, which it reads at
+# r4: a tree of its own, with no `needs` (an earlier service mode staged no declared input), whose artifacts are
+# restored into the build directory (without the restore, that service mode sent T.Q again after the change, so that
+# its control shows no stale keep). T.Q prints the size of its import T.Qa's `.olean`, which it reads at
 # compile time (seal-red R4). After the first build only T.Qa changes, by a definition that T.Q does not use, and the
 # next build runs. Rows:
 #   r4          T.Q is sent again and prints the size of T.Qa's new `.olean` (NO KEY); a kept T.Q replays the old

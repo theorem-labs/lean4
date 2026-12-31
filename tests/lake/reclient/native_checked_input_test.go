@@ -21,8 +21,8 @@ import (
 // bytes by a rename, as a build does. No action may take the other bytes: Lake reads the object with no lock, checks it
 // against the hash that the link's key names, reads it again up to three times, and fails and names the file and both
 // hashes (`readNativeRequestInput`); a path that it sends goes with the digest of the bytes it checked, which the
-// client checks again (`expectedDigest`). Item 14 of LINUX-2693; red on af2d534a08d4 and on mutant m14-path-unchecked,
-// which send the object by path unchecked.
+// client checks again (`expectedDigest`). Red on an earlier form of this fix and on a mutant,
+// both of which send the object by path unchecked.
 func TestNativeLinkTakesNoReplacedObject(t *testing.T) {
 	nativeReplacedObjectCase(t, false)
 }

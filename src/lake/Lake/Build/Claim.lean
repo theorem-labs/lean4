@@ -984,7 +984,7 @@ after that check, with its lines (see `startBuildPush`). A push that cannot star
 not a build failure and no warning: the build records it once in its read status, however many
 outputs try to start the push again, and logs it at its end, at verbose level (`RemoteReadStatus.notices`;
 the checkpoint that starts the push runs in no job). With `publish := false` (the Lean runtime that the key binds cannot be
-measured: plan task 4.21), nothing is queued and a held claim is marked `failed`.
+measured), nothing is queued and a held claim is marked `failed`.
 -/
 public def queueCompiledOutputs
   (claim? : Option HeldClaim) (pkg : Package) (inputHash : Hash) (target : String)

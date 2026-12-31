@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source ../common.sh
 
-# Lake reads lakefile.lean once (A29, LINUX-2693): the configuration that it elaborates and the hash that the
+# Lake reads lakefile.lean once: the configuration that it elaborates and the hash that the
 # configuration's trace records come from the same bytes. Lake is paused at its second opening of lakefile.lean for
 # reading (PauseAtOpen.c), and the file goes from v1 to v2 meanwhile; then the file goes back to v1. A Lake that hashes
 # one read and elaborates another has saved v2's configuration under v1's hash, and the next build with v1 reuses it:

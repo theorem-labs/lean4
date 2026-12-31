@@ -7,7 +7,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 #include <cstdint>
 
 namespace lean {
-/* Every switch of usage recording (LINUX-2693), in one word, so that a reader on a hot path tests one load whatever it
+/* Every switch of usage recording, in one word, so that a reader on a hot path tests one load whatever it
 asks: `src/library/usage_digest.cpp` defines it. A bit is set when a compile asks for it and, but for `usage_flag_keys`,
 never cleared. The Lean side
 names the same bits (`Lean.usageFlagUsed`, `Lean.usageGuardEnv`, ... in `src/Lean/Util/UsedByChecks.lean`) and reads the

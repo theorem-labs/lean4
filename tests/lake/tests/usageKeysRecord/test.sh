@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The keys level (LINUX-2693): `lean -o --qcontrib --qkeys` keeps which keys the compile read, without their answers and
+# The keys level: `lean -o --qcontrib --qkeys` keeps which keys the compile read, without their answers and
 # without the commands that read them. Every module is compiled three ways, each on the imports that way built: `offer`
 # (`--qcontrib` alone), `keys` (`--qkeys` too), and `full` (`--qtrace`, the whole collector).
 #   outputs   every part an importer loads, and the contribution record, equal in the three, byte for byte

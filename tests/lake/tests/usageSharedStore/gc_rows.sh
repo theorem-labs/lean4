@@ -1,4 +1,4 @@
-# Store retention (plan task 4.14), sourced by `test.sh` after its other rows, whose variables it uses: one timeline of
+# Store retention, sourced by `test.sh` after its other rows, whose variables it uses: one timeline of
 # simulated days (`usage-gc --now`) on the shared store (a bucket of its own, `gc-usage`, and the collector identity
 # `gc` with the production bindings) and on a local store (a copy of W1's), each holding W1's four entries and a
 # manifest of N's, A's and B's written on day 0 (C is referenced through its index alone). The rows, in timeline order:

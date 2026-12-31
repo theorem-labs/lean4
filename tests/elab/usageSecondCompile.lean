@@ -2,7 +2,7 @@ import Lean
 /-!
 Usage recording is process-wide and never switched off, and the IR interpreter records a declaration it resolves once
 per process (`src/library/ir_interpreter.cpp`, `lookup_symbol`), so one process records one compile: `runFrontend`
-refuses a second recorded compile in the same process with an error, never records it silently (LINUX-2693). This
+refuses a second recorded compile in the same process with an error, never records it silently. This
 process runs a recorded compile (an `.olean` and a question trace) and then a second one; the second fails, and writes
 no trace.
 -/

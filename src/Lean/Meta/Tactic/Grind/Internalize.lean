@@ -288,7 +288,7 @@ private def activateTheoremsCore [TheoremLike α] (declName : Name)
     (activateThm : α → GoalM Unit) : GoalM Unit := do
   if let some (thms, s) := (← getThms).retrieve? declName then
     setThms s
-    -- The self-check of grind's reads by key (LINUX-4034): each theorem activated here, all its symbols found, is
+    -- The self-check of grind's reads by key: each theorem activated here, all its symbols found, is
     -- noted as returned by the grind set's index, by its origin's name (in memory only, never in the record); the
     -- check finds it under the symbol it was first filed under. A theorem given to `grind` directly (`assertExtra`) is
     -- activated elsewhere, and not noted.

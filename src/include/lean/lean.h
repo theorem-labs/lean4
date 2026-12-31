@@ -277,7 +277,7 @@ typedef struct {
     uint8_t              m_keep_alive;
     uint8_t              m_deleted;
     /* The command the spawning thread's reads were attributed to (`Lean.usageCommand`), which the task's run takes on
-       (`lean_set_task_command_hooks`), so that a task a command spawns reads for that command (LINUX-2693). */
+       (`lean_set_task_command_hooks`), so that a task a command spawns reads for that command. */
     uint64_t             m_usage_command;
 } lean_task_imp;
 

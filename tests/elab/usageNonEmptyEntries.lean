@@ -1,6 +1,6 @@
 import Lean
 /-! `getSuggestions`, `getStoredSuggestions` and `getRecommendedSpellingsForName` look one name up in the arrays that hold
-entries (`PersistentEnvExtension.nonEmptyImportedEntries`, LINUX-2693). For every name the toolchain has entries for,
+entries (`PersistentEnvExtension.nonEmptyImportedEntries`). For every name the toolchain has entries for,
 and one it has none for, they give what the same lookup gives over one array per closure module, in the same order.
 `getTacticExtensions`, for which the toolchain has no entry, and names with entries from several modules are the case
 `ext_docs` of `tests/lake/tests/usageFaults`. -/

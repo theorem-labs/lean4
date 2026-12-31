@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every input that `lake build` hands a module's compile is in the module's key (LINUX-2693, layer 1, class 2).
+"""Every input that `lake build` hands a module's compile is in the module's key.
 
 A module `T.N` reads one input at compile time, `SELECT`, and prints the declaration it then reads: `T.a : Nat` when
 SELECT is false and `T.b : Bool` when it is true. State 0 hands the compile false, state 1 true. Sub-cases, by input:

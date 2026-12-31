@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LINUX-2390: promotion overlaps imports, preserves inputs, publishes only successful results, and a cancelled
+"""Promotion overlaps imports, preserves inputs, publishes only successful results, and a cancelled
 request waits for every settle worker before the build reports its failure."""
 import json
 import os

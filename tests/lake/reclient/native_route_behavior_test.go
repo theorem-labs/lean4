@@ -223,7 +223,7 @@ func anyProbe(cmd *repb.Command) bool {
 }
 
 // withoutRuntimeProbes is calls without Lake's runtime probe (`lean --runtime-digest` through the launcher), which a
-// build that can probe sends once per worker selector before any reuse route (task 4.21).
+// build that can probe sends once per worker selector before any reuse route.
 func withoutRuntimeProbes(calls []nativeRouteCall) []nativeRouteCall {
 	var out []nativeRouteCall
 	for _, call := range calls {
@@ -498,8 +498,8 @@ func TestNativeLocalArtifactsReplayAndPromote(t *testing.T) {
 	}
 
 	t.Run("no-build", func(t *testing.T) {
-		// N10: the artifacts are valid for the ordinary builds that made them. A service build takes no ordinary module
-		// (task 4.21), so one that may not compile refuses and leaves every artifact as it is.
+		// N10: the artifacts are valid for the ordinary builds that made them. A service build takes no ordinary module,
+		// so one that may not compile refuses and leaves every artifact as it is.
 		out, err := nativeRouteRun(t, c, root, cc, true, "fail", nil, "build", "--no-build", "Use2", "Nat0:shared")
 		nativeRouteExit(t, out, err, 3)
 		const header = `{"isModule":false,"imports":[{"module":"Nat0.Tac","isMeta":false,"isExported":true,"importAll":false}]}`

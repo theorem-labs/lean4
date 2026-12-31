@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A keep of a compile that loaded native code, restored by its key (LINUX-2693). The toolchain's stamp in the key names the
+# A keep of a compile that loaded native code, restored by its key. The toolchain's stamp in the key names the
 # compiler and not Lake, and another Lake may judge the libraries by other rules. So the keep names the Lake that made it
 # (`Lake.UsageKeep.lake?`, in the trace and in each mapping), and that Lake alone takes the outputs (`Lake.usageKeepCurrent`,
 # which every route asks). Both modules of the package load the plugin `P`. "The other Lake" is that of a copy of the toolchain, with one byte more at the end of `libLake_shared.so` and

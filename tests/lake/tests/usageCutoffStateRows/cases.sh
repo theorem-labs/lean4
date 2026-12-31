@@ -1,5 +1,5 @@
-# Whole state reads (LINUX-4034's reflExt and commandElabAttribute findings,
-# dispatch://LINUX-4034/comment/45290a6f-22ef-4378-9027-649ff19d4fd0): a module that reads an extension's state whole
+# Whole state reads (as found for reflExt and commandElabAttribute):
+# a module that reads an extension's state whole
 # asks the `whole` question of that extension, whose answer is the digest of the closure's rows of it in the order the
 # compile loaded the modules. Lake must answer it from the same rows in the same order, so that B is kept when Z, which
 # B imports, gains a declaration that adds no row (`*_def`), and compiles on that question when Z gains an entry of the

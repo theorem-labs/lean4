@@ -447,7 +447,7 @@ private def normalizeIncluded (path : System.FilePath) : String × Bool := Id.ru
 
 /-- Whether the real path of `path` (symbolic links resolved) lies in the real path of the working directory, the
 package: a link inside the package that names a file outside it is outside, and a path that does not resolve is
-outside, so strict mode fails closed (LINUX-2693, S3Accept's IncludeLink). Run only in a strict compile: the
+outside, so strict mode fails closed. Run only in a strict compile: the
 working directory and the resolution are observations a compile's key does not determine, so a strict module that
 includes a file compiles on every build. Not judged by strict mode as file accesses: it judges the read by this
 answer. -/

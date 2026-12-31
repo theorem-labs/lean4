@@ -2,8 +2,8 @@ import Lean
 import LeanIR
 
 /-!
-Every entry of the seal lists names something that exists in the built library, and still what it was written for
-(LINUX-2693). A compile that names a member of `Lean.sealedDataReaders`, or binds one of `Lean.sealedDataSymbols`, is
+Every entry of the seal lists names something that exists in the built library, and still what it was written
+for. A compile that names a member of `Lean.sealedDataReaders`, or binds one of `Lean.sealedDataSymbols`, is
 never kept; an entry that names nothing protects nothing, and no compile says so. Two kinds of name move when code
 changes. The initializer that a `builtin_initialize` block makes is named by a hash of its code, so an entry with such a
 name lost its declaration when `Lean.Util.CollectAxioms` changed: no entry may have one. An `unsafe` term is named by a

@@ -7,8 +7,8 @@ source ../common.sh
 source ../remoteExec/usage-cutoff.sh
 
 # A fetch of a module's output that the build service holds puts it in place only in a hold of the module's publication
-# lock, and only while the module's trace still has the record that it fetched for (item 38 of LINUX-2693's r24.1 /
-# r25.9 comparison; `Module.publishFetched`). It fetches to a private name, checks the bytes there, and puts them in
+# lock, and only while the module's trace still has the record that it fetched for
+# (`Module.publishFetched`). It fetches to a private name, checks the bytes there, and puts them in
 # place after that (`LAKE_TEST_HOLD_OUTPUT`, the step `<file name>.fetch`, holds it in between). Each row prints
 # `ROW NAME ok:` or `ROW NAME BAD:` with its facts, or `ROW NAME INVALID:` when a build did not reach what the row
 # starts from. The rows:

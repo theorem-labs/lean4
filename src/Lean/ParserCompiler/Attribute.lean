@@ -21,7 +21,7 @@ structure CombinatorAttribute where
 -- TODO(Sebastian): We'll probably want priority support here at some point
 
 /-- `registerCombinatorAttribute`'s registration, fixed while the toolchain initializes (`fixPersistentRegistration`):
-every function the import runs is the toolchain's code, whoever calls the helper (LINUX-2693). -/
+every function the import runs is the toolchain's code, whoever calls the helper. -/
 private builtin_initialize combinatorRegistration :
     FixedRegistration Name (SimplePersistentEnvExtension (Name × Name) (NameMap Name)) ←
   fixPersistentRegistration (α := Name × Name) (β := Name × Name) (σ := List (Name × Name) × Thunk (NameMap Name)) fun ref =>

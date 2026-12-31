@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LINUX-2693: deriving a package root from getFileName must retain `.`.
+"""Deriving a package root from getFileName must retain `.`.
 
 Removing the leading `./` from Lake's compiler argument makes the second parent
 of T/Root.lean empty; the compile then tries /data.txt instead of ./data.txt.

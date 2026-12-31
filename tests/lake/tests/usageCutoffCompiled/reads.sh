@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Imported-data reads (LINUX-2693, plan 3.2), selected by usageCutoffReads rather than all_cases.
+# Imported-data reads, selected by usageCutoffReads rather than all_cases.
 # Fixtures stay outside the module system unless `MODULE_FIXTURES=1` (usageCutoffModulesReads) makes them `module` files.
 
 rd_package() {
@@ -995,7 +995,7 @@ rd_scoped_other_s1() {
 }
 # `myScoped` is a workspace registration whose `addEntry` the import runs on every imported entry: its relaxed flags
 # (the simple scoped helper's `pureImport`) do not hold (`ImportReadPolicy.strict`), so the import records
-# a read of its entries, and A's new entry in `Bar` compiles B again, with the same message (LINUX-2693).
+# a read of its entries, and A's new entry in `Bar` compiles B again, with the same message.
 rd_scoped_other_c_check() { rd_built && rd_message opened; }
 
 rd_find_computed_s0() {
@@ -1289,7 +1289,7 @@ open Lean
 EOF
 }
 rd_state_other_s1() { rd_state_other_a 2; }
-# `ext2`'s `addImportedFn` is the registrant's own, so the import records a read of its entries (LINUX-2693): A's
+# `ext2`'s `addImportedFn` is the registrant's own, so the import records a read of its entries: A's
 # changed `ext2` entry compiles B again, which still prints `ext1`'s state.
 rd_state_other_c_check() { rd_built && rd_message 'state: #\[1\]'; }
 
@@ -1440,7 +1440,7 @@ rd_dotted_backtrack_c_check() { rd_kept; }
 # `IO.FS.writeFile`) at the fixed names its command line gives, and no scratch rule covers a fixed name in the
 # package's directory (only the compile's stage directory, a random name, or a name in a directory the compile made:
 # `Lake.ModuleReads.classify`), so those writes give T.B no key, whether or not the files existed before
-# (`rd_dotted_snapshot_new` checks that), and its keep cannot show the property (LINUX-2693, blocking finding 8). The
+# (`rd_dotted_snapshot_new` checks that), and its keep cannot show the property. The
 # check instead compiles `T/B.lean` twice through `lake env lean` into a directory of its own, without and with
 # `--incr-save`, and compares the questions of both traces: a lookup that the save forced is a read of `T.A`'s
 # names that only the second would hold.
@@ -1775,7 +1775,7 @@ rd_axioms_through_control_s0() { rd_axioms_through_s0; }
 rd_axioms_through_control_s1() { rd_axioms_a unused; }
 rd_axioms_through_control_c_check() { rd_axioms_direct_control_c_check; }
 
-## Refusals (LINUX-2693 step 2), selected by usageCutoffRefusals: the decision never keeps a module whose store entry
+## Refusals, selected by usageCutoffRefusals: the decision never keeps a module whose store entry
 ## cannot vouch for what it read, nor one whose closure lost a module it names, nor one a new declaration shadows a
 ## name for.
 

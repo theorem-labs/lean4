@@ -2,7 +2,7 @@ import Lean
 import Lake.Build.Usage.SelfCheck
 
 /-!
-DECISION.json's one wire form (task 1.18, C5). Each record a producer writes goes through the one parser,
+DECISION.json's one wire form (C5). Each record a producer writes goes through the one parser,
 `DecisionRecord.fromJson?`, and back:
 
 - every rule (`Rule.all`: each constructor of `Rule`, `uncacheable` once with each trace flag of C1) as the decision's

@@ -193,7 +193,7 @@ case4() {
   done
 }
 
-# 5. A keep publishes the restored outputs under the module's input hash (C4, task 1.14), which the next lookup by
+# 5. A keep publishes the restored outputs under the module's input hash (C4), which the next lookup by
 # input hash finds, in the same tree (a replay) and in a fresh one (a reuse from the cache, with no decision)
 case5() {
   mkpkg f

@@ -1,7 +1,7 @@
 import Lean.Util.ModuleUsage.Contrib
 import Lean.Util.UsedByChecks
-/-! Every tag and flag byte the `.qtrace` and `.qcontrib` decoders read fails closed (C2 of `doc/dev/usage-trace.md`,
-LINUX-2693). For each tagged enum (`QKind`, `Field`, `Selector`, `View`, `NsVisibility`, `Section`, `TraceFlag`), each
+/-! Every tag and flag byte the `.qtrace` and `.qcontrib` decoders read fails closed (C2 of
+`doc/dev/usage-trace.md`). For each tagged enum (`QKind`, `Field`, `Selector`, `View`, `NsVisibility`, `Section`, `TraceFlag`), each
 of the 256 byte values decodes exactly when it is the tag of a constructor this file lists, and then to that
 constructor, and each listed constructor's tag decodes back to it: a constructor added to an enum and not here fails
 this file. For each tag or flag byte of the two records (those enums, a name component's tag, an option's tag, the

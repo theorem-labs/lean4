@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A compile on the build service whose read record is lost fails closed (LINUX-2693, layer 1, item 2). When the result
+# A compile on the build service whose read record is lost fails closed. When the result
 # has no `reads.json` (a bridge that drops `--reads`: FAKE_READS_TARGET=T.B:missing) or one that Lake cannot read (of
 # version 99: T.B:v99), T.B's record is not known, so its compile writes no usage store entry and nothing keeps T.B
 # across a changed input. An unused edit of its import T.A, which the decision alone keeps T.B across, sends T.B to the

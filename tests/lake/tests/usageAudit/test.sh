@@ -3,7 +3,7 @@
 # writes nothing of the workspace: it compiles only in its scratch directory, from checked copies of the inputs, and
 # gathers each sampled module's compile under `--no-build`. Package `aud`: A, B (imports A), C (imports B); a new
 # module N, which A imports, keeps B and C (the question-trace demo's step 2). Untampered, the audit finds both the
-# same as their keeps' store entries. With one byte appended to B's kept `.ilean` (S5h's scenario 4, LINUX-2693), the
+# same as their keeps' store entries. With one byte appended to B's kept `.ilean`, the
 # audit compares the fresh compiles with the keeps' entries, not with the files it finds, so the tampered file is no
 # wrong keep: B is the same as its entry; C, whose compile would need B built again, is stale; fewer than the sample's
 # full count (2) were compared, so the audit is UNKNOWN (exit 2), never a pass; and every output part under the build

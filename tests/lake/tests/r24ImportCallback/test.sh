@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: does the usage cutoff of this toolchain keep a plain module N (the build's target, T.N) whose fresh build
+# Does the usage cutoff of this toolchain keep a plain module N (the build's target, T.N) whose fresh build
 # fails, because an import callback (a scoped extension's `ofOLeanEntry`, run when N imports L) throws on an entry of L
 # that N never reads?
 # Prints one line `R24-RESULT: ...`. Exits 1 when N is kept (the gap), 0 when the cutoff rebuilds N.

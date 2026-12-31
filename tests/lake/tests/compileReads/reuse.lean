@@ -3,11 +3,11 @@ import Lake.Build.Common
 import Lean.Util.ReadRecord
 /-!
 A removal, rename or hard link frees or moves its object, whose inode a later allocation of the same compile can get
-back (LINUX-2693). Each record here holds that reuse outright: the removal of `data/flag`, which the compile did not
+back. Each record here holds that reuse outright: the removal of `data/flag`, which the compile did not
 create, has the device and inode of a file the compile allocated at a random name. The removal must give no key; the
 compile's removal of its own file at the name it allocated it at, and a failed removal in the stage, stay scratch.
 So must a create at a fixed name outside the stage whose inode, once the file is gone, a scratch output got back (a
-service compile's create of `data/made.txt` was keyed that way in CacheHitPerf's main-94e9b81d0235.ZUsJg4), and an open
+service compile's create of `data/made.txt` was keyed that way in an earlier run), and an open
 of a file the compile did not create whose inode is that of a file it allocated at a random name. And the identity Lake
 takes around a hash (`withFileId`) must be none when the file changed in place while it was read, and an import
 artifact's open is keyed only by the object Lake hashed, by its state as well as its device and inode, and only when

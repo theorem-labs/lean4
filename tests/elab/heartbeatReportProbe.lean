@@ -2,13 +2,13 @@ import Lean
 open Lean Meta Elab Command Term
 
 /-!
-The heartbeat probe of LINUX-4034's `c-heartbeats` check: one command per kind of read that usage recording records
+The heartbeat probe of the heartbeat-equality check: one command per kind of read that usage recording records
 (`hbprobe.kind.<simp|grind|inst|body>`), one per recorded read site (`hbprobe.site.<site rule>.<lookup>`: the finer
-keys' sites, and the release's, one for each recording hook of `Lean.Util.UsedByChecks` that a public lookup reaches,
-LINUX-2693), and for each
+keys' sites, and the release's, one for each recording hook of `Lean.Util.UsedByChecks` that a public lookup
+reaches), and for each
 its twin `hbprobe.control.<the probe's full name>` (for example `hbprobe.control.hbprobe.kind.simp`, the names the
 harness's `probe_of` reads), which runs the same read and counts exactly one heartbeat more, first, when usage
-recording is on (`bump`). `hbprobe.control.base` is LINUX-2693's +1 control alone. Each command calls a recorded lookup
+recording is on (`bump`). `hbprobe.control.base` is the +1 control alone. Each command calls a recorded lookup
 alone, not a whole tactic. The commands are written with their full names, outside every namespace: `.hbreport`'s name
 column is the declId as written.
 
@@ -40,7 +40,7 @@ def keep {α : Type} (a : α) : MetaM Unit := do
   if atZero a then throwError "hbprobe: a value at address 0"
 
 /-- Before its read, every command makes these calls; a twin (`twin`) with usage recording on at any level (a full
-recording, the keys level or the offer level) adds one heartbeat, as LINUX-4034's control
+recording, the keys level or the offer level) adds one heartbeat, as the heartbeat-equality check's control
 `tests/elab/heartbeatReportControl.lean` does. Probe and twin make the same calls and differ only in the value set, so
 nothing else they count differs. -/
 @[noinline] def bump (twin : Bool) : MetaM Unit := do
@@ -118,7 +118,7 @@ def runAction (action : Name) : TermElabM Unit := do
     let ctx ← Simp.mkContext {} #[← getSimpTheorems] (← getSimpCongrTheorems)
     let (r, _) ← Simp.main (mkNatAdd (mkNatLit 1) (mkNatLit 0)) ctx (methods := ← Simp.mkDefaultMethods)
     keep r.expr
-  -- the running simp set (LINUX-4034's seal): its whole read (`Simp.Context.simpTheorems`, `noteTreeWhole`) and its
+  -- the running simp set (the simp set's seal): its whole read (`Simp.Context.simpTheorems`, `noteTreeWhole`) and its
   -- keyed retrieval (`Simp.getMatchingSimpTheorems`, as machcsl's `regRead` makes it) of `1 + 0`, in a context with the
   -- default simp set
   | `site.simp.contextWhole =>

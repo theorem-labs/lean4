@@ -2,7 +2,7 @@
 # A compile that reuses commands of an `--incr-load` snapshot ran their interpreter, their `addDecl` calls and their
 # refused reads in the process that saved the snapshot, so the seal inputs of its contribution record (the names the
 # interpreter, `@[csimp]` and the specialization cache gave, the constants given to `addDecl`, the refused
-# descriptors) miss them: its `.qcontrib` must say not `complete`, so that Lake keeps no importer of it (LINUX-2693).
+# descriptors) miss them: its `.qcontrib` must say not `complete`, so that Lake keeps no importer of it.
 # At 1ad2c7adb508 the record says `complete`: both rows are red there. Each arm (`--qcontrib` alone, and with
 # `--qtrace`) has a control, the same compile without the snapshot, whose record is complete, so that the row sees the
 # snapshot and not the file. The record is read by the independent reader (`tests/elab/usageTraceCodec.qrecords.py`); a

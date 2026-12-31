@@ -111,7 +111,7 @@ test_exp "$(head -n1 "$ROOT/lib/lean/compiler-digest.manifest")" = "lean-compile
 python3 "$SCRIPT" check --run-lean "$ROOT"
 lean --verify-toolchain
 test_exp -f "$ROOT/lib/lean/compiler-digest.verified"
-# C3's slice manifest (task 1.19): `lean --usage-slices` prints a JSON array of distinct slice names, sorted, whichever
+# C3's slice manifest: `lean --usage-slices` prints a JSON array of distinct slice names, sorted, whichever
 # slices the toolchain registers; the toolchain build wrote exactly that to `lib/lean/usage-slices.json`, and the
 # manifest lists the file. Control: a copy whose file lists a slice the binary does not register is refused by the
 # publish check.

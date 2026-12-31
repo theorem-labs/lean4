@@ -407,7 +407,7 @@ jobs:
               },
               {
                 "name": "Linux tsanitize",
-                // In theorem-labs/lean4's tag build (LINUX-1736, E3(5)), a GitHub larger runner of 16 CPUs and 64 GB,
+                // In theorem-labs/lean4's tag build, a GitHub larger runner of 16 CPUs and 64 GB,
                 // for its memory: on ubuntu-latest the runner was lost about 39 s into
                 // elab/async_http_h1_incremental.lean, on r20's tag and on a rehearsal of r21's; upstream gives this
                 // job 32 CPUs and 64 GB. A probe run on theorem-labs/lean4 (run 46126841398, 2026-11-28) got
@@ -445,7 +445,7 @@ jobs:
                 // Kept out of the merge queue, where it would be the slowest job; breakage surfaces
                 // on master instead.
                 "enabled": isPushToMaster || level >= 2 || macos_arm,
-                // Not tested in the fork's tag build (LINUX-1736, E3(5)); it still builds there. The fork publishes no
+                // Not tested in the fork's tag build; it still builds there. The fork publishes no
                 // macOS build, and on r20's tag 27 Lake tests and elab/openssl.lean failed: the fork's Lake tests
                 // assume GNU tools and a newer bash than macOS's bash 3.2, and the runner's OpenSSL is 4.
                 "test": level >= 2 && !forkTag,
@@ -464,7 +464,7 @@ jobs:
                 "os": large && (fast || level >= 2) ? "namespace-profile-windows-amd64-4x16" : "windows-2022",
                 "release": true,
                 "enabled": level >= 2,
-                // Not tested in the fork's tag build (LINUX-1736, E3(5)); it still builds there. The fork publishes no
+                // Not tested in the fork's tag build; it still builds there. The fork publishes no
                 // Windows build, and the fork's tests assume a POSIX system; sjawhar/lean4#12 keeps the build working.
                 "test": !forkTag,
                 "shell": "msys2 {0}",

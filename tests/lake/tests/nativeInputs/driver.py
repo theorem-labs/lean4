@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every input that Lake hands a native compile is in the object's key (LINUX-2693, layer 1).
+"""Every input that Lake hands a native compile is in the object's key.
 
 An object file names a value that one input of its compile chooses; state 0 hands the compile one value, state 1
 another. Sub-cases:

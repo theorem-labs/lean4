@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source ../common.sh
 
-# `lake unpack` takes the archive locks and leaves the mark of an unpack that runs (A46, LINUX-2693). An untar that ends
+# `lake unpack` takes the archive locks and leaves the mark of an unpack that runs. An untar that ends
 # early leaves a part of the build directory, with the `.hash` of each whole file beside its cut bytes. Here a `tar`
 # (cut-tar.sh) extracts the packed build directory, cuts three files to half their bytes and fails, as a killed Lake
 # leaves it. A replay reads an `.olean` and a static library against their trace, so a build without the mark makes

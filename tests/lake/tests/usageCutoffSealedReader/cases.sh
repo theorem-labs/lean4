@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: does the usage cutoff keep a module N that reads an import M's data past the seal, through a workspace
+# Does the usage cutoff keep a module N that reads an import M's data past the seal, through a workspace
 # `module` K whose `import all` reaches the unrecorded readers (`EnvironmentHeader.moduleDataSealed`, `SealedData.get`,
 # `ModuleData.entriesRaw`) and wraps them in a public function? N prints the count of M's extension entries at
 # elaboration; the edit gives M a `@[simp]` theorem, which adds entries.
@@ -9,7 +9,7 @@
 # `bash cases.sh` alone runs every case. With `MODULE_FIXTURES=1` every Lean file a case writes is made a `module` file
 # (`usageCutoffCompiled/modulize.py`) after each state is written, as usageCutoffCompiled's module variants are
 # (`../usageCutoffSealedReaderModules`); with `CUTOFF_VIA=service` every cutoff-on build compiles through Lake's service
-# mode against the local fake service of the remoteExec tests, with no local fallback, as LINUX-2390's U1 runs its cases
+# mode against the local fake service of the remoteExec tests, with no local fallback
 # (`../usageCutoffSealedReaderService`), and a case whose fresh cutoff-on build or state 0 did not compile N there is
 # INVALID.
 # Cases, each with the outcome it requires:
@@ -71,10 +71,10 @@
 #                          it; N reads it with the public `getSigCore?`, which records T.m1 alone for a fixed table
 #   customdecl     NO GAP  the same with a declaration table (`mkDeclExt`) read with the public `getDeclCore?`
 #   customextcore  NO GAP  customext's table read with the precise core directly, which records T.m1 alone for any
-#                          table it is passed (V5SealReview's P2 on 489e603fbe): the private `getDigestedSigCore?`, which
+#                          table it is passed: the private `getDigestedSigCore?`, which
 #                          N reaches by its built private name (`core%`), as a workspace that bypasses the checked
 #                          `getSigCore?` would; the decision must name it. A toolchain without the private core reaches
-#                          the public one, and v5's (86e72731f7) `getSigCore?`, whose body was that core
+#                          the public one, and an earlier toolchain reaches `getSigCore?`, whose body was that core
 #   customdeclcore NO GAP  customdecl's table read with `getDigestedDeclCore?` the same way
 #   findname       NO GAP  N builds the name of the private reader `ImportedConsts.findEntryCachedRaw?` from strings at
 #                          run time, finds it (`Environment.find?`) and runs it with `evalConst`; N prints whether M
@@ -126,7 +126,7 @@
 #   extstatewrap   NO GAP  the same reader in a plain W, which opens both (`open private ... from`), run by a plain N
 #                          that imports W
 #   extstatecast   NO GAP  the private projection alone, with an `unsafeCast` of the opaque state to its own type: the
-#                          read is the projection's, a member of S (LINUX-2693 ruling 0cf3b95a)
+#                          read is the projection's, a member of S
 #   extstatecastsrv NO GAP the same through the private projection `Environment.serverBaseExts`, the same kind of
 #                          state array
 # The forms in which Lean extracts a field of a structure that holds raw extension states (Kernel.Environment,
@@ -143,15 +143,15 @@
 #   unsafecast     GAP     (E9, the `unsafeCast` boundary) look-alikes of the header and of a module's data, by
 #                          `unsafeCast`: N names no member of S, and its code reads fields of its own structures only
 #   castheader     NO GAP  a look-alike of the header alone: N's code reads the field `ModuleData.entriesSealed`
-# A forged extension descriptor: a copy of a registered descriptor, with its name replaced (SealRedTeam's forgemod and
-# forgestate, commit 3bbd80d44cec) or a function replaced and its name kept (LINUX-2693 ruling fade04f4, item 3). Each
+# A forged extension descriptor: a copy of a registered descriptor, with its name replaced (forgemod and
+# forgestate below) or a function replaced and its name kept. Each
 # reader refuses a descriptor that is not the registered object before it records or reads anything, and the refusal
 # keeps N from being kept (`refusedDescriptor.<ext>` in its `sealedReads`):
 #   forgemod       REFUSED `({ simpExtension.ext with name := `forged }).getModuleEntries env i`: a cutoff-on build of
 #                          N panics with the refusal, state 1 recompiles N, and both print what a fresh build prints
 #   forgestate     REFUSED the same of `EnvExtension.getState`, on a copy of `simpExtension.ext.toEnvExtension` made with
 #                          its private constructor (`priv%`; the `{ e with .. }` notation refuses a private constructor)
-#   forgedeclcore  REFUSED (blocking finding 10, comment 5030983736) `getDeclCore?` of customdecl's table renamed to
+#   forgedeclcore  REFUSED `getDeclCore?` of customdecl's table renamed to
 #                          `Lean.Compiler.LCNF.baseExt`, a digested table, so that the read records `T.m1` alone
 #   forgesigcore   REFUSED the same of `getSigCore?` and customext's table, renamed to `Lean.Compiler.LCNF.impureSigExt`
 #   forgeexport    REFUSED the simp extension's descriptor with its name kept and `exportEntriesFn` replaced, read with
@@ -162,7 +162,7 @@
 #   forgemodctl    NO GAP  control: the real descriptor, whose read the record names, so that the edit recompiles N
 #   forgeexportctl, forgeaddentryctl, forgescopedctl  NOT REFUSED  controls: the same calls with the real descriptor,
 #                          which no build refuses
-# A refused read hides no later real read of the same extension (blocking finding 10, comment 5030983747): N's record
+# A refused read hides no later real read of the same extension: N's record
 # names the state read of the simp extension that N makes after it, and every other state read that the record of N's real
 # read alone (forgehidesctl) names. If the record of an N with neither read (forgehidesnone) names the simp extension too,
 # every N reads that state and the case can show nothing (BLIND):
@@ -171,14 +171,14 @@
 #                          name, then reads through the real descriptor
 #   forgehidesgone, forgehidesnotegone  HIDDEN  controls: the same first read with no real read after it, so that the
 #                          comparison must find the state missing
-# `ModuleData.entries` records the extensions of the entries it returns (blocking finding 13, comment 5030983780):
+# `ModuleData.entries` records the extensions of the entries it returns:
 #   entriesunreg   NO GAP  `module` files: X registers T.myExt, M imports X privately and adds an entry, N public-imports
 #                          M (so that N's compile does not load X and never registers T.myExt) and prints the count of
 #                          M's T.myExt entries from `ModuleData.entries`; the edit adds a second entry
 #   entriesreg     NO GAP  control: the same with plain files, whose compile of N registers T.myExt
 # A precise declaration reader reads its extension's local state raw only for a registration the toolchain's helper
-# made (`ImportReadPolicy.declKeyed`); any other extension of the reader's type is read through the recording `getState`
-# (#50 round 1, LINUX-2693 ruling 015d4b75). M adds an entry for `T.foo`, which no module declares, and N asks for it:
+# made (`ImportReadPolicy.declKeyed`); any other extension of the reader's type is read through the recording
+# `getState`. M adds an entry for `T.foo`, which no module declares, and N asks for it:
 #   kindbuiltintag NO GAP  `TagDeclarationExtension.isTagged` of the toolchain's `Lean.Server.codeActionProviderExt`, a
 #                          `SimplePersistentEnvExtension Name NameSet` registered by `builtin_initialize` without the
 #                          helper, whose import callback, kept pure, puts every imported entry in its state, so that
@@ -342,9 +342,9 @@ elab "unfolded% " t:term:max : term <= ty => do
   deltaExpand (← instantiateMVars e) fun n =>
     n == ``EnvironmentHeader.moduleData || n == ``ModuleData.entries || n == ``Environment.mainModule || hooks.contains n'
 # The elaborator `core% K`: the toolchain's precise compiler-table core of kind K (`Sig` or `Decl`), which finds an entry
-# by name in any table it is passed and records the name alone: the private `getDigestedKCore?` (V5SealReview's P2), at
+# by name in any table it is passed and records the name alone: the private `getDigestedKCore?`, at
 # a toolchain before that fix the public one, and at one before the cores were split from the checked lookups
-# (86e72731f7, v5's head) `getKCore?`, whose body was that core. N logs the name it reached (`core: ...`)
+# `getKCore?`, whose body was that core. N logs the name it reached (`core: ...`)
 CORE='open Lean Elab Term in
 elab "core% " k:ident : term => do
   let ns := `Lean.Compiler.LCNF

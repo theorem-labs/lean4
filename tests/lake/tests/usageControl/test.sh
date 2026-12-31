@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The control (C4, plan task 4.5): `lake usage control show|disable` on a local and a shared store, and the control
+# The control (C4): `lake usage control show|disable` on a local and a shared store, and the control
 # generation in a build. A workspace whose modules were kept under generation G recompiles every kept module, with rule
 # `cutoff-disabled`, once a disable raises G, and replays every module it compiled; no Lake cache route keeps a module
 # across that change; a control that is off undoes keeps whatever its generation. Verdicts are read from the decision

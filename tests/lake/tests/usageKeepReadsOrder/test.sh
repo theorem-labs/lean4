@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Theorem Labs. All rights reserved.
 # Released under Apache 2.0 license as described in the file LICENSE.
 
-# A kept module gets a read record that Lake reads again (LINUX-2693). T.B's compile looks for a file of the toolchain
+# A kept module gets a read record that Lake reads again. T.B's compile looks for a file of the toolchain
 # (`bv_decide` looks for `cadical`) and reads `../data/x.txt`, a file of the workspace's `needs`; the entry of the compile
 # holds a check of each. Lake takes a record whose checks are out of order as unknown. The store and the record list them
 # by rooted path (`tc:` before `ws:`). When a record listed them by full path, a keep that wrote the store's order gave T.B

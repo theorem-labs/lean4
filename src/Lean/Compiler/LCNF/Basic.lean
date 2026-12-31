@@ -1278,7 +1278,7 @@ def declDigestedCompilerTables : Array Name := #[`Lean.Compiler.LCNF.baseExt, `L
 a table of `declDigestedCompilerTables` only, whose entries for `declName` that declaration's usage digest covers. A
 table no declaration digest covers, such as a workspace's own `DeclExt` or `SigExt`, is read with `findExtEntry?`,
 which records the module arrays and the state it reads: the public lookups `getDeclCore?` and `getSigCore?`
-(`PhaseExt.lean`) check the table's name first and call this only for a digested one (LINUX-2693).
+(`PhaseExt.lean`) check the table's name first and call this only for a digested one.
 
 A read through this records only `declName`. Only the usage writer, the recording functions of this file, and these
 precise readers, which `import all` this file, may call it: `getDigestedDeclCore?`, `getDigestedSigCore?`

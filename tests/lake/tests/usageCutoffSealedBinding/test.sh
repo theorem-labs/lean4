@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693: the usage decision takes a closure module's seal status (`sealedRead`) from the contribution record that
+# The usage decision takes a closure module's seal status (`sealedRead`) from the contribution record that
 # it binds to that module's outputs (C5 step 3), not from whatever `.qcontrib` lies at the module's build-directory path.
 #
 # Cases (CASES, default all), each with the outcome it requires:

@@ -178,7 +178,7 @@ public def ModulePreSetup.withReads (self : ModulePreSetup) (reads : ModuleReads
   {self with trace, localTrace, reads, readsTrace?}
 
 /--
-The trace of the Lean runtime that a module's key binds (C3; plan task 4.21): the runtime digest its compile identity
+The trace of the Lean runtime that a module's key binds (C3): the runtime digest its compile identity
 uses (`runtime? = some hex`), or, where the runtime cannot be measured (`none`), `nonce`, a value no other Lake process
 has, so that no saved trace, Lake cache entry or remote mapping matches the key and the module compiles. A compile on
 the build service also binds the SHA-256 of the launcher it runs through (`launcher?`), as its identity does
@@ -195,7 +195,7 @@ public def ModulePreSetup.runtimeKeyTrace (runtime? : Option String) (nonce : St
   | none => launched s!"unmeasured {nonce}" "Lean runtime (unmeasured)"
 
 /--
-**The interface of the module's key to the runtime (plan task 4.21).** The module's input hash (`trace`, and its Lake
+**The interface of the module's key to the runtime.** The module's input hash (`trace`, and its Lake
 cache key) is a function of the Lean runtime digest that its compile identity uses: this gives the pre-setup with its key
 computed again for the runtime digest `runtime?` (hex; `none` when it cannot be measured) and, for a compile on the
 build service, the launcher's SHA-256 `launcher?`. `traceNoReads` and `localNoReads` become the runtime-free traces

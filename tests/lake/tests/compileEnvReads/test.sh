@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A compile-time read of the working directory or of an environment variable whose value the key does not hold gives
-# the module no key (LINUX-2693, round 1, the architect's item 1): the working directory and `LEAN_PATH` name the tree's
+# the module no key: the working directory and `LEAN_PATH` name the tree's
 # own paths, so a module whose outputs depend on them must not share them under a key every tree computes. A variable
 # whose value the key holds, or that the fixed environment leaves unset, is keyed. T.A's compile-time code makes one
 # read; the row passes when T.A's read record is known as the row requires:

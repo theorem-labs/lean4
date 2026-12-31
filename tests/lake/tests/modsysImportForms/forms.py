@@ -19,7 +19,7 @@ and changes the `.olean.server`, `.olean.private` and `.ir` of the module edited
 chain alone, so that the modules above it keep their outputs. The root's reader logs, by part, the hash of each file
 that the setup (`lean --setup`) hands of each chain module of its case. Those reads are compile-time byte reads of
 handed import artifacts, which Lake never keys (`Lake.ModuleReads.classify`: the key holds the import's answers to the
-compile's questions, not its bytes, S1 `fb5f54a5`): every root has no key and compiles on every build, which `judge`
+compile's questions, not its bytes): every root has no key and compiles on every build, which `judge`
 requires, with the incremental and fresh values equal.
 """
 import hashlib, json, os, re, sys

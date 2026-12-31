@@ -1,4 +1,4 @@
-# The public routes to a keyed index's state (LINUX-4034, R2): every public declaration that returns a simp set, simprocs,
+# The public routes to a keyed index's state: every public declaration that returns a simp set, simprocs,
 # grind theorems, the instance table or a context holding them without taking one, by name and kind:
 #   whole   it reads the environment's state through a public getter, or the running simp set through its whole-read
 #           accessor (`Simp.getSimpTheorems`, `noteTreeWhole`), and records a whole read of the index (`readStates`;
@@ -8,7 +8,7 @@
 #   field   a projection or a monad accessor that hands back a state its holder already has; code reaches a keyed
 #           state through it only while a keyed tactic runs it: a grind callback, which the cause library-callback reads
 #           whole, or a simproc, which reaches the running simp set only through its recorded readers (the sealed
-#           `Simp.Context`, LINUX-4034's seal)
+#           `Simp.Context`, the simp set's seal)
 #   none    it reads no imported index state: a default or an empty set, a type class instance on the entries, the
 #           module's own entries, or a builtin table of the toolchain
 #   keyed   it reads the index by a recorded query (`noteTreeKeyed`) and hands back only the entries that query returns,

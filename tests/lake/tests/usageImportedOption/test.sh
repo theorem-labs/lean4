@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # An option an imported module registers (`register_option`, an initializer) is known to its importers' `set_option`
-# (J5's machcsl build on S1: `Unknown option 'linter.unreachableTactic'`, which Batteries registers; LINUX-2693). Each
+# (a consumer's build: `Unknown option 'linter.unreachableTactic'`, which Batteries registers). Each
 # case builds its own importer and reports PASS or FAIL with the build's error: a plain file importing a plain file
 # directly and through another module; a `module` file importing a `module` file privately, publicly, and through
 # another module; a `module` library whose code generation is postponed (`compiler.postponeCompile`), directly and
-# transitively; and J5's shape across packages: Batteries 4453b52d's own `Batteries/Tactic/Unreachable.lean` and
+# transitively; and a shape across packages: Batteries 4453b52d's own `Batteries/Tactic/Unreachable.lean` and
 # `Batteries/Linter/UnreachableTactic.lean` (copied verbatim under `batteries/`, with a root `Batteries.lean` that
 # imports both, as Batteries' library root does) in a path package `batteries`, a
 # package `mid` that requires it, and a workspace that requires both, whose plain file sets
@@ -50,7 +50,7 @@ done
 w Mixed/B.lean 'import Mod.A' 'set_option regopt.mod false in' 'def Mixed.b : Nat := 1'
 w Mixed/T.lean 'import Mod.M' 'set_option regopt.mod false in' 'def Mixed.t : Nat := 3'
 
-# J5's shape across packages (work/batteries, work/mid, work/ws)
+# The shape across packages (work/batteries, work/mid, work/ws)
 mkdir -p "$here/work/batteries" "$here/work/mid/Mid" "$here/work/ws/W"
 cp -r "$here/batteries/Batteries" "$here/batteries/Batteries.lean" "$here/work/batteries/"
 printf '%s\n' 'name = "batteries"' '[[lean_lib]]' 'name = "Batteries"' > "$here/work/batteries/lakefile.toml"
@@ -62,7 +62,7 @@ printf '%s\n' 'import Batteries.Linter.UnreachableTactic' 'def Mid.use : Nat := 
 printf '%s\n' 'module' 'public import Batteries.Linter.UnreachableTactic' 'public def Mid.useM : Nat := 1' \
   > "$here/work/mid/Mid/UseM.lean"
 printf '%s\n' 'import Mid.Use' 'import Mid.UseM' > "$here/work/mid/Mid.lean"
-# daybreak-15's shape: iris-lean be8675ea's Iris/Std/Linter/DupNamespace.lean registers `linter.iris.dupNamespace` with
+# An Iris shape: iris-lean be8675ea's Iris/Std/Linter/DupNamespace.lean registers `linter.iris.dupNamespace` with
 # `public register_option` inside a `meta section` of a `module` file; the workspace requires the package
 mkdir -p "$here/work/iris/Iris/Std/Linter"
 printf '%s\n' 'name = "iris"' '[[lean_lib]]' 'name = "Iris"' > "$here/work/iris/lakefile.toml"
@@ -90,14 +90,14 @@ printf '%s\n' 'import Mid.Use' 'set_option linter.unreachableTactic false in' 'd
   > "$here/work/ws/W/T.lean"
 printf '%s\n' 'import Mid.UseM' 'set_option linter.unreachableTactic false in' 'def W.tm : Nat := 3' \
   > "$here/work/ws/W/TM.lean"
-# J5's route (S2Overlay's bisect B1 at 764f1d7a): the registrar is NOT in the importer's import closure. WX, a
+# Its route through a precompiled library: the registrar is NOT in the importer's import closure. WX, a
 # precompiled library of a package that requires `batteries` and `iris`, imports another Batteries module and another
 # Iris module, so its whole library depends on Batteries' and Iris's whole libraries; W.TX imports only WX and sets
 # the option which only Batteries' library plugin (the whole `libbatteries_Batteries`) registers.
 printf '%s\n' 'import Batteries.Tactic.Unreachable' 'import Iris.Base' 'def WX.x : Nat := 5' > "$here/work/ws/WX.lean"
 printf '%s\n' 'import WX' 'set_option linter.unreachableTactic false in' 'def W.tx : Nat := 3' \
   > "$here/work/ws/W/TX.lean"
-# daybreak-15's route: W.TI imports only WX and sets the option which only Iris's whole library registers.
+# Its route through Iris's whole library: W.TI imports only WX and sets the option which only Iris's whole library registers.
 printf '%s\n' 'import WX' 'set_option linter.iris.dupNamespace false' 'def W.ti : Nat := 3' > "$here/work/ws/W/TI.lean"
 
 # case NAME MODULE [DIR]: `lake build MODULE` in DIR (the package by default), every build directory fresh

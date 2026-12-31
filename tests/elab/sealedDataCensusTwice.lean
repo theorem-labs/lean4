@@ -2,7 +2,7 @@ import Lean
 
 /-!
 Two compiles of `sealedDataCensus.lean` at once, in one directory, as a harness that compiles a test in several arms
-in parallel runs it (LINUX-2693, LINUX-4034's c-heartbeats): both must succeed. The census writes the sources of its
+in parallel runs it (the heartbeat-equality check): both must succeed. The census writes the sources of its
 scans in a scratch directory of its own, which no other compile of it shares.
 -/
 

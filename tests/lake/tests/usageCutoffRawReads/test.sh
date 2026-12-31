@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Imported-data reads through the public raw readers (LINUX-2693): `EnvironmentHeader.moduleDataRaw`,
+# Imported-data reads through the public raw readers: `EnvironmentHeader.moduleDataRaw`,
 # `SimplePersistentEnvExtension.getStateRaw` and `Environment.findImportedRaw?` return an import's data like their
 # recording counterparts, and code that a module runs can call them. When the data they returned changes, the
 # module must be compiled again; it must not be kept with the result of the data it read before.

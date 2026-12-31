@@ -111,7 +111,7 @@ Rules for every kind:
   `exact`: the read has an exact model in this table, and the site records it at that kind (a lookup records `const`
   or `resolve`, a keyed read its key's row). `wholeRead`: the operation itself returns a whole set, as
   `SimpExtension.getTheorems` returns the simp extension's whole state, so its coarse kind is its model.
-  `coarsePending(kind, slice)`: the read has a finer model, `kind` (a kind and a field), that `slice` of the plan
+  `coarsePending(kind, slice)`: the read has a finer model, `kind` (a kind and a field), that `slice`
   delivers and that has not landed, so the site still records a coarser kind; that slice changes the site to `exact`.
   Every call site of one recorder kind has one class (`Lean.ModuleUsage.classOfRead`), so sites of different classes
   call different recorders, and the writer's own questions have the classes of `Lean.ModuleUsage.writerSites`. The
@@ -545,7 +545,7 @@ prints the value; every compile that records its reads writes the value it measu
 bytes that actually run on any machine (a developer box, a pod, a Buck worker), lets machines with identical host
 libraries share entries, and moves no key when an image changes a package that no compile maps.
 
-The module's key binds the same runtime (plan task 4.21). A Lake cache restore is a mapping found by input hash and a
+The module's key binds the same runtime. A Lake cache restore is a mapping found by input hash and a
 trace replay a saved trace with that hash; neither runs the identity's check, so Lake mixes the runtime digest that the
 module's compile identity uses into every module's trace and so into its input hash, compiled and kept modules alike
 (`Lake.localRuntimeDigest`, which the identity takes too). The runtime joins the build's start pin: its first
@@ -703,8 +703,8 @@ check. Row (`usageContracts`): the shipped `lake decide`, held from outside the 
 (`hold.c`) at its first open of the manifest, which admission makes only to read its bytes after the stamp comparison
 (the row first checks with `ldd` that `lake` loads the C library dynamically); the fixture toolchain's manifest is
 replaced while it is held, and the decision is `toolchain-unverified`. Controls: unheld, and held and released with no
-replacement, the decision gets past admission. The mutant `linux-2693/s1-mutant-admit-reopen` reads the manifest
-without binding it to the verification's SHA-256 and fails the row. Two conditions follow:
+replacement, the decision gets past admission. A mutant that reads the manifest without binding it to the
+verification's SHA-256 (commit 2f917ca11069 on sjawhar/lean4) fails the row. Two conditions follow:
 
 1. Admission and decision use one bound manifest. `checkClosure` (C5 step 3) and the answerer's outside projection
    read `Admission.exact?`, never another read of the manifest. A toolchain module's record must have the SHA-256 that
@@ -884,7 +884,7 @@ order, a repeated path, or a missing `githash` or `digest` line (`Lean.Toolchain
 toolchain alone and checks every exact SHA-256, every stamp, every core `.qcontrib` binding, and that
 `lib/lean/usage-slices.json` holds what `bin/lean --usage-slices` prints.
 
-`lib/lean/usage-slices.json` (the slice manifest): the slices of the plan whose code is in `bin/lean`, a JSON array of
+`lib/lean/usage-slices.json` (the slice manifest): the slices whose code is in `bin/lean`, a JSON array of
 their names, sorted, on one line with a final newline (`[]` for a toolchain of slice 1 alone). Each slice that changes
 `lean` registers itself with one line in the module that defines its recorders,
 `builtin_initialize Lean.ModuleUsage.registerUsageSlice `<slice>``; `lean --usage-slices` prints the registry; the
@@ -1117,10 +1117,10 @@ With `LAKE_KEEP_ENTRIES=off` beside it, the build writes no entry, and no self-c
 build service, the entries are the largest cost in Lake. The next build that keeps then compiles a module whose inputs
 changed once, with the rule `no-entry`, unless an earlier build left an entry that holds. Lake refuses
 `LAKE_KEEP_ENTRIES=off` in a build that keeps modules (one of the two settings is then a mistake), and any other value
-but an empty one. Neither variable is in a key or in a compile's environment. The name does not begin with `LAKE_USAGE_`:
-a caller may drop those variables as a group before it sets the ones it knows, and then this one still arrives.
-Releases up to r25 read `LAKE_USAGE_CUTOFF` instead. This Lake does not; when that variable is set and `LAKE_USAGE_KEEP`
-is not, it prints one warning that names `LAKE_USAGE_KEEP`.
+but an empty one. Neither variable is in a key or, outside Windows, in a compile's environment. The name does not begin
+with `LAKE_USAGE_`: a caller may drop those variables as a group before it sets the ones it knows, and then this one
+still arrives. Releases up to r25 read `LAKE_USAGE_CUTOFF` instead. This Lake does not; when that variable is set and
+`LAKE_USAGE_KEEP` is not, it prints one warning that names `LAKE_USAGE_KEEP`.
 
 An audit reads the file with one reader (`DecisionFile.ofBytes`): it splits the bytes into lines before it decodes any,
 reports each line it cannot read by its number (not UTF-8, not JSON, another version or shape, no build), and gives each

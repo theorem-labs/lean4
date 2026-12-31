@@ -1,5 +1,5 @@
 -- Copied unchanged from theorem-labs/machcsl-riscv 3f34d26ec9b4, Linux/UnitTest/NonVacuity/AxiomRouteGate.lean, for
--- usageCutoffSealedFound (LINUX-2693).
+-- usageCutoffSealedFound.
 -- owner: DS-trap-signals
 -- tier: draft-proof
 -- l1399: LINUX-1399 P7 shared axiom-route checker; docs/l1399/SPEC-CHANGES.md

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# LINUX-2693 (ruling c554ea81): a reader past the seal (`Lean.sealedDataReaders`) that a compile only finds by name,
+# A reader past the seal (`Lean.sealedDataReaders`) that a compile only finds by name,
 # reading its declaration, is no sealed read; one the compile runs is, whatever path runs it, as the IR interpreter
 # records every declaration it resolves (`recordUsedName`, `src/library/ir_interpreter.cpp`).
 #

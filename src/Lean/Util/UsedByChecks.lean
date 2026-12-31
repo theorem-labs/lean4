@@ -42,7 +42,7 @@ private builtin_initialize specLookupsRef : IO.Ref (List Expr) ← IO.mkRef []
 @[extern "lean_usage_enable_resolved"]
 private opaque enableResolvedRecording : BaseIO Unit
 
-/-! The seal inputs (LINUX-2693): what the check for reads past the seal (`ModuleUsage.sealedReadsOf`, and the refused
+/-! The seal inputs: what the check for reads past the seal (`ModuleUsage.sealedReadsOf`, and the refused
 descriptors) needs that only the compile can know. A full recording records them; so does the offer level, a compile
 that writes its contribution record without a question trace (`--qcontrib` without `--qtrace`), which runs no read
 collector. Every switch of usage recording is one bit of one word, `g_usage_flags` (`src/library/usage_flags.h`); the
@@ -180,10 +180,10 @@ in the usage recorder's heap (`usageHeapEnter`) and without counting what it all
 (`IO.getNumHeartbeats`), as the imported-constant lookup caches do (`src/library/const_cache.cpp`): a compile counts
 heartbeats against `maxHeartbeats`, and recording must not change what it elaborates. Neither may it change which
 blocks the compile's own objects get, which a cache or hash map keyed by an object's address turns into work and
-heartbeats: so the record allocates in its own heap and keeps none of the compile's objects (LINUX-4034's
-c-heartbeats). Not inlined, with the record's work in the function `record`: inlined, the compiler can hoist the pure
-part of a record above the counter read and the heap switch, where its allocations count and land on the compile's
-heap. Pass a closed `record`, which the compiler allocates once, and its data as `a`.
+heartbeats: so the record allocates in its own heap and keeps none of the compile's objects (the
+heartbeat-equality check). Not inlined, with the record's work in the function `record`: inlined, the compiler can
+hoist the pure part of a record above the counter read and the heap switch, where its allocations count and land
+on the compile's heap. Pass a closed `record`, which the compiler allocates once, and its data as `a`.
 -/
 @[noinline] def recordUncounted {α : Type} (record : α → BaseIO Unit) (a : @& α) : BaseIO Unit := do
   let heartbeats ← IO.getNumHeartbeatsUnobserved
@@ -285,7 +285,7 @@ either off. -/
 /-- Whether `requestUsageKeys` ran in this process. -/
 private builtin_initialize usageKeysRef : IO.Ref Bool ← IO.mkRef false
 
-/-- Asks for the keys level (`lean --qkeys`, LINUX-2693), which `enableUsageKeys` starts when the imports load: every
+/-- Asks for the keys level (`lean --qkeys`), which `enableUsageKeys` starts when the imports load: every
 recorder keeps the key of what it records, once for the process, in tables of its own (`src/library/usage_keys.h`), for
 the compile's key record (`ModuleUsage.writeKeys`). It neither needs a full recording nor changes one. -/
 def requestUsageKeys : BaseIO Unit :=
@@ -527,7 +527,7 @@ def noteUsageRefusedNative {α : Type u} (ext : @& Name) (x : α) : α := x
 
 /-- Records that a reader refused a descriptor of extension `ext` (`EnvExtension.refuseDescriptor`). The usage writer
 names each refusal in the record's `sealedReads` (`refusedDescriptor.<ext>`), so that no module whose compile was
-refused a read is kept, nor any importer of it (LINUX-2693). -/
+refused a read is kept, nor any importer of it. -/
 @[inline, never_extract]
 def noteUsageRefused {α : Type u} (ext : @& Name) (x : α) : α :=
   if Internal.isStage0 () then x else noteUsageRefusedNative ext x
@@ -642,7 +642,7 @@ def noteModulesUnderListNative {α : Type u} (pfx : @& Name) (x : α) : α := x
 def noteModulesUnderList {α : Type u} (pfx : @& Name) (x : α) : α :=
   if Internal.isStage0 () then x else noteModulesUnderListNative pfx x
 
-/-! Index keys (LINUX-4034, Key 2 of LINUX-2693's finer keys): the queries a reader makes of simp sets, simprocs, grind
+/-! Index keys: the queries a reader makes of simp sets, simprocs, grind
 theorems and instances (`usageTreeQueries`). -/
 
 /-- The tag of the indexed extension named `ext` in its state (`SimpTheorems.usageTree`, `Simprocs.usageTree`): the
@@ -752,7 +752,7 @@ def noteTreeKeyed {α : Type u} (ext : @& Name) (x : α) : α :=
 def noteTreeWholeNative {α : Type u} (tag : UInt64) (x : α) : α := x
 
 /-- Records a whole read of the indexed extension whose tag is `tag` (`usageTreeTag`), as a public getter of its state
-records one: the running simp set's accessors (`Simp.Context.simpTheorems`, LINUX-4034's seal) hand on a set that is
+records one: the running simp set's accessors (`Simp.Context.simpTheorems`, the simp set's seal) hand on a set that is
 that extension's state. Nothing for `tag = 0`, a set built in the module. -/
 @[noinline, never_extract]
 def noteTreeWhole {α : Type u} (tag : UInt64) (x : α) : α :=
@@ -775,7 +775,7 @@ def noteTreeSymbol {α : Type u} (n : @& Name) (x : α) : α :=
   if Internal.isStage0 () then x else noteTreeSymbolNative n.hash x
 
 /-- Records a read of the declaration of the simproc `decl` (`noteFound`), which ran: its code decides the step even
-when it declines. A simproc reads the running simp set only through its recorded readers (LINUX-4034's seal), so its
+when it declines. A simproc reads the running simp set only through its recorded readers (the simp set's seal), so its
 run records nothing else. One call, not inlined, so the simp loop that tries simprocs keeps its code. -/
 @[noinline, never_extract]
 def noteSimprocTried {α : Type u} (decl : @& Name) (x : α) : α :=

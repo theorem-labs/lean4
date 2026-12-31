@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Strict mode through `lake build` of a package whose `leanOptions` set `usage.strict` (task 3.3 of the question-traces
-# plan): the owner's `#eval` that folds every constant fails the build with the `allConsts` error, a new
+# Strict mode through `lake build` of a package whose `leanOptions` set `usage.strict`:
+# the owner's `#eval` that folds every constant fails the build with the `allConsts` error, a new
 # `initialize … : IO.Ref` fails it with the `ioRef` error, and the same module with the read allowed for its command
 # (`usage.strictAllow`) and the cell gone builds. With `-Kweak` the package sets `weak.usage.strict`, the form a package
 # uses until its toolchain has the option, which is the compile's option as well. With `-Kplugin` the library's compiles
