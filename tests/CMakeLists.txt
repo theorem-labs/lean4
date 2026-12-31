@@ -314,17 +314,20 @@ foreach(T ${LEANLAKETESTS})
                # 'Skipping test: ...' or '...; skipping test'. A test that passed but for such rows ends with 77, so
                # that ctest reports it as skipped and not as passed. A test that failed stays failed. The output ends
                # with those lines again, each after LEFT OUT; CTEST_FULL_OUTPUT tells ctest to cut nothing from it, as
-               # its JUnit file is the only place where it keeps what a skipped test printed
+               # its JUnit file is the only place where it keeps what a skipped test printed. The output goes to a file
+               # and is printed from it after the test: a tool in a pipe could fail a test that passed (uutils `tee`
+               # panicked after it had copied everything), and tests/lake/tests/ctestWrapper runs this text
                log=$(mktemp)
                set +e
-               LAKE=lake ./test.sh 2>&1 | tee \"$log\"
-               ends=(\"\${PIPESTATUS[@]}\")
+               LAKE=lake ./test.sh > \"$log\" 2>&1
+               rc=$?
+               cat \"$log\"
+               shown=$?
                left=$(LC_ALL=C grep -aE '^(SKIPPED|SKIP:|Skipping test:|(REFERENCE )?NOT RUN)|; skipping test$' \"$log\")
                found=$?
                set -e
                rm -f \"$log\"
-               rc=\${ends[0]}
-               if [ $rc -eq 0 ] && [ $((ends[1] + found / 2)) -ne 0 ]
+               if [ $rc -eq 0 ] && [ $((shown + found / 2)) -ne 0 ]
                then
                  echo \"UNKNOWN: this output could not be read again, so the test may have left rows out\"
                  rc=1
