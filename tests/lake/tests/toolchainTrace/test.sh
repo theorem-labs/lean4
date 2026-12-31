@@ -61,6 +61,14 @@
 # A build with nothing changed builds nothing (the control).
 source ../common.sh
 
+# Linux alone: rows build a shared library with `-ldl` and run it with `LD_PRELOAD` (`retractlock`), and rows read ELF
+# programs and their loader's listing of libraries. Elsewhere it skips with 77, which ctest reports as skipped
+# (SKIP_RETURN_CODE in tests/CMakeLists.txt).
+case "$(uname -s)" in
+  Linux) ;;
+  *) echo "SKIPPED toolchainTrace: it runs on Linux alone, and this is $(uname -s)"; exit 77 ;;
+esac
+
 TEST_DIR=$PWD
 ./clean.sh
 trap 'cd "$TEST_DIR" && ./clean.sh' EXIT
