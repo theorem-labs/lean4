@@ -30,7 +30,8 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #     entries of the tree's modules, which a build with `LAKE_USAGE_KEEP=off` leaves.
 #     COMMAND, a reader that fetches a held file (`env`, `serve`, `pack`) or a run under `--no-build` (`no-build`, and
 #     `shake`, whose check of the default targets is one), leaves every file of the store as it is; the next
-#     `lake build` collects.
+#     `lake build` collects. The exit code and the number of held files that COMMAND fetches must be those of a
+#     command that did its work, as one that ends at its start leaves the store as it is too.
 #   no-build-lost-CACHE: `lake setup-file --no-build --no-cache` needs T.B's `.olean`, which the service lost: exit
 #     code 3 (a build is needed), also with a writable artifact cache (`shared`), where jobs that no monitor reports
 #     fetch.
@@ -38,8 +39,8 @@ source ../remoteExecLazyReaderReplay/lib.sh
 #   rc-READER: LAKE_REMOTE_CACHE set, the shared cache holding T's entries, READER in a fresh tree with no traces: no
 #     `local` line with either setting. For `pack` and `upload`, a user's steps: `lake build T.C` in the tree first,
 #     then READER, which with either setting exits 0, asks nothing of the shared cache, and writes an archive that holds
-#     the tree's T.A `.olean` byte for byte; `upload` gives that archive to the `gh` stub. daily-pack asserts neither
-#     the exit code nor the archive.
+#     the tree's T.A `.olean` byte for byte; `upload` gives that archive to the `gh` stub. daily-pack does not read
+#     the archive.
 #   rc-pack-incomplete: `lake pack` in the same fresh tree with one file in its build directory, T.A's `.olean` from
 #     the tree that pushed, and no build: with either setting, it exits 1 and names T.A's missing `.ilean`, since the
 #     archive would lack it. The rc rows need the shared-cache restore's fixtures (`../remoteExec/restore.sh`) and run
@@ -341,7 +342,7 @@ rc_row() {
 store_state() { (cd "$(usage_store)" && find . -type f -printf '%p %s %T@ %i\n' | sort); }
 
 daily_row() (
-  local rd=$1 name=daily-$1 tree store orphan now status=0
+  local rd=$1 name=daily-$1 tree store orphan now want status=0
   tree=$W/$name
   export FAKE_CAS="$W/$name-cas" LAKE_REMOTE_EXEC_LAZY=1
   fresh_chain "$name"
@@ -362,14 +363,17 @@ daily_row() (
       # It names no Lean file, so it fetches nothing
       service_at "$name-true" "$tree" env true
       reader "$name-read" "$tree" env || status=$?
+      want='exit 0, 2 held files fetched'
       ;;
-    serve) service_at "$name-read" "$tree" serve < /dev/null || status=$? ;;
-    pack) reader "$name-read" "$tree" pack || status=$? ;;
-    shake) service_at "$name-read" "$tree" shake T.C || status=$? ;;
-    no-build) service_at "$name-read" "$tree" build --no-build T.C || status=$? ;;
+    # No client writes to it: it ends with 1 at the end of its input
+    serve) service_at "$name-read" "$tree" serve < /dev/null || status=$?; want='exit 1, 3 held files fetched' ;;
+    pack) reader "$name-read" "$tree" pack || status=$?; want='exit 0, 9 held files fetched' ;;
+    # It fetches, then ends with 1: it refuses files that are not `module` files, as the fixture's are
+    shake) service_at "$name-read" "$tree" shake T.C || status=$?; want='exit 1, 3 held files fetched' ;;
+    no-build) service_at "$name-read" "$tree" build --no-build T.C || status=$?; want='exit 0, 0 held files fetched' ;;
     *) echo "unknown command $rd"; return 2 ;;
   esac
-  echo "INFO: $name: exit $status; held files fetched: $(count_method materialize "$name-read")"
+  test_cmd_eq "$want" echo "exit $status, $(count_method materialize "$name-read") held files fetched"
   store_state > "$W/$name.store-after"
   test_cmd diff "$W/$name.store-before" "$W/$name.store-after"
   service_at "$name-build" "$tree" build T.C
