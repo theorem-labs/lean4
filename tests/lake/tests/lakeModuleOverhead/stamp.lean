@@ -14,11 +14,8 @@ stamp has not settled, is read on each load.
 
 open Lean Lake
 
-open Lean Elab Term in
-elab "private% " m:ident n:ident : term => return mkConst (mkPrivateNameCore m.getId n.getId)
-
 def load (m : Lake.Usage.Memo) (p : System.FilePath) : IO Lake.Usage.LoadedContrib := do
-  match ← ((private% Lake.Build.Usage.Decide Lake.Usage.Memo.loadContrib) m p).run with
+  match ← (m.loadContrib p).run with
   | .ok l => return l
   | .error r => throw <| IO.userError r.render
 
