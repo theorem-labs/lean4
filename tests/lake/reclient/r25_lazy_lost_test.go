@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bazelbuild/remote-apis-sdks/go/pkg/digest"
 	repb "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
@@ -456,6 +457,90 @@ func TestR25LostUnpreparedReaderDoesNotRebuildEitherImport(t *testing.T) {
 	integrityAbsent(t, bFile)
 }
 
+// A worker that does not find an import's output that the request takes by digest names a blob that Lake can make
+// again: the import's producer runs once more past the action cache and the request goes out again, before and without
+// the wait for inputs that the service lost (`LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT`, here 310 seconds, its default).
+func TestR25WorkerLostImportOutputIsMadeAgainWithoutTheInputLossWait(t *testing.T) {
+	f := startLostReaderCase(t)
+	root := lostReaderTree(t, lostReaderA)
+	f.mustRun(t, root, lostReaderEnv, "build", "+P.C")
+	seed := f.requireCompiles(t, 0, "A", "B", "C")
+	b := seed[1].output(t, "olean")
+	integrityAbsent(t, lostReaderFile(root, "B", "olean"))
+	// The store lost B's output, but its frontend still reports it, so the client uploads nothing and the worker does
+	// not find it, until B's producer runs again
+	f.lose(b)
+	var madeAgain atomic.Bool
+	sent := make(chan time.Time, 64)
+	worker := f.fake.handler
+	f.fake.handler = func(req *repb.ExecuteRequest) (*repb.ExecuteResponse, error) {
+		action, cmd := new(repb.Action), new(repb.Command)
+		if err := f.fake.object(req.GetActionDigest(), action); err != nil {
+			return nil, err
+		}
+		if err := f.fake.object(action.GetCommandDigest(), cmd); err != nil {
+			return nil, err
+		}
+		args := cmd.GetArguments()
+		if slices.Contains(args, "setup/P/B.json") && req.GetSkipCacheLookup() {
+			res, err := worker(req)
+			if err == nil && res.GetStatus().GetCode() == 0 && res.GetResult().GetExitCode() == 0 {
+				f.mu.Lock()
+				delete(f.faults, b)
+				f.mu.Unlock()
+				madeAgain.Store(true)
+			}
+			return res, err
+		}
+		if !slices.Contains(args, "setup/P/C.json") {
+			return worker(req)
+		}
+		select {
+		case sent <- time.Now():
+		default:
+		}
+		if madeAgain.Load() {
+			return worker(req)
+		}
+		missing, err := status.New(codes.FailedPrecondition, "fixture lost an output of B").WithDetails(
+			&errdetails.PreconditionFailure{Violations: []*errdetails.PreconditionFailure_Violation{{
+				Type: "MISSING", Subject: "blobs/" + b.String(),
+			}}},
+		)
+		if err != nil {
+			return nil, err
+		}
+		return &repb.ExecuteResponse{Status: missing.Proto()}, nil
+	}
+	source := filepath.Join(root, "P", "C.lean")
+	integrityOK(t, os.WriteFile(source, append(integrityRead(t, source), "\n-- again\n"...), 0644))
+	before := len(f.compilesAfter(t, 0))
+	start := time.Now()
+	out, err := f.run(t, root, true, append(slices.Clone(lostReaderEnv), "LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT=310"),
+		"build", "+P.C")
+	took := time.Since(start)
+	var sends []time.Time
+	for len(sent) > 0 {
+		sends = append(sends, <-sent)
+	}
+	lines := []string{}
+	for _, at := range sends {
+		lines = append(lines, fmt.Sprintf("%v after the first", at.Sub(sends[0])))
+	}
+	t.Logf("the build took %v; P.C's requests: %s\n%s", took, strings.Join(lines, ", "), out)
+	if err != nil {
+		t.Fatalf("the build did not make B's output again: %v\n%s", err, out)
+	}
+	calls := f.requireCompiles(t, before, "B", "C")
+	if !calls[0].skipCache || calls[0].output(t, "olean") != b || !madeAgain.Load() {
+		t.Fatalf("B's producer did not run again past the action cache: %+v\n%s", calls[0], out)
+	}
+	if len(sends) != 2 || sends[1].Sub(sends[0]) >= time.Minute || strings.Contains(out, "LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT") {
+		t.Fatalf("P.C's request did not go out again without the wait for lost inputs: %d requests (%s), want 2:\n%s",
+			len(sends), strings.Join(lines, ", "), out)
+	}
+}
+
 func TestR25LostKeptSetupFileUsesOnlyVerifiedEnabledCache(t *testing.T) {
 	// The entry of a first compile decides here, so the caller's environment must not turn it off
 	t.Setenv("LAKE_USAGE_FIRST_QUESTIONS", "1")
@@ -604,6 +689,14 @@ func TestR25LostRejectedRecordRequiresPastCacheProofOfAllOutputs(t *testing.T) {
 			const prefix = "lib/" + lostReaderPackage + "/P/B."
 			var injectDifferent, missingProof, alwaysLost, loseAgain atomic.Bool
 			var proofRuns, fullProofs, missingProofs atomic.Int32
+			// P.C's requests while loseAgain is set: when each reached the worker, whether past the action cache, its action
+			type sentRow struct {
+				at     time.Time
+				skip   bool
+				action string
+				args   []string
+			}
+			againSent := make(chan sentRow, 256)
 			lostAnswer := func(d digest.Digest) (*repb.ExecuteResponse, error) {
 				missing, err := status.New(codes.FailedPrecondition, "fixture lost an output of B").WithDetails(
 					&errdetails.PreconditionFailure{Violations: []*errdetails.PreconditionFailure_Violation{{
@@ -664,6 +757,12 @@ func TestR25LostRejectedRecordRequiresPastCacheProofOfAllOutputs(t *testing.T) {
 					}
 				}
 				if loseAgain.Load() && slices.Contains(args, "setup/P/C.json") {
+					row := sentRow{time.Now(), req.GetSkipCacheLookup(), digest.NewFromProtoUnvalidated(req.GetActionDigest()).String(),
+						args[:min(len(args), 3)]}
+					select {
+					case againSent <- row:
+					default:
+					}
 					return lostAnswer(olean)
 				}
 				result, err := worker(req)
@@ -767,15 +866,48 @@ func TestR25LostRejectedRecordRequiresPastCacheProofOfAllOutputs(t *testing.T) {
 				r25LostRowAction(t, b, original.action)
 				f.mustRun(t, root, flags, "build", "+P.C")
 				bounded("builds without a proof", compiled, 0)
-				// An importer whose request always lacks B's output, which is here now and goes by path, fails with that
-				// error and runs B no more
+				// An importer whose request always lacks B's output fails with that error and runs B no more. Its first
+				// request takes B's output by digest, from B's record of the service, and the worker's answer names that
+				// digest: Lake sends the request again at once with B's output, which is here now, by path from its
+				// verified local bytes (`runRetryingLost`), as route-lake-r27.8 did. That request lacks B's output too, but
+				// now the worker did not find an input that goes by path: Lake sends it again at once and once more after
+				// the shared wait, counted from the answer to the second request (`withInputLossResend`), and then the build
+				// fails for the service (exit code 75), not as a compile error (TestLakeTakesAWorkerThatLostAnInputAsNoResult)
 				loseAgain.Store(true)
 				source := filepath.Join(root, "P", "C.lean")
 				integrityOK(t, os.WriteFile(source, append(integrityRead(t, source), "\n-- again\n"...), 0644))
-				out, err := f.run(t, root, true, flags, "build", "+P.C")
-				nativeRouteExit(t, out, err, 1)
+				const lossWait = 20 * time.Second
+				out, err := f.run(t, root, true, append(slices.Clone(flags), "LAKE_REMOTE_EXEC_INPUT_LOSS_WAIT=20"), "build", "+P.C")
+				loseAgain.Store(false)
+				var sends []sentRow
+				for len(againSent) > 0 {
+					sends = append(sends, <-againSent)
+				}
+				lines := []string{}
+				for i, s := range sends {
+					gap := time.Duration(0)
+					if i > 0 {
+						gap = s.at.Sub(sends[i-1].at)
+					}
+					lines = append(lines, fmt.Sprintf("%v after the first (+%v), past the action cache %v, action %s, %q",
+						s.at.Sub(sends[0].at), gap, s.skip, s.action, s.args))
+				}
+				t.Logf("P.C's requests:\n%s\nLake's output:\n%s", strings.Join(lines, "\n"), out)
+				nativeRouteExit(t, out, err, 75)
 				if !strings.Contains(out, "fixture lost an output of B") {
 					t.Fatalf("the build did not say what the service lacks:\n%s", out)
+				}
+				// Four requests of one action, none past the action cache: three at once, the fourth after the wait. The
+				// wait ends on a whole five seconds, so the fourth comes 20 to 25 seconds after the second; a second wait
+				// would bring it 40 seconds or more after the second
+				same := len(sends) == 4
+				for _, s := range sends {
+					same = same && s.action == sends[0].action && !s.skip
+				}
+				if !same || sends[2].at.Sub(sends[0].at) >= lossWait/2 || sends[3].at.Sub(sends[1].at) < lossWait ||
+					sends[3].at.Sub(sends[1].at) >= lossWait+15*time.Second {
+					t.Fatalf("P.C's requests are not one action sent three times at once and once after a wait of %v "+
+						"(%d requests, want 4):\n%s\n%s", lossWait, len(sends), strings.Join(lines, "\n"), out)
 				}
 				bounded("an importer whose input is always lost", compiled, 0)
 			} else {
