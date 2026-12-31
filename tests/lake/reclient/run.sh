@@ -60,6 +60,14 @@ else
   done
   env -u LAKE_REMOTE_EXEC lake --dir "$root" build "${targets[@]}"
 fi
+# Route-lake checks: each replays what the stock release with the same compiler left on the service, which only a
+# Lake-only release has (C_SOURCE_REFERENCE_*, src/lake/README.md).
+route_lake_checks=(TestRouteLakeStockReferenceReplay)
+if [[ -z ${C_SOURCE_REFERENCE_SYSROOT:-}${C_SOURCE_REFERENCE_LAKE:-}${C_SOURCE_REFERENCE_LEAN_GITHASH:-}${C_SOURCE_REFERENCE_LEAN_SHA256:-}${C_SOURCE_REFERENCE_LIBLAKE_SHA256:-} ]]; then
+  for check in "${route_lake_checks[@]}"; do
+    printf 'route-lake check %s: not applicable: a compiler release has no stock release with this compiler\n' "$check"
+  done
+fi
 env "${lake_env[@]}" GOWORK=off FIXTURE="$fixture" RECLIENT_BIN="$reclient" LEAN_BIN="$lean" \
   LAKE_BIN="${lake_under_test:-$bin/lake}" \
   LAKE_TEST_TRANSPORT_DRIVER="$bin/checkReclientFixture" LAKE_TEST_LOG_DRIVER="$bin/checkReclientLog" \
