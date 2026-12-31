@@ -801,12 +801,12 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   -- writes no entry (its checkpoint commits nothing): it drops the entries not started and waits for the running ones
   let slots ← buildSlotCount
   let start ← IO.monoMsNow
-  let (left, dropped, longest) ← bctx.usage.entryWork.atomically (m := BaseIO) do
+  let (left, dropped, longest, mostBytes, byJobs) ← bctx.usage.entryWork.atomically (m := BaseIO) do
     let w ← get
     let dropped := if discard?.isSome then w.waiting else 0
-    let w := if discard?.isSome then {w with queue := .empty, waiting := 0} else w
+    let w := if discard?.isSome then {w with queue := .empty, waiting := 0, bytes := 0} else w
     set {w with limit := max w.limit slots}
-    return (w.running + w.waiting, dropped, w.longest)
+    return (w.running + w.waiting, dropped, w.longest, w.mostBytes, w.byJobs)
   EntryWork.start bctx.usage.entryWork slots
   repeat
     let workers ← bctx.usage.entryWork.atomically (m := BaseIO) (modifyGet fun w => (w.workers, {w with workers := #[]}))
@@ -817,9 +817,11 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   let done ← bctx.usage.entryWork.atomically (m := BaseIO) (modifyGet fun w => (w.log, {w with log := {}}))
   for e in done.entries do
     logger.logEntry e
-  unless longest == 0 do
+  unless longest == 0 && left == 0 do
     logger.logEntry (.trace s!"usage: the build's end waited {waited} ms for {left} store entries, {slots} at a time; \
-      the longest queue of entries held {longest}{if dropped == 0 then "" else s!"; {dropped} not started dropped"}")
+      the longest queue of entries held {longest}, at most {mostBytes / 1024} KiB by Lake's count\
+      {if byJobs == 0 then "" else s!"; {byJobs} run by modules' jobs"}\
+      {if dropped == 0 then "" else s!"; {dropped} not started dropped"}")
   bctx.usage.stopCheckpoints.set true
   let warn (w : String) : BaseIO Unit := logger.logEntry (.warning w)
   if let some why := discard? then

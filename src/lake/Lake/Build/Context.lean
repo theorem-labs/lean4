@@ -260,47 +260,59 @@ public structure PendingPublication where
 
 /--
 The store entries that run behind their modules' jobs (`Lake.Module.writeEntryBehind`): `queue` holds those not
-started (`waiting` of them; `longest`, the most it held in the build), which `running` workers take in order
+started, each with what it holds by Lake's count (`Lake.Module.entryWeight`; `waiting` of them, `bytes` in all;
+`longest` and `mostBytes`, the most they were in the build), which `running` workers take in order
 (`EntryWork.worker`), no more than `limit` at once: two while the build's jobs run, so that they take little from the
-compiles, and one per build slot at the build's end (`Lake.settleBuild`), which waits for every task in `workers`. `log`
-holds the messages of the entries done, which the build's end logs.
+compiles, and one per build slot at the build's end (`Lake.settleBuild`), which waits for every task in `workers`. A
+worker runs on a thread of its own (`EntryWork.start`). The queue holds about `maxBytes` at most: the job that adds an
+entry above it runs the oldest entries itself until the queue is below it again (`EntryWork.submit`; `byJobs` counts
+them). Jobs that add their entries at once can each take it above `maxBytes` by one entry before they take the oldest
+ones, and the entries that a job took and has not yet run count neither in `waiting` nor in `bytes`: about one entry
+more per running job. `log` holds the messages of the entries done, which the build's end logs.
 -/
 public structure EntryWork where
-  queue : Std.Queue (BaseIO Unit) := .empty
+  queue : Std.Queue (BaseIO Unit × Nat) := .empty
   waiting : Nat := 0
+  bytes : Nat := 0
   longest : Nat := 0
+  mostBytes : Nat := 0
   running : Nat := 0
   limit : Nat := 2
+  maxBytes : Nat := 64 * 1024 * 1024
+  byJobs : Nat := 0
   workers : Array (Task Unit) := #[]
   log : Log := {}
 
-/-- Puts the entry `act` at the end of the queue. -/
-public def EntryWork.push (w : EntryWork) (act : BaseIO Unit) : EntryWork :=
-  {w with queue := w.queue.enqueue act, waiting := w.waiting + 1, longest := max w.longest (w.waiting + 1)}
+/-- Puts the entry `act`, which holds `weight` bytes by Lake's count, at the end of the queue. -/
+public def EntryWork.push (w : EntryWork) (act : BaseIO Unit) (weight : Nat) : EntryWork :=
+  {w with queue := w.queue.enqueue (act, weight), waiting := w.waiting + 1, bytes := w.bytes + weight}
 
 /-- Takes the first entry of the queue, if any. -/
 public def EntryWork.pop? (w : EntryWork) : Option (BaseIO Unit × EntryWork) :=
-  w.queue.dequeue?.map fun (act, queue) => (act, {w with queue, waiting := w.waiting - 1})
+  w.queue.dequeue?.map fun ((act, weight), queue) =>
+    (act, {w with queue, waiting := w.waiting - 1, bytes := w.bytes - weight})
 
 /--
-Runs the entry `act`, then, in one locked step, starts the next entry of `work` as a task of its own and puts it in
-`workers`, or counts the worker out of `EntryWork.running` when none is left. Between two entries a worker holds no thread
-of the pool, so a job that waits for one goes first.
+Runs the entry `first`, then each next entry of `work`, which it takes in one locked step, until none is left: that
+step counts the worker out of `EntryWork.running`.
 -/
-public partial def EntryWork.worker (work : Std.Mutex EntryWork) (act : BaseIO Unit) : BaseIO Unit := do
-  act
-  work.atomically do
-    let w ← get
-    match w.pop? with
-    | some (next, w) =>
-      let t ← BaseIO.asTask (prio := .default) (EntryWork.worker work next)
-      set {w with workers := w.workers.push t}
-    | none => set {w with running := w.running - 1}
+public def EntryWork.worker (work : Std.Mutex EntryWork) (first : BaseIO Unit) : BaseIO Unit := do
+  let mut act := first
+  repeat
+    act
+    let next? ← work.atomically (m := BaseIO) <| modifyGet fun w =>
+      match w.pop? with
+      | some (next, w) => (some next, w)
+      | none => (none, {w with running := w.running - 1})
+    let some next := next? | break
+    act := next
 
 /--
-Starts up to `n` workers of `work` at the pool's lowest priority, each with the next entry while one is not started and
-fewer than `EntryWork.limit` run. A worker's task is counted in `running` and put in `workers` in the step that starts
-it, as is each task it starts (`EntryWork.worker`), so a wait for `workers` misses none.
+Starts up to `n` workers of `work`, each with the next entry while one is not started and fewer than `EntryWork.limit`
+run. A worker has a thread of its own: a running compile holds a thread of the task pool, which has as many as the build
+has slots (`Lake.buildSlotCount`), and Lake's jobs go before any task of a lower priority, so in the pool an entry would
+wait until the compiles end. A worker's task is counted in `running` and put in `workers` in the step that starts it,
+so a wait for `workers` misses none; the tasks that have ended leave `workers` then.
 -/
 public def EntryWork.start (work : Std.Mutex EntryWork) (n : Nat := 1) : BaseIO Unit :=
   work.atomically do
@@ -308,8 +320,30 @@ public def EntryWork.start (work : Std.Mutex EntryWork) (n : Nat := 1) : BaseIO 
       let w ← get
       unless w.running < w.limit do return
       let some (act, w) := w.pop? | return
-      let t ← BaseIO.asTask (prio := .default) (EntryWork.worker work act)
-      set {w with running := w.running + 1, workers := w.workers.push t}
+      let t ← BaseIO.asTask (prio := .dedicated) (EntryWork.worker work act)
+      let live ← w.workers.filterM fun t => return !(← IO.hasFinished t)
+      set {w with running := w.running + 1, workers := live.push t}
+
+/--
+Puts the entry `act`, which holds `weight` bytes by Lake's count, at the end of the queue of `work`, and starts a worker
+if fewer than `EntryWork.limit` run. If the queue then holds more than `EntryWork.maxBytes`, the caller takes the oldest
+entries from it until it holds no more, and runs them itself, in order: the queue stays bounded when the workers fall
+behind the jobs, whatever the number of modules and of jobs that end at once.
+-/
+public def EntryWork.submit (work : Std.Mutex EntryWork) (act : BaseIO Unit) (weight : Nat) : BaseIO Unit := do
+  work.atomically (m := BaseIO) (modify (·.push act weight))
+  EntryWork.start work
+  let oldest ← work.atomically (m := BaseIO) <| modifyGet fun w => Id.run do
+    let mut w := w
+    let mut oldest : Array (BaseIO Unit) := #[]
+    while w.bytes > w.maxBytes do
+      let some (old, w') := w.pop? | break
+      oldest := oldest.push old
+      w := w'
+    return (oldest, {w with
+      byJobs := w.byJobs + oldest.size, longest := max w.longest w.waiting, mostBytes := max w.mostBytes w.bytes})
+  for old in oldest do
+    old
 
 /--
 A Lean runtime that the build's keys bind (`Lake.localRuntimeDigest`): the `lean` and compile environment it was

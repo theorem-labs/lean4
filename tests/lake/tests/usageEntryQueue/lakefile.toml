@@ -1,0 +1,16 @@
+name = "queue"
+defaultTargets = ["Top"]
+
+[[lean_lib]]
+name = "Q"
+globs = ["Q.+"]
+
+[[lean_lib]]
+name = "M"
+globs = ["M.+"]
+
+[[lean_lib]]
+name = "Top"
+
+[[lean_lib]]
+name = "Check"

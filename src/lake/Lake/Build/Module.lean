@@ -5274,9 +5274,42 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
       (ctx.usage.storeUnwritable.atomically (modify (· <|> some s!"{store.root}: {e}")) : BaseIO Unit)
 
 /--
+What the store entry of a compile holds while it waits (`EntryWork.submit`), in bytes, by a count that is above what it
+holds: the bytes it took (the key record, the question trace, the times, what the compile printed), the text of its
+messages, of its read checks and of the files its verdict hashed or looked at again (`ReadVerdict.rehash`,
+`ReadVerdict.restat`), the native files of its spec (`CompileSpec.natives`), 4 KiB for the rest, and for each module of
+the compile's closure what the compile's own maps hold of it: `ModuleSetup.importArts`, `CompileSpec.contribDigests`,
+and for a service compile (`service`) the import selections of its request, which its admission takes
+(`heldDecideFiles`). Measured per closure module, a service compile of a `module` file holds about 962 bytes and of
+another file about 472; a local compile of a `module` file about 279 and of another file about 93. The count takes
+1,024 bytes for a service compile and 320 for a local one.
+-/
+def entryWeight (spec : Lake.Usage.CompileSpec) (keys : ByteArray) (trace? times? : Option ByteArray) (log : Log)
+    (verdict : ReadVerdict) (printed? : Option (FilePath × Lake.Usage.LeanStreams) := none) (service := false) : Nat :=
+  let size (b? : Option ByteArray) := (b?.map (·.size)).getD 0
+  let text := log.entries.foldl (init := 0) fun n e => n + e.message.utf8ByteSize + 64
+  let text := verdict.checks.foldl (init := text) fun n c =>
+    n + c.path.utf8ByteSize + c.op.utf8ByteSize + c.expect.utf8ByteSize + 64
+  let text := verdict.rehash.foldl (init := text) fun n r => n + r.1.utf8ByteSize + r.2.utf8ByteSize + 64
+  let text := verdict.restat.foldl (init := text) fun n r =>
+    n + r.1.utf8ByteSize + r.2.1.utf8ByteSize + r.2.2.1.utf8ByteSize + 64
+  let text := spec.natives.foldl (init := text) fun n f =>
+    n + f.path.toString.utf8ByteSize + f.name.utf8ByteSize + 128 * f.modules.size + 128
+  let printed := (printed?.map fun (_, s) => s.stdout.size + s.stderr.size).getD 0
+  let perModule := if service then 1024 else 320
+  keys.size + size trace? + size times? + printed + text + 4096 + perModule * spec.setup.importArts.size
+
+/--
 Runs `act`, the store entry of `mod`'s compile (`Module.recordEntry`), behind the module's job, so that no importer waits
-for it: the build's entry workers (`UsageContext.entryWork`) take it in turn, at the pool's lowest priority, two at once
-while the build's jobs run and one per build slot at its end, each with the bytes of one output at a time. A checkpoint
+for it: the build's entry workers (`UsageContext.entryWork`) take it in turn, each on a thread of its own, two at once
+while the build's jobs run and one per build slot at its end, each with the bytes of one output at a time. `weight` is
+what the entry holds while it waits (`entryWeight`): when the waiting entries hold more than `EntryWork.maxBytes`, this
+job runs the oldest ones itself before it returns (`EntryWork.submit`), so that their memory stays bounded; those
+entries are of other modules, or this one, and take no lock that this job holds. A job hands its entry over only once it
+gave back the module's publication lock and saved its trace, and only if its build action succeeded (`Module.buildLean`,
+`Module.withPublicationLockThen`, `Module.fetchRemote`): the entries it runs then are not part of its module's build
+time (but for a promotion that an importer's request runs, which is inside that importer's build action), and a kill
+while it runs them loses no compile of its own. A checkpoint
 writes the entries done by then; the build's end waits for every entry and logs their messages, but for a discarded
 pass, which drops the entries not started (`Lake.settleBuild`). A
 build killed before an entry is done loses that entry and no more: an entry goes into the store only from the build's
@@ -5286,7 +5319,7 @@ throws, is logged as a warning that the module has no store entry.
 Test hook, which only waits: with `LAKE_TEST_HOLD_ENTRY`, the entry of a module whose `<dir>/<module>.hold` exists writes
 `<dir>/<module>.held` and waits for `<dir>/<module>.go` before it reads anything.
 -/
-def Module.writeEntryBehind (mod : Module) (act : JobM Unit) : JobM Unit := do
+def Module.writeEntryBehind (mod : Module) (weight : Nat) (act : JobM Unit) : JobM Unit := do
   let work := (← getBuildContext).usage.entryWork
   let hold? := (← IO.getEnv "LAKE_TEST_HOLD_ENTRY").map FilePath.mk
   let act : JobM Unit := do
@@ -5307,26 +5340,45 @@ def Module.writeEntryBehind (mod : Module) (act : JobM Unit) : JobM Unit := do
       unless log.entries.isEmpty do
         work.atomically (m := BaseIO) (modify fun w => {w with log := w.log ++ log})
   let run ← spawn
-  work.atomically (m := BaseIO) (modify (·.push run))
-  EntryWork.start work
+  EntryWork.submit work run weight
+
+/--
+Runs `act`, then hands over the store entry that `act` left in `entryAfter` (`Module.writeEntryBehind`). A throw of `act`
+hands over nothing. `act` gives back every lock it takes and has saved the trace before it returns.
+-/
+def Module.handOverEntryAfter (mod : Module) (entryAfter : IO.Ref (Option (Nat × JobM Unit))) (act : JobM α) :
+    JobM α := do
+  let a ← act
+  if let some (weight, entry) ← entryAfter.swap none then mod.writeEntryBehind weight entry
+  return a
+
+/--
+Runs `act` under the module's publication lock (`Module.withPublicationLock`), then, once the lock is given back, hands
+over the store entry that `act` left in `entryAfter` (`Module.handOverEntryAfter`). A throw of `act` hands over nothing.
+-/
+def Module.withPublicationLockThen (mod : Module) (entryAfter : IO.Ref (Option (Nat × JobM Unit))) (act : JobM α) :
+    JobM α :=
+  mod.handOverEntryAfter entryAfter (mod.withPublicationLock act)
 
 /--
 The store entry of a local compile (`Module.buildLean`), to run behind its job (`Module.writeEntryBehind`) once its
-outputs are published: the records that are not published, or that it has no digest of (the key record, the question
-trace, the times), are read here from the compile's stage (`staged`), and each output `files` (with its part and
-published path), and the contribution record, are read at their published places and checked against `hashes` and
-`contribSha?`, which the job took (`Module.recordEntry`).
+outputs are published, with what it holds while it waits (`entryWeight`): the records that are not published, or that
+it has no digest of (the key record, the question trace, the times), are read here from the compile's stage (`staged`),
+and each output `files` (with its part and published path), and the contribution record, are read at their published
+places and checked against `hashes` and `contribSha?`, which the job took (`Module.recordEntry`).
 -/
 def Module.localEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : Array (String × FilePath))
     (hashes : Array (String × Hash)) (staged : FilePath → FilePath) (log : Log) (verdict : ReadVerdict)
-    (contribSha? : Option Sha256) (printed? : Option (FilePath × Lake.Usage.LeanStreams)) : JobM (JobM Unit) := do
+    (contribSha? : Option Sha256) (printed? : Option (FilePath × Lake.Usage.LeanStreams)) :
+    JobM (Nat × JobM Unit) := do
   let read? (file : FilePath) : JobM (Option ByteArray) := do
     if ← (staged file).pathExists then return some (← IO.FS.readBinFile (staged file)) else return none
   let keys ← IO.FS.readBinFile (staged mod.qkeysFile)
   let trace? ← read? mod.qtraceFile
   let times? ← read? mod.qtimesFile
-  return mod.recordEntry spec files log keys mod.qcontribFile trace? times? verdict (printed? := printed?)
-    (contribSha? := contribSha?) (hashes := hashes)
+  return (entryWeight spec keys trace? times? log verdict printed?,
+    mod.recordEntry spec files log keys mod.qcontribFile trace? times? verdict (printed? := printed?)
+      (contribSha? := contribSha?) (hashes := hashes))
 
 /--
 Notes the SHA-256 of the module's `.qcontrib` as the job that made or kept its outputs `arts` recorded it
@@ -5544,9 +5596,14 @@ def Module.buildLean
   let lock ← IO.mkRef (none : Option IO.FS.Handle)
   -- Whether this compile removed the trace of the outputs that it replaces
   let replacing ← IO.mkRef false
+  -- The store entry of this compile, which the job hands over once it gave back the lock and `buildAction` saved the
+  -- trace (`Module.writeEntryBehind`), and only if the build action succeeded
+  let entryAfter ← IO.mkRef (none : Option (Nat × JobM Unit))
   -- The trace and local hash that the compile saves (`buildAction`'s `finalize`): the build's own, or for a compile
   -- with no key, one no build matches
   let final ← IO.mkRef (depTrace, some presetup.localTrace.hash)
+  -- The entry goes once the `finally` below gave back the lock, and not after a throw
+  mod.handOverEntryAfter entryAfter do
   try
     Internal.buildActionK (m := JobM) depTrace mod.traceFile (localHash? := some presetup.localTrace.hash)
       (finalize := some (final.get : JobM _)) do
@@ -5783,7 +5840,7 @@ def Module.buildLean
         outputs := outputs.push (mod.qcontribFile, "qcontrib", Hash.ofByteArray bytes, obj?)
         contribSha? := some (sha256Bytes bytes)
       -- The entry runs behind the job, once the outputs are published (`Module.writeEntryBehind`, `Module.localEntry`)
-      let entry? : Option (JobM Unit) ← match spec? with
+      let entry? : Option (Nat × JobM Unit) ← match spec? with
         | some spec =>
           if records && questions && keyed && !(← getLakeEnv).usageEntriesOff then
             let parts := outputs.filter (Lake.Usage.outputParts.contains ·.2.1)
@@ -5832,7 +5889,7 @@ def Module.buildLean
       -- (`cachedReadsRefusal?`)
       let cacheable := reads.restorable && reads.checks.isEmpty
       let oleanArt := if cacheable then oleanArt else {oleanArt with cacheSkipped := true}
-      if let some entry := entry? then mod.writeEntryBehind entry
+      entryAfter.set entry?
       return {
         isModule, olean := oleanArt, ilean := ileanArt
         oleanServer? := art? mod.oleanServerFile, oleanPrivate? := art? mod.oleanPrivateFile
@@ -5902,8 +5959,9 @@ def Module.cacheRemoteOutputs [MonadJobK m] (mod : Module) (_ : Recordable) (pre
     let some art := arts.find? ext | continue
     if art.held?.isSome then continue
     let digest? := record.outputs.get? ext
-    -- By a link, not a rename (`SavePin`): the module's store entry, behind its job (`Module.writeEntryBehind`), reads
-    -- these files at their paths meanwhile, and a rename would hide them from it for the time of the save
+    -- By a link, not a rename (`SavePin`): a store entry of another Lake that shares the build directory takes no lock
+    -- and can read these files at their paths meanwhile, and a rename would hide them from it. This module's own entry
+    -- starts after the save (`Module.writeEntryBehind`)
     let save : JobM (Except String Artifact) := do
       cache.saveArtifactIfMatches file (some art.hash) ext
         (exe := digest?.any (·.executable)) (useLocalFile := restore) (pin := .link) (digest? := digest?)
@@ -6063,13 +6121,15 @@ trace and the times as bytes read here, and the output parts that are here; it c
 against the service's digest, so the files are hashed there and only where an entry can be written: a compile that
 records no questions (`ModulePreSetup.recordsQuestions`) hashes none. With `LAKE_KEEP_ENTRIES=off` it writes no entry,
 which saves the entry's self-check: that asks for the records of all modules that the module imports, however indirectly.
-`LAKE_USAGE_KEEP=off` alone does not: the build itself keeps no module, but a later one can keep these. Used by the
-module's own service compile (`Module.buildRemote`) and by its promotion (`Module.promoteUnder`), whose outputs replace
-the module's.
+`LAKE_USAGE_KEEP=off` alone does not: the build itself keeps no module, but a later one can keep these. The entry goes
+into `entryAfter`, which the caller hands over once it gave back the module's publication lock and saved the trace.
+Used by the module's own service compile (`Module.buildRemote`, handed over by `Module.fetchRemote`) and by its
+promotion (`Module.promoteUnder`, by `Module.withPublicationLockThen`), whose outputs replace the module's.
 -/
 def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
     (entry? : Option (Recordable × Lake.Usage.CompileSpec)) (verdict : ReadVerdict) (log : Log) (served : Array (RemoteExec.Digest × FilePath)) (arts : ModuleOutputArtifacts)
-    (heldFiles : Lake.Usage.DecideFiles := .disk) : JobM ModuleOutputArtifacts := do
+    (entryAfter : IO.Ref (Option (Nat × JobM Unit))) (heldFiles : Lake.Usage.DecideFiles := .disk) :
+    JobM ModuleOutputArtifacts := do
   let contribSha? : Option Sha256 ←
     if ← mod.qcontribFile.pathExists then some <$> sha256File mod.qcontribFile else pure none
   let arts := {arts with contribSha256? := contribSha?.map Sha256.hex}
@@ -6102,8 +6162,9 @@ def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
       let files ← Lake.Usage.outputParts.filterMapM fun part => do
         let some file := mod.outputPartFile? part | return none
         return if ← file.pathExists then some (part, file) else none
-      mod.writeEntryBehind <| mod.recordEntry spec files log keys mod.qcontribFile trace? times? verdict
-        (service? := arts.remote?.map (·, arts.descrs)) (heldFiles := heldFiles) (contribSha? := contribSha?)
+      entryAfter.set <| some (entryWeight spec keys trace? times? log verdict (service := true),
+        mod.recordEntry spec files log keys mod.qcontribFile trace? times? verdict
+          (service? := arts.remote?.map (·, arts.descrs)) (heldFiles := heldFiles) (contribSha? := contribSha?))
   -- the store has it (`Module.recordEntry`)
   removeFileIfExists mod.qkeysFile
   return arts
@@ -6457,8 +6518,10 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
   let record ← match mod.resultRecord presetup result with
     | .ok record => pure record
     | .error why => return .error (.failed (msg why))
-  -- Under the module's publication lock until the outputs are saved to Lake's cache and packed (`Module.packLtar`)
-  mod.withPublicationLock do
+  -- Under the module's publication lock until the outputs are saved to Lake's cache and packed (`Module.packLtar`); the
+  -- store entry goes once the lock is given back
+  let entryAfter ← IO.mkRef (none : Option (Nat × JobM Unit))
+  mod.withPublicationLockThen entryAfter do
   let needsArchive := (← mod.ltarFile.pathExists) || (← Internal.getOutputsRef? mod.pkg).isSome
   let retraced ← mod.retraceInputs handedOnly s
   let held ← if s.cfg.lazy && !needsArchive && retraced.isOk && req.records then
@@ -6528,7 +6591,7 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
   checkPromotionCanceled
   let grant? := req.recordable?
   let arts ← mod.noteServiceRecords presetup (grant?.bind fun grant => inputs.spec?.map (grant, ·)) verdict oldLog
-    (files.map fun (_, file, out) => (out.digest, file)) arts (heldFiles := heldDecideFiles inputs.imports)
+    (files.map fun (_, file, out) => (out.digest, file)) arts entryAfter (heldFiles := heldDecideFiles inputs.imports)
   let arts ← match grant? with
     | some grant => if arts.untraced then pure arts else do
       mod.saveServiceTrace grant depTrace arts oldLog record (usageKeep? := none)
@@ -7069,7 +7132,8 @@ anything of it is used: that run's log, line and count are the module's (`Module
 -/
 partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : RemoteSession)
     (outcome : IO.Ref RemoteOutcome) (attempt : ServiceAttempt) (setup? : Option ModuleSetup)
-    (lock : IO.Ref (Option IO.FS.Handle)) (req : RuntimeRequirement) (skipCache := false) :
+    (lock : IO.Ref (Option IO.FS.Handle)) (entryAfter : IO.Ref (Option (Nat × JobM Unit))) (req : RuntimeRequirement)
+    (skipCache := false) :
     JobK ρ RemoteBuild := do
   let pin? := req.pin?
   let grant? := req.recordable?
@@ -7198,7 +7262,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
           not hold, so the service runs the action again"
         replaced.set true
         if let some h ← lock.swap none then discard <| h.unlock.toBaseIO
-        return ← mod.buildRemote presetup s outcome attempt setup? lock req (skipCache := true)
+        return ← mod.buildRemote presetup s outcome attempt setup? lock entryAfter req (skipCache := true)
     -- The returned key record must name the pinned runtime before anything of the compile is stored or kept; a compile
     -- that was to write one and returned none fails the check too. A compile that records no questions
     -- (`ModulePreSetup.recordsQuestions`) is held to the pin by `lean --require-runtime` alone
@@ -7253,7 +7317,7 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
     let arts := (arts.cacheIfKnown reads)
     let arts := if grant?.isNone then {arts with untraced := true} else arts
     let arts ← mod.noteServiceRecords presetup (grant?.bind fun grant => inputs.spec?.map (grant, ·)) verdict
-      log (files.map fun (_, file, o) => (o.digest, file)) arts
+      log (files.map fun (_, file, o) => (o.digest, file)) arts entryAfter
       (heldFiles := heldDecideFiles inputs.imports)
     let arts ← if arts.untraced && !held.isEmpty then do
         unless ← mod.fetchRecordedOutputs? record (held.toArray.map (·.1)) arts.descrs (some arts)
@@ -7477,18 +7541,25 @@ def Module.fetchRemote (mod : Module) (presetup : ModulePreSetup) (keyPin? : Opt
     let depTrace ← getTrace
     retryWhileUnavailable s line.outcome (repin? := repin?) fun attempt => do
       let lock ← IO.mkRef (none : Option IO.FS.Handle)
+      -- The store entry of the compile (`Module.noteServiceRecords`), handed over once the lock is given back, and only
+      -- if `buildAction` saved the trace
+      let entryAfter ← IO.mkRef (none : Option (Nat × JobM Unit))
+      let saved ← IO.mkRef false
       try
         let b ← Internal.buildActionK depTrace mod.traceFile
-          (mod.buildRemote presetup s line.outcome attempt setup? lock req (skipCache := skipCache))
+          (mod.buildRemote presetup s line.outcome attempt setup? lock entryAfter req (skipCache := skipCache))
           (localHash? := some presetup.localTrace.hash)
           (remote? := (some ·.record)) (finalTrace := (·.depTrace))
           (saveTrace := fun b => b.recordable?.isSome && !b.arts.untraced) (savedLog? := (some ·.log))
+        saved.set true
         let some grant := b.recordable? | return b
         if b.arts.untraced then return b
         let arts ← mod.cacheRemoteOutputs grant presetup b.depTrace.hash b.arts b.record
         return {b with arts}
       finally
         if let some h ← lock.swap none then discard <| h.unlock.toBaseIO
+        if let some (weight, entry) ← entryAfter.swap none then
+          if ← saved.get then mod.writeEntryBehind weight entry
   let repin ← IO.mkRef false
   let mut stale? : Option Nat := none
   let mut attemptsLeft := runtimeProbeAttempts

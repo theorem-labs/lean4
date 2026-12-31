@@ -18,11 +18,14 @@ source ../remoteExec/usage-cutoff.sh
 #              compile waits for T.A's entry.
 #   saved      With Lake's artifact cache on, the build is held in the save of T.A's `.olean` to that cache
 #              (`Module.cacheRemoteOutputs`), at its link to the cache's entry (`../usageKeepPush/Interpose.c`, with the
-#              entry's name from a build of the same chain in a tree of its own). T.A's entry, held until then, reads its
-#              files during that hold, which goes on once T.A's `.olean` blob is in the store (`saved-read`): T.A has an
-#              entry. Red where the save takes the output's path away while it runs (`SavePin.rename`): the entry then
-#              finds no `.olean` and writes none, whatever the timing. A Lake with no entry behind the job has no
-#              `LAKE_TEST_HOLD_ENTRY`, so there `saved-holds` fails and says nothing.
+#              entry's name from a build of the same chain in a tree of its own). T.A's entry must not start during the
+#              10 s that the row holds the save (`saved-holds`), since a job hands its entry over only once its build
+#              action, the save included, has ended; it starts once the save goes on. Then it reads its files and puts
+#              the `.olean`'s blob into the store (`saved-read`), and T.A has an entry. The entry once ran during the
+#              save, where a save that took the output's path away (`SavePin.rename`) left it no `.olean`; now that it
+#              starts after the save, that cannot happen. Red where the entry starts before the build action ends
+#              (`during`), and where it never starts, as on a Lake with no entry behind the job, which has no
+#              `LAKE_TEST_HOLD_ENTRY` (`never`).
 FAILED=()
 
 check() {  # check NAME GOT WANT...: GOT is one of the WANTs
@@ -117,19 +120,24 @@ print(o[0] if isinstance(o, list) else o, t["remote"]["outputs"]["olean"]["diges
   "$ref/$OUT/A.trace" 2> /dev/null) || names=
 olean=${names% *} osha=${names#* }
 touch "$hold/T.A.hold"
-# The releaser always releases, the save's hold last, so that a row that fails cannot hang the build. It lets the save go
-# once T.A's entry has put the `.olean`'s blob into the store (`saved-read`), or after 60 s, well before `Interpose.c`
-# gives up its hold (120 s): on a Lake that takes the path away, the blob never comes
+# The releaser always releases, so that a row that fails cannot hang the build. It watches the held save for 10 s for the
+# start of T.A's entry, then lets the save go and waits for the entry, and lets the entry go once it has started
 ( await test -e "$hold/saving" || :
-  if await test -e "$hold/T.A.held"; then echo held > "$W/saved.order"; fi
+  order=never
+  for i in $(seq 100); do
+    if [ -e "$hold/T.A.held" ]; then order=during; break; fi
+    sleep 0.1
+  done
+  touch "$hold/save-go"
+  if [ "$order" = never ] && await test -e "$hold/T.A.held"; then order=after; fi
+  echo "$order" > "$W/saved.order"
   touch "$hold/T.A.go"
   if [ -n "$osha" ]; then
     for i in $(seq 600); do
       if [ -e "$(usage_store)/cas/$osha" ]; then echo read > "$W/saved.read"; break; fi
       sleep 0.1
     done
-  fi
-  touch "$hold/save-go" ) &
+  fi ) &
 releaser=$!
 rc=0
 if [ -n "$olean" ]; then
@@ -140,7 +148,7 @@ else
 fi
 wait "$releaser" || :
 check saved-rc "$rc" 0
-check saved-holds "$([ -e "$hold/saving" ] && cat "$W/saved.order" 2> /dev/null || echo none)" held
+check saved-holds "$([ -e "$hold/saving" ] && cat "$W/saved.order" 2> /dev/null || echo none)" after
 check saved-read "$(cat "$W/saved.read" 2> /dev/null || echo none)" read
 check saved-A "$(entry_of T.A)" entry
 check saved-C "$(entry_of T.C)" entry
