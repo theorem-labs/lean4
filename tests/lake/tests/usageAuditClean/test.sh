@@ -477,6 +477,37 @@ LAKE_CACHE_DIR=$work/l20.cache run l20 "$l19" usage audit clean --commit "$l19co
 if [ $rc != 0 ] && has l20 "--packages" && [ ! -e "$l19/.lake/build" ]
 then ok "l20: --packages is refused, and nothing is built"
 else fail "l20: exit $rc: $(cat "$work/l20.out")"; fi
+# A package from git at a branch, whose commit the root's manifest gives: when git ignores that manifest, the commit
+# does not fix the package's commit (with no manifest, Lake takes the branch as it is today, as a fresh clone does).
+# Refused, naming the manifest, which the load wrote. The control l22 is the same tree with the manifest committed.
+dep5=$work/dep5
+mkdir -p "$dep5" && printf 'name = "dep5"\n' > "$dep5/lakefile.toml" && printf '/.lake\n' > "$dep5/.gitignore"
+git -C "$dep5" init -q && gcommit "$dep5" > /dev/null && git -C "$dep5" branch -M master
+git_dep5() { printf '\n[[require]]\nname = "dep5"\ngit = "%s"\nrev = "master"\n' "$dep5" >> "$1/lakefile.toml"; }
+l21=$work/l21
+lake_tree "$l21" > /dev/null
+printf '/.lake\nlake-manifest.json\n' > "$l21/.gitignore"
+git_dep5 "$l21"
+l21commit=$(gcommit "$l21")
+act manifest "$store" "$work/b2.dec" "$l21commit" lake "$work/l21-cut.json" || fail "the l21 manifest"
+LAKE_CACHE_DIR=$work/l21.cache run l21 "$l21" usage audit clean --commit "$l21commit" --manifest "$work/l21-cut.json"
+if [ $rc != 0 ] && has l21 "lake-manifest.json names a package from git but is not tracked by git there" &&
+    [ -e "$l21/lake-manifest.json" ] && [ ! -e "$l21/.lake/build" ]
+then ok "l21: an ignored root manifest that names a package from git is refused, and nothing is built"
+else fail "l21: exit $rc: $(cat "$work/l21.out")"; fi
+l22=$work/l22
+lake_tree "$l22" > /dev/null
+printf '/.lake\n' > "$l22/.gitignore"
+git_dep5 "$l22"
+(cd "$l22" && "$LAKE" resolve-deps) > "$work/l22-resolve.out" 2>&1 || fail "l22: resolve-deps: $(cat "$work/l22-resolve.out")"
+[ -e "$l22/lake-manifest.json" ] || fail "l22: UNKNOWN: resolve-deps wrote no manifest, so the row tests nothing"
+l22commit=$(gcommit "$l22")
+act manifest "$store" "$work/b2.dec" "$l22commit" lake "$work/l22-cut.json" || fail "the l22 manifest"
+LAKE_CACHE_DIR=$work/l22.cache run l22 "$l22" usage audit clean --commit "$l22commit" --manifest "$work/l22-cut.json"
+if [ -e "$l22/.lake/build" ] && ! has l22 "is not tracked by git there" && ! has l22 "has changes that it does not hold" &&
+    has l22 "kept module"
+then ok "l22: the same package from git with the root's manifest committed passes the check: the audit compares (exit $rc)"
+else fail "l22: exit $rc: $(cat "$work/l22.out")"; fi
 
 # A module that postpones code generation (`compiler.postponeCompile`) and whose code-generation job the clean build
 # runs, because X `meta import`s it and evaluates its function: its build directory then holds its `.ir.sig` and `.ir`,

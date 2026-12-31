@@ -11,6 +11,7 @@ import Lake.Build.Run
 import Lake.Build.Usage.Decide
 import Lake.Build.Usage.DecisionFile
 import Lake.Build.Usage.Messages
+import Lake.Load.Manifest
 import Lake.Util.Sha256
 import Lean.Util.ModuleUsage.Trace
 import Lean.Util.ModuleUsage.Contrib
@@ -736,8 +737,10 @@ More lines, since nothing then shows that the build is of the commit alone: a pa
 not track there, the root among them (an ignored `lakefile.lean`, which Lake loads in place of a tracked
 `lakefile.toml`, or a directory inside an ignored one of another repository); a package but the root with a build
 directory, whose modules a build would take from it, not compile (the root's is refused by `cleanBuild`); and the
-workspace's `package-overrides.json`, which puts other packages in place of those the manifest names. A package whose
-directory git cannot read as a checkout at all is refused by name. -/
+workspace's `package-overrides.json`, which puts other packages in place of those the manifest names; and the root's
+manifest when it names a package from git and git does not track it, since it gives that package's commit (with none,
+Lake takes the branch as it is today, as a fresh clone does). A package whose directory git cannot read as a checkout
+at all is refused by name. -/
 public def packageChanges (ws : Workspace) : IO (Array String) := do
   let mut out := #[]
   let mut read : Array FilePath := #[← gitTop ws.root.dir]
@@ -759,6 +762,12 @@ public def packageChanges (ws : Workspace) : IO (Array String) := do
   if ← ws.packageOverridesFile.pathExists then
     out := out.push s!"{ws.packageOverridesFile}: package overrides put other packages in place of those the \
       manifest names: remove it"
+  if let some m ← Lake.Manifest.load? ws.manifestFile then
+    let rel := ws.root.relManifestFile.toString
+    if m.packages.any (·.src matches .git ..) then
+      if (← gitOutput ws.root.dir #["ls-files", "--", rel]).trimAscii.copy.isEmpty then
+        out := out.push s!"{ws.root.prettyName}: {rel} names a package from git but is not tracked by git there, \
+          so the commit does not fix that package's commit: commit it"
   return out
 
 /-- The source files of `modules` (modules of `ws` that a clean build compiled) that git does not track in the
