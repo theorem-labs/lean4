@@ -557,10 +557,24 @@ public def Reclient.start (cfg : ReclientConfig) : IO Reclient := do
     if base?.isNone then removeDirAllIfExists home
     throw err
 
+/-- Whether each component of `bytes` from `i` on (between `/`) is a name, not empty, `.` or `..`, and none of them has a
+character that ends a path in the client's lists. `part` is what the component before `i` holds: that many dots and nothing
+else, or, as 3, a name. A call checks each of its inputs, so this is one pass over the bytes. -/
+def isRemoteName (bytes : ByteArray) (i : Nat := 0) (part : UInt8 := 0) : Bool :=
+  if h : i < bytes.size then
+    let b := bytes[i]
+    if b == '/'.toUInt8 then
+      part == 3 && isRemoteName bytes (i + 1)
+    else if b == ','.toUInt8 || b == ';'.toUInt8 || b == '\n'.toUInt8 || b == '\r'.toUInt8 then
+      false
+    else
+      isRemoteName bytes (i + 1) (if b == '.'.toUInt8 && part < 3 then part + 1 else 3)
+  else
+    part == 3
+
 def remoteName (name : String) : IO FilePath := do
   let path := FilePath.mk name
-  if path.isAbsolute || (name.splitOn "/").any (fun c => c.isEmpty || c == "." || c == "..") ||
-      name.contains ',' || name.contains ';' || name.contains '\n' || name.contains '\r' then
+  if path.isAbsolute || !isRemoteName name.toUTF8 then
     throw (IO.userError s!"invalid reclient path: {name}")
   return path
 

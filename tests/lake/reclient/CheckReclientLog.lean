@@ -1,6 +1,7 @@
 module
 
 import Lake.Util.ReclientLog
+import all Lake.Util.Reclient
 import Lake.Util.RemoteExec
 
 /-! Check that a result with no downloads still exposes outputs, and a remote failure cannot be accepted. Check the code
@@ -46,6 +47,24 @@ completion_status:  STATUS_CACHE_HIT
     throw (IO.userError "accepted an invalid output digest")
   if (parseReclientLog (result.replace "STATUS_CACHE_HIT" "STATUS_LOCAL_FALLBACK")).isOk then
     throw (IO.userError "accepted a local fallback")
+  -- The `command` block repeats the call's inputs. A line in it that looks like one of a block Lake reads is no such line
+  let repeated := result.replace "\targs:  \"lean\"\n" <| String.join <| (List.range 2000).map fun i =>
+    s!"\tinput:  \{\n\t\tvirtual_inputs:  \{\n\t\t\tpath:  \"w/lib/M{i}.olean\"\n\t\t}\n\t}\n\tstatus:  LOCAL_ERROR\n\
+      \texit_code:  {i + 1}\n\taction_digest:  \"no digest\"\n\toutput_file_digests:  \{\n\t\tkey:  \"M{i}\"\n\t}\n"
+  let .ok again := parseReclientLog repeated | throw (IO.userError "refused a log that repeats the inputs")
+  unless again.cached && again.status == record.status && again.exitCode == 0 && again.action == record.action &&
+      again.outputs.map (fun o => (o.rel, toString o.digest, o.executable)) ==
+        record.outputs.map (fun o => (o.rel, toString o.digest, o.executable)) do
+    throw (IO.userError "read a line of the repeated inputs")
+  if (parseReclientLog (repeated.dropEnd 60).copy).isOk then
+    throw (IO.userError "accepted a log without its end")
+  for name in ["a", "lib/A.olean", "...", "a/.../b", ".a/b..", "ä/.b"] do
+    unless (← (discard <| remoteName name).toBaseIO) matches .ok () do
+      throw (IO.userError s!"refused the input path {name}")
+  for name in ["", "/", "/a", "a/", "a//b", ".", "..", "./a", "a/.", "a/..", "../a", "a/./b", "a/../b", "a,b", "a;b", "a\nb",
+      "a/b\r"] do
+    if (← (discard <| remoteName name).toBaseIO) matches .ok () then
+      throw (IO.userError s!"accepted the input path {name.quote}")
   -- Each outage text of the tests and of their saved logs, as `rewrapper`'s action log or `remotetool` gives it
   let outages : Array String := #[
     "F1228 18:04:35.912889 3022680 main.go:54] error connecting to remote execution client: rpc error: code = Unavailable desc = rpc error: code = Unavailable desc = retry budget exhausted (6 attempts): connection error: desc = \"transport: Error while dialing: dial tcp 127.0.0.1:44985: connect: cannot assign requested address\", authentication type (identity) used=\"no authentication\"",

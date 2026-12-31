@@ -10,7 +10,7 @@ import Init.Data.String.Legacy
 import Init.Data.String.TakeDrop
 import Init.Data.String.Length
 import Init.Data.String.Search
-import Init.Data.Iterators.Consumers.Collect
+import Init.While
 
 open Lean
 
@@ -65,7 +65,22 @@ def streamDigest (value : String) : Except String (Option Digest) := do
 inductive LogMap
   | digest | executable
 
-/-- Read the fields Lake uses from `rewrapper --action_log`'s indented protobuf text. -/
+/-- The index of the first newline in `bytes` from `i` on; their size, if none follows. -/
+def lineEnd (bytes : ByteArray) (i : Nat) : Nat :=
+  if h : i < bytes.size then
+    if bytes[i] == '\n'.toUInt8 then i else lineEnd bytes (i + 1)
+  else
+    bytes.size
+
+/-- The start of the first line in `bytes` after `i` that does not begin with a tab: the end of the block around `i`. -/
+def blockEnd (bytes : ByteArray) (i : Nat) : Nat :=
+  if h : i < bytes.size then
+    if bytes[i] == '\n'.toUInt8 && bytes[i + 1]? != some '\t'.toUInt8 then i + 1 else blockEnd bytes (i + 1)
+  else
+    bytes.size + 1
+
+/-- Read the fields Lake uses from `rewrapper --action_log`'s indented protobuf text. The log's `command` block repeats
+every input of the call, so a block that Lake does not read is passed over as bytes. -/
 public def parseReclientLog (text : String) : Except String ReclientLog := do
   let mut result : ReclientLog := {}
   let mut completion := ""
@@ -74,8 +89,16 @@ public def parseReclientLog (text : String) : Except String ReclientLog := do
   let mut key? : Option String := none
   let mut digests : Std.TreeMap String Digest := {}
   let mut executable : Std.TreeMap String Bool := {}
-  for raw in text.split '\n' do
-    let line := raw.copy
+  let bytes := text.toUTF8
+  let mut next := 0
+  while next ≤ bytes.size do
+    let start := next
+    if bytes[start]? == some '\t'.toUInt8 && block != "result" && block != "remote_metadata" then
+      next := blockEnd bytes start
+      continue
+    let stop := lineEnd bytes start
+    next := stop + 1
+    let line := String.fromUTF8! (bytes.extract start stop)
     if let some value := field line "completion_status:" then
       completion := value
     else if !line.startsWith "\t" && !line.isEmpty then
