@@ -6693,13 +6693,13 @@ In `JobK` (a module's own request, `Module.buildRemote`, with `concurrent`) the 
 promotion's or a replay's request runs in `JobM`. -/
 partial def Module.serviceRequest [Monad m] [MonadJobK m] (mod : Module) (presetup : ModulePreSetup)
     (s : RemoteSession) (setup? : Option ModuleSetup) (req : RuntimeRequirement) (concurrent : Bool := false)
-    (inputs? : Option (IO.Ref ModuleRequestInputs) := none)
+    (inputs? : Option (IO.Ref ModuleRequestInputs) := none) (turn? : Option RequestTurn := none)
     (byPath : Array (RemoteExec.Digest × FilePath)) :
     m (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))) := ofJobK do
   match ← remoteHead presetup s with
   | .ok head => do
     checkPromotionCanceled
-    mod.remoteRunRequest presetup head s setup? req concurrent (inputs? := inputs?) byPath
+    mod.remoteRunRequest presetup head s setup? req concurrent (inputs? := inputs?) (turn? := turn?) byPath
   | .error e => return .error e
 
 /--
@@ -6732,7 +6732,7 @@ with no launcher Lake sends no compile (`remoteLauncher`).
 -/
 partial def Module.remoteRunRequest [Monad m] [MonadJobK m] (mod : Module) (presetup : ModulePreSetup)
     (head : RemoteHead) (s : RemoteSession) (setup? : Option ModuleSetup) (req : RuntimeRequirement)
-    (concurrent : Bool) (inputs? : Option (IO.Ref ModuleRequestInputs) := none)
+    (concurrent : Bool) (inputs? : Option (IO.Ref ModuleRequestInputs) := none) (turn? : Option RequestTurn := none)
     (byPath : Array (RemoteExec.Digest × FilePath)) :
     m (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))) := ofJobK do
   let setup ← (setup?.getDM (mkModuleSetup mod presetup) : JobM ModuleSetup)
@@ -6740,6 +6740,12 @@ partial def Module.remoteRunRequest [Monad m] [MonadJobK m] (mod : Module) (pres
     | .ok services => pure services
     | .error e => return .error e
   checkPromotionCanceled
+  -- With `turn?`, the request is made only once it can go out (`RequestTurn`): after the imports settled, whose
+  -- promotions take turns of their own, and before anything of the request is made
+  if let some t := turn? then
+    t.take s
+    -- A build cancelled during the wait (`--fail-fast`) makes no request: `runRetryingLost` gives the turn back
+    checkPromotionCanceled
   (mod.remoteRunRequestOf presetup head s setup services req (inputs? := inputs?) byPath : JobM _)
 
 /-- `Module.remoteRunRequest` once the imports of `setup` have settled, each with its service in `services`
@@ -7144,9 +7150,12 @@ partial def Module.buildRemote (mod : Module) (presetup : ModulePreSetup) (s : R
   -- What the runs of this build action brought with them, so that the files of those that nothing places go
   let parked ← IO.mkRef (#[] : Array RemoteExec.FetchedOutput)
   let runRequest (skip : Bool) : JobK ρ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
-    -- In `runRetryingLost`'s monad, `JobK` here: the request's wait for its imports holds no worker (`settleImports`)
-    let answer ← runRetryingLost s fun byPath => do
-      let answer ← mod.serviceRequest presetup s setup? req (concurrent := true) (inputs? := some request) byPath
+    -- In `runRetryingLost`'s monad, `JobK` here: the request's wait for its imports holds no worker (`settleImports`),
+    -- nor its wait for its turn, which it takes before it makes the request (`RequestTurn`)
+    let turn ← RequestTurn.new
+    let answer ← runRetryingLost s (turn? := some turn) fun byPath => do
+      let answer ← mod.serviceRequest presetup s setup? req (concurrent := true) (inputs? := some request)
+        (turn? := some turn) byPath
       -- The outputs of the module's own compile come with its run where this build puts them all in place
       let answer := answer.map fun (params, inputs) => (mod.fetchingParts s params, inputs)
       -- With `noCache` (the unpinned compile after the runtime bound) the compile neither reads nor fills the action

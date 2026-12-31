@@ -217,4 +217,38 @@ among those to the one that asked first.
       BaseIO.asTask (prio := .dedicated) run)
     (do discard <| IO.wait (← takeSlotTask requestTurns (pure most) prio); run)
 
+/--
+Takes a turn of `withRequestTurn` before the caller makes its request, so that the request exists only once it can go
+out: the first sends of modules' own compiles that wait for a turn hold no made request, not one for each module whose
+imports are ready. Promotions, replays and the resends after a lost input still make their requests first. It waits as
+`withRequestTurn` does, and in `Lake.JobK` holds no thread meanwhile. The caller sends the request under this turn with
+`withHeldRequestTurn`, which gives it back, and gives it back with `giveRequestTurn` on every way out that sends
+nothing. While it holds the turn it must not wait for another one.
+-/
+public def takeRequestTurn [MonadWaitTask m] (most : Nat) (prio : Task.Priority := .default) : m Nat :=
+  waitTask (takeSlotTask requestTurns (pure most) prio) (do IO.wait (← takeSlotTask requestTurns (pure most) prio))
+
+/-- Gives back a turn that `takeRequestTurn` took. -/
+public def giveRequestTurn : BaseIO Unit :=
+  giveSlot requestTurns
+
+/--
+`withRequestTurn` for a caller that can hold a turn already (`takeRequestTurn`), which `held` says: then `request` runs
+under that turn, and clears `held` as it gives the turn back; else it takes a turn first, as `withRequestTurn` does.
+Either way it runs on a thread of its own in `Lake.JobK`, so that no worker of the task pool waits for the service.
+-/
+@[inline] public def withHeldRequestTurn [MonadWaitTask m] (most : Nat) (held : IO.Ref Bool) (prio : Task.Priority)
+    (request : BaseIO α) : m α :=
+  let take : BaseIO (Task Nat) := do
+    if ← held.get then return .pure 0 else takeSlotTask requestTurns (pure most) prio
+  let run : BaseIO α := do
+    let a ← request
+    held.set false
+    giveSlot requestTurns
+    return a
+  waitTask
+    (do BaseIO.bindTask (sync := true) (← take) fun _ =>
+      BaseIO.asTask (prio := .dedicated) run)
+    (do discard <| IO.wait (← take); run)
+
 end Lake

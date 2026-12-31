@@ -69,10 +69,11 @@ public instance (priority := high) : MonadStateOf JobState (JobK ρ) where
 
 /--
 The priority of the code after a wait of `JobK`: one above its job's, up to `maxCompilePrio`, the
-highest priority of a module job. `JobK` waits only for the build service's answers and for build
-slots, and the code after them finishes an action whose answer has come. At the job's own priority
+highest priority of a module job. `JobK` waits only for the build service's answers, for build
+slots and for request turns. The code after an answer or a slot finishes an action whose answer has
+come, and the code after a turn makes and sends the request that holds it. At the job's own priority
 it would queue behind the request builds of the modules that became ready before it, with its
-request data live meanwhile. A job at `Task.Priority.max` (Lake's other jobs) keeps it.
+request data live or its turn held meanwhile. A job at `Task.Priority.max` (Lake's other jobs) keeps it.
 -/
 def resumePrio (prio : Task.Priority) : Task.Priority :=
   if prio < maxCompilePrio then prio + 1 else prio

@@ -870,13 +870,42 @@ jobs that can start after it have waited for an action already. -/
 def waitForReclient [MonadWaitTask m] (s : RemoteSession) (action : BaseIO α) (fetch := false) : m α :=
   withRequestTurn s.cfg.maxRequests (if fetch then .max else .default) action
 
+/--
+The request turn (`takeRequestTurn`) of a module's own compile: taken once its imports have settled and before it makes
+its request (`Module.remoteRunRequest`), so that a module that waits for its turn holds what it makes the request from,
+and no made request. The first send of the request goes out under it and gives it back (`runAction`); every other way out
+gives it back (`RequestTurn.give`: `runRetryingLost`, and `remakeLost` before it runs a producer). A job that holds it
+takes no other turn.
+-/
+public structure RequestTurn where
+  held : IO.Ref Bool
+
+public def RequestTurn.new : BaseIO RequestTurn :=
+  return {held := ← IO.mkRef false}
+
+/-- Takes the turn, unless the job holds it already. -/
+public def RequestTurn.take [Monad m] [MonadLiftT BaseIO m] [MonadWaitTask m] (t : RequestTurn) (s : RemoteSession) :
+    m Unit := do
+  if ← (t.held.get : BaseIO Bool) then return
+  discard <| takeRequestTurn s.cfg.maxRequests
+  (t.held.set true : BaseIO Unit)
+
+/-- Gives the turn back, if the job holds it. -/
+public def RequestTurn.give (t : RequestTurn) : BaseIO Unit := do
+  if ← t.held.swap false then giveRequestTurn
+
+/-- Sends `params`: under the turn `turn?` if the job holds it (`RequestTurn`), else under a turn of its own. -/
 public def runAction [MonadWaitTask m] (s : RemoteSession) (epoch : Nat) (params : Json)
-    (lost : Array RemoteExec.Digest := #[]) (noteOutage := true) (memory? : Option String := none) :
+    (lost : Array RemoteExec.Digest := #[]) (noteOutage := true) (memory? : Option String := none)
+    (turn? : Option RequestTurn := none) :
     m (Except RemoteExec.Error RemoteExec.RunResult) :=
-  waitForReclient s do
+  let run : BaseIO (Except RemoteExec.Error RemoteExec.RunResult) := do
     let r ← RemoteExec.execute s.client params memory?
     if noteOutage then noteClientError s epoch lost r
     return r
+  match turn? with
+  | some t => withHeldRequestTurn s.cfg.maxRequests t.held .default run
+  | none => waitForReclient s run
 
 /-- The end of the current shared wait for inputs that the service lost (`inputLossWait`), in `IO.monoMsNow`
 milliseconds, with the task that sleeps until then. -/
@@ -1932,14 +1961,14 @@ the service can have stored that answer: the request goes out again past the act
 all, and then fails. A worker that did not find an input of the action ran nothing of it either: each send goes out
 again for that (`withInputLossResend`). -/
 def runPreparedAction [MonadJobK m] (s : RemoteSession) (params : Json) (lost : Array RemoteExec.Digest)
-    (noteOutage := true) :
+    (noteOutage := true) (turn? : Option RequestTurn := none) :
     m (Nat × Except RemoteExec.Error RemoteExec.RunResult) := ofJobK do
   actionSentRef.set true
   let target := (params.getObjValAs? String "target").toOption.getD ""
   let sendOnce (form : Json → Json) : JobK _ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
     let memory? ← neededMemory? s target params
     let epoch ← remoteEpoch
-    let r ← runAction s epoch (form params) lost noteOutage memory?
+    let r ← runAction s epoch (form params) lost noteOutage memory? turn?
     noteMemory s target params r
     return (epoch, r)
   let send (form : Json → Json) := withInputLossResend s target (sendOnce form)
@@ -2245,7 +2274,7 @@ partial def remakeLost (s : RemoteSession) (lost byDigest : Array (RemoteExec.Di
     (pinned : Array (RemoteExec.Digest × FilePath × FilePath))
     (build : Array (RemoteExec.Digest × FilePath) →
       JobM (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))))
-    (pins : FilePath) : JobM (Except PromotionError
+    (pins : FilePath) (turn? : Option RequestTurn := none) : JobM (Except PromotionError
       (Json × Array (RemoteExec.Digest × FilePath) × Array (RemoteExec.Digest × FilePath × FilePath))) := do
   IO.FS.createDirAll pins
   let pinLocal (i : Nat) (digest : RemoteExec.Digest) (file : FilePath) : JobM (Option FilePath) := do
@@ -2272,9 +2301,11 @@ partial def remakeLost (s : RemoteSession) (lost byDigest : Array (RemoteExec.Di
   let (params, byDigest) ← match ← build (byPath.map fun (digest, _, path) => (digest, path)) with
     | .ok r => pure r
     | .error e => return .error e
-  -- A pinned lost input that the request could not take by path needs its producer
+  -- A pinned lost input that the request could not take by path needs its producer, whose request takes a turn of its
+  -- own: the turn that `build` took goes back first, and the request goes out under a new one (`runAction`)
   for (digest, file) in lost do
     if byDigest.any (·.1 == digest) && byPath.any (·.1 == digest) then
+      if let some t := turn? then t.give
       if let .error pe ← rerunLostBlob s digest file then return .error pe
   return .ok (params, byDigest, byPath)
 
@@ -2497,35 +2528,43 @@ With `noteOutage` false, an unavailable result does not change the session's dec
 public def runRetryingLost [MonadJobK m] (s : RemoteSession)
     (build : ∀ {n : Type → Type} [Monad n] [MonadJobK n], Array (RemoteExec.Digest × FilePath) →
       n (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))))
-    (noteOutage := true) :
+    (noteOutage := true) (turn? : Option RequestTurn := none) :
     m (Except PromotionError (Nat × Except RemoteExec.Error RemoteExec.RunResult)) := ofJobK do
-  let (params, byDigest) ← match ← build #[] with
-    | .ok r => pure r
-    | .error e => return .error e
-  let (epoch, r) ← runPreparedAction s params (byDigest.map (·.1)) noteOutage
-  let lost := lostInputs r byDigest
-  if lost.isEmpty then return .ok (epoch, r)
-  JobK.lift <| IO.FS.withTempDir fun pins => do
-    let mut lost := lost
-    let mut byDigest := byDigest
-    let mut pinned : Array (RemoteExec.Digest × FilePath × FilePath) := #[]
-    let mut recovered : Array RemoteExec.Digest := #[]
-    let mut message := ""
-    for round in [:byDigest.size] do
-      recovered := recovered ++ lost.map (·.1)
-      let (params, next, nowPinned) ←
-        match ← remakeLost s lost byDigest pinned build (pins / toString round) with
-        | .ok r => pure r
-        | .error e => return .error e
-      let (epoch, answer) ← runPreparedAction s params (next.map (·.1)) noteOutage
-      let named := lostInputs answer next
-      if named.isEmpty then return .ok (epoch, answer)
-      if let .error e := answer then message := e.message
-      if named.any (recovered.contains ·.1) then break
-      lost := named
-      byDigest := next
-      pinned := nowPinned
-    return .error (.failed s!"the build service still lacks a requested input after rebuilding it: {message}")
+  -- The turn that `build` takes, if any, goes back on each way out: the send gives it back, and nothing after the send
+  -- holds it, so that the recovery of a lost input, which can send requests of its own, takes turns as they do
+  let give : BaseIO Unit := do if let some t := turn? then t.give
+  try
+    let (params, byDigest) ← match ← build #[] with
+      | .ok r => pure r
+      | .error e => return .error e
+    let (epoch, r) ← runPreparedAction s params (byDigest.map (·.1)) noteOutage turn?
+    give
+    let lost := lostInputs r byDigest
+    if lost.isEmpty then return .ok (epoch, r)
+    JobK.lift <| IO.FS.withTempDir fun pins => do
+      let mut lost := lost
+      let mut byDigest := byDigest
+      let mut pinned : Array (RemoteExec.Digest × FilePath × FilePath) := #[]
+      let mut recovered : Array RemoteExec.Digest := #[]
+      let mut message := ""
+      for round in [:byDigest.size] do
+        recovered := recovered ++ lost.map (·.1)
+        let (params, next, nowPinned) ←
+          match ← remakeLost s lost byDigest pinned build (pins / toString round) turn? with
+          | .ok r => pure r
+          | .error e => return .error e
+        let (epoch, answer) ← runPreparedAction s params (next.map (·.1)) noteOutage turn?
+        give
+        let named := lostInputs answer next
+        if named.isEmpty then return .ok (epoch, answer)
+        if let .error e := answer then message := e.message
+        if named.any (recovered.contains ·.1) then break
+        lost := named
+        byDigest := next
+        pinned := nowPinned
+      return .error (.failed s!"the build service still lacks a requested input after rebuilding it: {message}")
+  finally
+    give
 
 /-- Fetches a batch of requested outputs, retrying once if their producers can remake lost blobs.
 `replay?` selects this reader's retry instead of using a registered producer. `lost?` is an answer that names lost
