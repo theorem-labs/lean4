@@ -153,9 +153,12 @@ lake_tree() {
 l1=$work/l1
 lcommit=$(lake_tree "$l1")
 act manifest "$store" "$work/b2.dec" "$lcommit" lake "$work/lake-cut.json" || fail "the Lake manifest"
+# a file that git ignores is no change of the tree (the control of l5 and l6)
+mkdir -p "$l1/.git/info" && printf 'scratch.txt\n' >> "$l1/.git/info/exclude"
+echo notes > "$l1/scratch.txt"
 LAKE_CACHE_DIR=$work/l1.cache run l1 "$l1" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
 [ $rc = 0 ] && has l1 "usage audit: 3 kept modules recompiled, 0 differ" &&
-  ok "l1: Lake mode, a clean build of a fresh tree: every kept module is the clean one" ||
+  ok "l1: Lake mode, a clean build of a fresh tree with an ignored file: every kept module is the clean one" ||
   fail "l1: exit $rc: $(cat "$work/l1.out")"
 
 l2=$work/l2
@@ -178,6 +181,23 @@ lake_tree "$l4" > /dev/null
 LAKE_CACHE_DIR=$work/l4.cache run l4 "$l4" usage audit clean --commit "$commit" --manifest "$work/cut.json"
 [ $rc != 0 ] && has l4 "not $commit; a clean build is of the audited commit" &&
   ok "l4: a workspace at another commit is refused" || fail "l4: exit $rc: $(cat "$work/l4.out")"
+# A tree at the audited commit with a change that the commit does not hold is refused before it is built: the build
+# would compile the files as they are. An uncommitted edit of B, and an untracked source file.
+l5=$work/l5
+lake_tree "$l5" > /dev/null
+printf 'def tb2 : TA := TA.b\n' >> "$l5/B.lean"
+LAKE_CACHE_DIR=$work/l5.cache run l5 "$l5" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+if [ $rc != 0 ] && has l5 "has changes that it does not hold ( M B.lean" && has l5 "commit or stash them" &&
+    [ ! -e "$l5/.lake/build" ] && [ "$(ctl "$work/l5.cache/usage/v1" enabled 2> /dev/null)" != false ]
+then ok "l5: a tree with an uncommitted edit is refused: nothing is built, the cutoff stays on"
+else fail "l5: exit $rc: $(cat "$work/l5.out"); $(ls -A "$l5" "$l5/.lake" 2> /dev/null | tr '\n' ' ')"; fi
+l6=$work/l6
+lake_tree "$l6" > /dev/null
+printf 'prelude\nimport A\ndef te : TA := TA.a\n' > "$l6/E.lean"
+LAKE_CACHE_DIR=$work/l6.cache run l6 "$l6" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+if [ $rc != 0 ] && has l6 "has changes that it does not hold (?? E.lean" && [ ! -e "$l6/.lake/build" ]
+then ok "l6: a tree with an untracked file is refused, and nothing is built"
+else fail "l6: exit $rc: $(cat "$work/l6.out")"; fi
 
 # A module that postpones code generation (`compiler.postponeCompile`) and whose code-generation job the clean build
 # runs, because X `meta import`s it and evaluates its function: its build directory then holds its `.ir.sig` and `.ir`,

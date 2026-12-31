@@ -1462,9 +1462,14 @@ protected def usage : CliM PUnit := do
     | "clean" =>
       let .ok sel ← selection | exit (← unknown "the store selection failed")
       let lakeMode? : Option Lake.Usage.CleanLakeMode ← if opts.usage.cleanManifest?.isSome then pure none else do
+        -- the tree's changes, read before the workspace is loaded: loading writes a `lake-manifest.json` it lacks
+        let changes ← match ← (Lake.Usage.gitChanges opts.rootDir).toBaseIO with
+          | .ok cs => pure cs
+          | .error e => exit (← unknown (toString e))
         match ← loaded with
         | .error why => exit (← unknown why)
-        | .ok ws => pure (some ({ws, cfg := mkBuildConfig opts, lake := ← IO.appPath} : Lake.Usage.CleanLakeMode))
+        | .ok ws =>
+          pure (some ({ws, cfg := mkBuildConfig opts, lake := ← IO.appPath, changes} : Lake.Usage.CleanLakeMode))
       exit <| ← Lake.Usage.auditUnknownOnError sub json none
         (Lake.Usage.auditCleanCli sel opts.usage opts.usageStore.commit? json lakeMode?)
     | "ingest" =>

@@ -682,12 +682,22 @@ def disableOnConfirmed (store : Store) (c : Control) (sameGeneration : Bool) (wh
     IO.println s!"usage control: not written: {e}"
     return 5
 
-/-- What `lake usage audit clean` needs of the workspace in Lake mode: it, the build configuration, and the `lake`
-that runs the clean build. -/
+/-- What `lake usage audit clean` needs of the workspace in Lake mode: it, the build configuration, the `lake` that runs
+the clean build, and the tree's changes against its commit (`gitChanges`), read before Lake loaded the workspace, which
+writes a `lake-manifest.json` that the tree lacks. -/
 public structure CleanLakeMode where
   ws : Workspace
   cfg : BuildConfig
   lake : FilePath
+  changes : Array String
+
+/-- The changes of the tree at `root` against its commit, as `git status --porcelain` prints them: one line for each
+changed, staged or untracked path. A file that git ignores is no change. -/
+public def gitChanges (root : FilePath) : IO (Array String) := do
+  let out ← outputProc {cmd := "git", args := #["status", "--porcelain"], cwd := root}
+  unless out.exitCode == 0 do
+    throw <| IO.userError s!"{root}: git status --porcelain failed: {out.stderr.trimAscii.copy}"
+  return ((out.stdout.splitOn "\n").filter (!·.isEmpty)).toArray
 
 /--
 The clean build of Lake mode: `lake build` in a child process in the workspace at `root`, with a store of its own whose
@@ -695,12 +705,18 @@ control is off (every module compiles, `cutoff-disabled`), no artifact cache and
 `dir`. Gives each module's compile identity from those decisions, and the store, where the build recorded each
 compile's entry: the parts the compile itself made, so that a module's code-generation outputs, which its build
 directory also holds when another module needed them, are not taken for the compile's. A tree that has a build
-directory (`buildDir`) is refused: a clean build starts from nothing. So is a decision file with a line that cannot be
-read: the module it is of would be missing from the audit.
+directory (`buildDir`) is refused: a clean build starts from nothing. So is a tree with `changes` that its commit does
+not hold (`gitChanges`): the audit compares the build of that commit, and the build would compile the files as they
+are. So is a decision file with a line that cannot be read: the module it is of would be missing from the audit.
 -/
-def cleanBuild (lake root buildDir dir : FilePath) : IO (NameMap Sha256 × Store) := do
+def cleanBuild (lake root buildDir dir : FilePath) (changes : Array String) : IO (NameMap Sha256 × Store) := do
   if ← buildDir.pathExists then
     throw <| IO.userError s!"a clean build needs a tree without a build directory, and {buildDir} exists"
+  unless changes.isEmpty do
+    let shown := changes.toList.take 5 ++ (if changes.size > 5 then [s!"and {changes.size - 5} more"] else [])
+    throw <| IO.userError s!"a clean build is of the audited commit alone, and the tree at {root} has changes that \
+      it does not hold ({"; ".intercalate shown}): commit or stash them and remove the untracked files, or audit from \
+      a clean checkout of the commit"
   let cache := dir / "cache"
   let store ← Store.ofDir (cache / "usage" / "v1") root
   let off : Control :=
@@ -753,7 +769,8 @@ kept, each compared with a clean compile of the same identity (`auditKept`); a m
 one whose two fresh compiles agree with each other and differ from the kept outputs is confirmed, which disables the
 store's cutoff (`disableControl`, conditional on the store identity read before the audit, not on its generation: a
 confirmed wrong keep turns the cutoff off whatever else changed meanwhile).
-- Lake mode (`lake`): a clean build of the workspace, which must be at `SHA` (`cleanBuild`); the clean side is each
+- Lake mode (`lake`): a clean build of the workspace, which must be at `SHA` with no change that `SHA` does not hold
+  (`git status --porcelain` prints nothing; an ignored file is no change) and no build directory (`cleanBuild`); the clean side is each
   kept module's entry in that build's store (the parts its compile made), the fresh compiles are
   `Module.recompileInto`, and the parts compared are `lakeAuditedParts` (the contribution record included). A module's
   code-generation outputs are not the compile's: the clean build's entries and the fresh compiles leave them out, and
@@ -831,7 +848,8 @@ public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Opti
         throw <| IO.userError s!"{cmd}: the workspace is at {head}, not {commit}; a clean build is of the audited commit"
       let among := lakeAuditedParts
       IO.FS.withTempDir fun dir => do
-        let (identities, cleanStore) ← cleanBuild lm.lake lm.ws.root.dir (lm.ws.root.dir / lm.ws.root.buildDir) dir
+        let (identities, cleanStore) ←
+          cleanBuild lm.lake lm.ws.root.dir (lm.ws.root.dir / lm.ws.root.buildDir) dir lm.changes
         let clean (n : Name) : IO (Option CompileParts) := do
           let some identity := identities.find? n | return none
           entryCompile? cleanStore n identity

@@ -430,11 +430,14 @@ audit clean
            compares each module a cutoff build of <SHA> kept (each --manifest:
            a manifest file or a shared store's manifest URL) with a clean
            compile of the same identity: a clean `lake build` of the workspace,
-           which must be at <SHA> and have no build directory, with the cutoff
-           and every cache off, whose store entries give the parts each compile
-           made; or --clean-manifest, an external builder's clean build (every
-           manifest must be of <SHA>). A mismatch is compiled twice more (in
-           Lake mode by Lake; else the two --confirm-manifest files), and only
+           which must be at <SHA> and have no build directory and no
+           uncommitted change or untracked file (an ignored file does not
+           count; commit or stash the changes, or use a clean checkout), with
+           the cutoff and every cache off, whose store entries give the parts
+           each compile made; or --clean-manifest, an external builder's clean
+           build (every manifest must be of <SHA>). A mismatch is compiled
+           twice more (in Lake mode by Lake; else the two --confirm-manifest
+           files), and only
            the parts those compiles made are compared: when the two agree with
            each other and differ from the kept outputs, it is confirmed and the
            cutoff is disabled (with the kept entry's toolchain, else
