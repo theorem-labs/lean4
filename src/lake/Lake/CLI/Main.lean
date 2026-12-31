@@ -1469,7 +1469,12 @@ protected def usage : CliM PUnit := do
         match ← loaded with
         | .error why => exit (← unknown why)
         | .ok ws =>
-          pure (some ({ws, cfg := mkBuildConfig opts, lake := ← IO.appPath, changes} : Lake.Usage.CleanLakeMode))
+          -- each other package's repository, once the workspace is loaded
+          let pkgChanges ← match ← (Lake.Usage.packageChanges ws).toBaseIO with
+            | .ok cs => pure cs
+            | .error e => exit (← unknown (toString e))
+          pure (some ({ws, cfg := mkBuildConfig opts, lake := ← IO.appPath, changes := changes ++ pkgChanges} :
+            Lake.Usage.CleanLakeMode))
       exit <| ← Lake.Usage.auditUnknownOnError sub json none
         (Lake.Usage.auditCleanCli sel opts.usage opts.usageStore.commit? json lakeMode?)
     | "ingest" =>

@@ -434,8 +434,13 @@ audit clean
            a manifest file or a shared store's manifest URL) with a clean
            compile of the same identity: a clean `lake build` of the workspace,
            which must be at <SHA> and have no build directory and no
-           uncommitted change or untracked file (an ignored file does not
-           count; commit or stash the changes, or use a clean checkout), with
+           uncommitted change or untracked file in the git repository of the
+           workspace or of any package it requires (the whole repository, also
+           outside the package's directory; an ignored file does not count,
+           whatever git's settings say of untracked files and submodules;
+           commit or stash the changes, or use a clean checkout), and whose
+           build compiles no source that git does not track (a source in a
+           submodule is tracked), with
            the cutoff and every cache off, whose store entries give the parts
            each compile made; or --clean-manifest, an external builder's clean
            build (every manifest must be of <SHA>; a row of it that says kept

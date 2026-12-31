@@ -18,6 +18,7 @@ import Lean.Util.ModuleUsage.Keys
 import Lake.Util.IO
 import Lake.Util.Proc
 import Std.Data.HashMap
+import Std.Data.HashSet
 import Init.Data.String.Legacy
 
 /-!
@@ -684,21 +685,87 @@ def disableOnConfirmed (store : Store) (c : Control) (sameGeneration : Bool) (wh
     return 5
 
 /-- What `lake usage audit clean` needs of the workspace in Lake mode: it, the build configuration, the `lake` that runs
-the clean build, and the tree's changes against its commit (`gitChanges`), read before Lake loaded the workspace, which
-writes a `lake-manifest.json` that the tree lacks. -/
+the clean build, and the changes against their commits (`gitChanges`) of the root's repository, read before Lake loaded
+the workspace, which writes a `lake-manifest.json` that the tree lacks, and of each other package's repository
+(`packageChanges`). -/
 public structure CleanLakeMode where
   ws : Workspace
   cfg : BuildConfig
   lake : FilePath
   changes : Array String
 
-/-- The changes of the tree at `root` against its commit, as `git status --porcelain` prints them: one line for each
-changed, staged or untracked path. A file that git ignores is no change. -/
-public def gitChanges (root : FilePath) : IO (Array String) := do
-  let out ← outputProc {cmd := "git", args := #["status", "--porcelain"], cwd := root}
+/-- The standard output of `git args` run in `dir`; an error names the command when git exits with another code than 0
+(no checkout there, or git missing). -/
+def gitOutput (dir : FilePath) (args : Array String) : IO String := do
+  let out ← outputProc {cmd := "git", args, cwd := dir}
   unless out.exitCode == 0 do
-    throw <| IO.userError s!"{root}: git status --porcelain failed: {out.stderr.trimAscii.copy}"
-  return ((out.stdout.splitOn "\n").filter (!·.isEmpty)).toArray
+    throw <| IO.userError s!"{dir}: git {" ".intercalate args.toList} failed: {out.stderr.trimAscii.copy}"
+  return out.stdout
+
+/-- The top of the git work tree that holds `dir` (`git rev-parse --show-toplevel`), as a real path. -/
+def gitTop (dir : FilePath) : IO FilePath := do
+  let top := (← gitOutput dir #["rev-parse", "--show-toplevel"]).trimAscii.copy
+  IO.FS.realPath (FilePath.mk top)
+
+/-- The changes against its commit of the whole repository that holds `dir`, read at its top (`gitTop`), since a
+package's sources may lie outside its directory (`srcDir = "../src"`): one line for each changed, staged or untracked
+path, as `git status --porcelain` prints them, and for each submodule with changes. The untracked files and the
+submodules are shown whatever the repository's settings say (`--untracked-files=normal --ignore-submodules=none`:
+`status.showUntrackedFiles=no` or a submodule's `ignore = dirty` would hide them). A file that git ignores is no
+change. -/
+public def gitChanges (dir : FilePath) : IO (Array String) := do
+  let out ← gitOutput (← gitTop dir) #["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]
+  return ((out.splitOn "\n").filter (!·.isEmpty)).toArray
+
+/-- The changes (`gitChanges`) of the repository of each package of `ws` but the root, each line after the package's
+name: a dependency in `.lake/packages`, which the root's repository ignores, or at a path outside it, is a repository of
+its own. Each repository is read once, and the root's not again: the caller read it before Lake loaded the workspace.
+A package whose configuration file git does not track there (a directory inside an ignored one of another repository)
+gets a line too: nothing shows that its files are those of a commit. A package whose directory git cannot read as a
+checkout at all is refused by name. -/
+public def packageChanges (ws : Workspace) : IO (Array String) := do
+  let mut out := #[]
+  let mut read : Array FilePath := #[← gitTop ws.root.dir]
+  for pkg in ws.packages do
+    if pkg.wsIdx == ws.root.wsIdx then continue
+    let readPkg : IO (FilePath × String) := do
+      return (← gitTop pkg.dir, ← gitOutput pkg.dir #["ls-files", "--", pkg.relConfigFile.toString])
+    let (top, config) ← match ← readPkg.toBaseIO with
+      | .ok r => pure r
+      | .error e => throw <| IO.userError s!"the package {pkg.prettyName} ({pkg.dir}) is no git checkout that the \
+          audit can read, so nothing shows that its files are those of a commit: {e}"
+    unless read.contains top do
+      out := out ++ (← gitChanges top).map (s!"{pkg.prettyName}: " ++ ·)
+      read := read.push top
+    if config.trimAscii.copy.isEmpty then
+      out := out.push s!"{pkg.prettyName}: {pkg.relConfigFile} is not tracked by git there"
+  return out
+
+/-- The source files of `modules` (modules of `ws` that a clean build compiled) that git does not track in the
+repository of their package (`git ls-files` at its top, `gitTop`, with the files of its submodules), compared by real
+path: an ignored source, which `gitChanges` does not show, or a source made during the build. A clean build that
+compiled one is not a build of the commit alone. A source outside the package's directory (`srcDir = "../src"`, also
+with an inner `..`) is tracked when the repository tracks it; a tracked link to a file outside the repository is not. -/
+public def untrackedSources (ws : Workspace) (modules : Array Name) : IO (Array FilePath) := do
+  let mut tops : Std.HashMap String FilePath := {}
+  let mut tracked : Std.HashMap String (Std.HashSet String) := {}
+  let mut out := #[]
+  for n in modules do
+    let some mod := ws.findModule? n | continue
+    let dir := mod.pkg.dir.toString
+    unless tops.contains dir do
+      tops := tops.insert dir (← gitTop mod.pkg.dir)
+    let top := tops.getD dir mod.pkg.dir
+    unless tracked.contains top.toString do
+      let listed ← gitOutput top #["ls-files", "--recurse-submodules", "-z"]
+      let paths := ((listed.splitOn "\x00").filter (!·.isEmpty)).map fun (p : String) => (top / p).toString
+      tracked := tracked.insert top.toString (.ofList paths)
+    let files := tracked.getD top.toString {}
+    let real ← match ← (IO.FS.realPath mod.leanFile).toBaseIO with
+      | .ok r => pure r.toString
+      | .error _ => pure mod.leanFile.toString
+    unless files.contains real do out := out.push mod.leanFile
+  return out
 
 /--
 The clean build of Lake mode: `lake build` in a child process in the workspace at `root`, with a store of its own whose
@@ -707,8 +774,10 @@ control is off (every module compiles, `cutoff-disabled`), no artifact cache and
 compile's entry: the parts the compile itself made, so that a module's code-generation outputs, which its build
 directory also holds when another module needed them, are not taken for the compile's. A tree that has a build
 directory (`buildDir`) is refused: a clean build starts from nothing. So is a tree with `changes` that its commit does
-not hold (`gitChanges`): the audit compares the build of that commit, and the build would compile the files as they
-are. So is a decision file with a line that cannot be read: the module it is of would be missing from the audit.
+not hold (`gitChanges` of the root, `packageChanges` of each other package): the audit compares the build of that
+commit, and the build would compile the files as they are; the caller also refuses a build that compiled a source git
+does not track (`untrackedSources`). So is a decision file with a line that cannot be read: the module it is of would be
+missing from the audit.
 -/
 def cleanBuild (lake root buildDir dir : FilePath) (changes : Array String) : IO (NameMap Sha256 × Store) := do
   if ← buildDir.pathExists then
@@ -845,6 +914,12 @@ public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Opti
       IO.FS.withTempDir fun dir => do
         let (identities, cleanStore) ←
           cleanBuild lm.lake lm.ws.root.dir (lm.ws.root.dir / lm.ws.root.buildDir) dir lm.changes
+        let untracked ← untrackedSources lm.ws (identities.foldl (init := #[]) fun acc n _ => acc.push n)
+        unless untracked.isEmpty do
+          let shown := (untracked.toList.take 5).map toString ++
+            (if untracked.size > 5 then [s!"and {untracked.size - 5} more"] else [])
+          throw <| IO.userError s!"a clean build is of the audited commit alone, and it compiled sources that git does \
+            not track ({"; ".intercalate shown}): ignored or made during the build, they are not the commit's"
         let clean (n : Name) : IO (Except String CompileParts) := do
           let some identity := identities.find? n | return .error "it has no clean compile"
           return (← entryCompile? cleanStore n identity).elim (.error "it has no clean compile") .ok

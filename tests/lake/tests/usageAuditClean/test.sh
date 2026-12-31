@@ -236,6 +236,125 @@ LAKE_CACHE_DIR=$work/l6.cache run l6 "$l6" usage audit clean --commit "$lcommit"
 if [ $rc != 0 ] && has l6 "has changes that it does not hold (?? E.lean" && [ ! -e "$l6/.lake/build" ]
 then ok "l6: a tree with an untracked file is refused, and nothing is built"
 else fail "l6: exit $rc: $(cat "$work/l6.out")"; fi
+# Git's settings do not hide a change: an untracked file with `status.showUntrackedFiles=no`, and an edited submodule
+# whose committed `.gitmodules` says `ignore = dirty`.
+l7=$work/l7
+lake_tree "$l7" > /dev/null
+git -C "$l7" config status.showUntrackedFiles no
+printf 'prelude\nimport A\ndef te : TA := TA.a\n' > "$l7/E.lean"
+LAKE_CACHE_DIR=$work/l7.cache run l7 "$l7" usage audit clean --commit "$lcommit" --manifest "$work/lake-cut.json"
+if [ $rc != 0 ] && has l7 "has changes that it does not hold (?? E.lean" && [ ! -e "$l7/.lake/build" ]
+then ok "l7: an untracked file is refused also with status.showUntrackedFiles=no"
+else fail "l7: exit $rc: $(cat "$work/l7.out")"; fi
+# gcommit DIR: commits all of DIR with fixed names and dates; prints the commit.
+gcommit() {
+  (cd "$1" && export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@e GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@e \
+      GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z' &&
+    git add -A && git commit -qm t && git rev-parse HEAD)
+}
+subrepo=$work/subrepo
+mkdir -p "$subrepo" && echo one > "$subrepo/f.txt" && git -C "$subrepo" init -q && gcommit "$subrepo" > /dev/null
+l8=$work/l8
+lake_tree "$l8" > /dev/null
+git -C "$l8" -c protocol.file.allow=always submodule add -q "$subrepo" sub
+git -C "$l8" config -f .gitmodules submodule.sub.ignore dirty
+l8commit=$(gcommit "$l8")
+act manifest "$store" "$work/b2.dec" "$l8commit" lake "$work/l8-cut.json" || fail "the l8 manifest"
+echo two >> "$l8/sub/f.txt"
+LAKE_CACHE_DIR=$work/l8.cache run l8 "$l8" usage audit clean --commit "$l8commit" --manifest "$work/l8-cut.json"
+if [ $rc != 0 ] && has l8 "has changes that it does not hold ( M sub" && [ ! -e "$l8/.lake/build" ]
+then ok "l8: an edited submodule is refused also when .gitmodules says ignore = dirty"
+else fail "l8: exit $rc: $(cat "$work/l8.out")"; fi
+# A package the workspace requires is a tree of its own: an uncommitted edit in a path dependency outside the
+# repository is refused, naming the package; so is a dependency that no commit holds (no repository of its own).
+dep=$work/dep
+mkdir -p "$dep" && printf 'name = "dep"\n' > "$dep/lakefile.toml" && printf '/.lake\n' > "$dep/.gitignore"
+git -C "$dep" init -q && gcommit "$dep" > /dev/null
+l9=$work/l9
+lake_tree "$l9" > /dev/null
+printf '\n[[require]]\nname = "dep"\npath = "%s"\n' "$dep" >> "$l9/lakefile.toml"
+l9commit=$(gcommit "$l9")
+act manifest "$store" "$work/b2.dec" "$l9commit" lake "$work/l9-cut.json" || fail "the l9 manifest"
+printf '# an edit no commit holds\n' >> "$dep/lakefile.toml"
+LAKE_CACHE_DIR=$work/l9.cache run l9 "$l9" usage audit clean --commit "$l9commit" --manifest "$work/l9-cut.json"
+if [ $rc != 0 ] && has l9 "dep:  M lakefile.toml" && [ ! -e "$l9/.lake/build" ]
+then ok "l9: an uncommitted edit in a required package's directory is refused, naming the package"
+else fail "l9: exit $rc: $(cat "$work/l9.out")"; fi
+dep2=$work/dep2
+mkdir -p "$dep2" && printf 'name = "dep2"\n' > "$dep2/lakefile.toml"
+l10=$work/l10
+lake_tree "$l10" > /dev/null
+printf '\n[[require]]\nname = "dep2"\npath = "%s"\n' "$dep2" >> "$l10/lakefile.toml"
+l10commit=$(gcommit "$l10")
+act manifest "$store" "$work/b2.dec" "$l10commit" lake "$work/l10-cut.json" || fail "the l10 manifest"
+LAKE_CACHE_DIR=$work/l10.cache run l10 "$l10" usage audit clean --commit "$l10commit" --manifest "$work/l10-cut.json"
+# (dep2 lies below this test's directory: in a repository that ignores it, its configuration file is not tracked; in
+# one that does not, it is untracked; in none, git cannot read it; each names the package)
+if [ $rc != 0 ] && has l10 "dep2" && [ ! -e "$l10/.lake/build" ]
+then ok "l10: a required package that no commit holds is refused, naming the package"
+else fail "l10: exit $rc: $(cat "$work/l10.out")"; fi
+# A source that git ignores and the clean build compiles (B imports the ignored Gen) is not the commit's: refused.
+l11=$work/l11
+lake_tree "$l11" > /dev/null
+printf '\n[[lean_lib]]\nname = "Gen"\n' >> "$l11/lakefile.toml"
+printf 'prelude\nimport A\nimport Gen\ndef tb : TA := TA.a\n' > "$l11/B.lean"
+printf 'Gen.lean\n' > "$l11/.gitignore"
+l11commit=$(gcommit "$l11")
+printf 'prelude\nimport A\ndef tg : TA := TA.a\n' > "$l11/Gen.lean"
+act manifest "$store" "$work/b2.dec" "$l11commit" lake "$work/l11-cut.json" || fail "the l11 manifest"
+LAKE_CACHE_DIR=$work/l11.cache run l11 "$l11" usage audit clean --commit "$l11commit" --manifest "$work/l11-cut.json"
+if [ $rc != 0 ] && has l11 "compiled sources that git does not track" && has l11 "Gen.lean" &&
+    ! has l11 "kept modules recompiled"
+then ok "l11: a clean build that compiled a source git ignores is refused"
+else fail "l11: exit $rc: $(cat "$work/l11.out")"; fi
+# A source in a git submodule (the library Gen, whose `srcDir` is the submodule `vendor`, which B imports) is the
+# commit's: git lists it only with --recurse-submodules, and the audit does not refuse it as untracked; it compares.
+subsrc=$work/subsrc
+mkdir -p "$subsrc" && printf 'prelude\nimport A\ndef tg : TA := TA.a\n' > "$subsrc/Gen.lean"
+git -C "$subsrc" init -q && gcommit "$subsrc" > /dev/null
+l12=$work/l12
+lake_tree "$l12" > /dev/null
+git -C "$l12" -c protocol.file.allow=always submodule add -q "$subsrc" vendor
+printf '\n[[lean_lib]]\nname = "Gen"\nsrcDir = "vendor"\n' >> "$l12/lakefile.toml"
+printf 'prelude\nimport A\nimport Gen\ndef tb : TA := TA.a\n' > "$l12/B.lean"
+l12commit=$(gcommit "$l12")
+act manifest "$store" "$work/b2.dec" "$l12commit" lake "$work/l12-cut.json" || fail "the l12 manifest"
+LAKE_CACHE_DIR=$work/l12.cache run l12 "$l12" usage audit clean --commit "$l12commit" --manifest "$work/l12-cut.json"
+if [ -e "$l12/.lake/build" ] && ! has l12 "compiled sources that git does not track" &&
+    ! has l12 "has changes that it does not hold" && has l12 "kept module"
+then ok "l12: a compiled source in a git submodule is the commit's: not refused, the audit compares (exit $rc)"
+else fail "l12: exit $rc: $(cat "$work/l12.out")"; fi
+# Sources outside the package's directory, in its repository (`srcDir = "../src/../src"`; tests/lake has
+# `../../src/lake`): the audit reads the repository from its top and compares real paths, so they are the commit's,
+# and it compares.
+# src_tree DIR: a repository with the workspace in DIR/pkg and its sources in DIR/src, committed; prints the commit.
+src_tree() {
+  tree "$1/src" && edit_a "$1/src" && mkdir -p "$1/pkg"
+  sed '1a srcDir = "../src/../src"' "$1/src/lakefile.toml" > "$1/pkg/lakefile.toml" && rm "$1/src/lakefile.toml"
+  git -C "$1" init -q && gcommit "$1"
+}
+l14=$work/l14
+l14commit=$(src_tree "$l14")
+act manifest "$store" "$work/b2.dec" "$l14commit" lake "$work/l14-cut.json" || fail "the l14 manifest"
+LAKE_CACHE_DIR=$work/l14.cache run l14 "$l14/pkg" usage audit clean --commit "$l14commit" --manifest "$work/l14-cut.json"
+if [ -e "$l14/pkg/.lake/build" ] && ! has l14 "does not track" && ! has l14 "has changes that it does not hold" &&
+    has l14 "kept module"
+then ok "l14: sources outside the package's directory (srcDir with an inner ..) are the commit's: the audit compares (exit $rc)"
+else fail "l14: exit $rc: $(cat "$work/l14.out")"; fi
+# A clean required package (a path dependency, a repository of its own) passes the check: l9 and l10 are refusals.
+dep3=$work/dep3
+mkdir -p "$dep3" && printf 'name = "dep3"\n' > "$dep3/lakefile.toml" && printf '/.lake\n' > "$dep3/.gitignore"
+git -C "$dep3" init -q && gcommit "$dep3" > /dev/null
+l15=$work/l15
+lake_tree "$l15" > /dev/null
+printf '\n[[require]]\nname = "dep3"\npath = "%s"\n' "$dep3" >> "$l15/lakefile.toml"
+l15commit=$(gcommit "$l15")
+act manifest "$store" "$work/b2.dec" "$l15commit" lake "$work/l15-cut.json" || fail "the l15 manifest"
+LAKE_CACHE_DIR=$work/l15.cache run l15 "$l15" usage audit clean --commit "$l15commit" --manifest "$work/l15-cut.json"
+if [ -e "$l15/.lake/build" ] && ! has l15 "has changes that it does not hold" && ! has l15 "no git checkout" &&
+    ! has l15 "is not tracked by git there" && ! has l15 "does not track" && has l15 "kept module"
+then ok "l15: a clean required package passes the check: the audit compares (exit $rc)"
+else fail "l15: exit $rc: $(cat "$work/l15.out")"; fi
 
 # A module that postpones code generation (`compiler.postponeCompile`) and whose code-generation job the clean build
 # runs, because X `meta import`s it and evaluates its function: its build directory then holds its `.ir.sig` and `.ir`,
