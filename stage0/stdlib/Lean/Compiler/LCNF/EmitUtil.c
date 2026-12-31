@@ -44,11 +44,10 @@ lean_object* l_ReaderT_instApplicativeOfMonad___redArg___lam__3(lean_object*, le
 lean_object* l_ReaderT_instApplicativeOfMonad___redArg___lam__4(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* l_instInhabitedOfMonad___redArg(lean_object*, lean_object*);
 lean_object* lean_panic_fn_borrowed(lean_object*, lean_object*);
-uint8_t l_Lean_instBEqIRPhases_beq(uint8_t, uint8_t);
-uint8_t l_Lean_Name_isPrefixOf(lean_object*, lean_object*);
 extern lean_object* l_Lean_NameSet_empty;
 lean_object* lean_st_mk_ref(lean_object*);
 lean_object* l_Lean_Environment_header(lean_object*);
+uint8_t l_Lean_EnvironmentHeader_anyRuntimeIRUnder(lean_object*, lean_object*);
 static lean_once_cell_t l_panic___at___00__private_Lean_Compiler_LCNF_EmitUtil_0__Lean_Compiler_LCNF_collectUsedDecls_go_spec__2___closed__0_once = LEAN_ONCE_CELL_INITIALIZER;
 static lean_object* l_panic___at___00__private_Lean_Compiler_LCNF_EmitUtil_0__Lean_Compiler_LCNF_collectUsedDecls_go_spec__2___closed__0;
 static const lean_closure_object l_panic___at___00__private_Lean_Compiler_LCNF_EmitUtil_0__Lean_Compiler_LCNF_collectUsedDecls_go_spec__2___closed__1_value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l_Lean_Core_instMonadCoreM___lam__0___boxed, .m_arity = 5, .m_num_fixed = 0, .m_objs = {} };
@@ -87,8 +86,6 @@ static lean_once_cell_t l_Lean_Compiler_LCNF_collectUsedDecls___closed__1_once =
 static lean_object* l_Lean_Compiler_LCNF_collectUsedDecls___closed__1;
 LEAN_EXPORT lean_object* l_Lean_Compiler_LCNF_collectUsedDecls(lean_object*, lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Compiler_LCNF_collectUsedDecls___boxed(lean_object*, lean_object*, lean_object*, lean_object*);
-LEAN_EXPORT uint8_t l___private_Init_Data_Array_Basic_0__Array_anyMUnsafe_any___at___00Lean_Compiler_LCNF_usesModuleFrom_spec__0(lean_object*, lean_object*, size_t, size_t);
-LEAN_EXPORT lean_object* l___private_Init_Data_Array_Basic_0__Array_anyMUnsafe_any___at___00Lean_Compiler_LCNF_usesModuleFrom_spec__0___boxed(lean_object*, lean_object*, lean_object*, lean_object*);
 LEAN_EXPORT uint8_t l_Lean_Compiler_LCNF_usesModuleFrom(lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Compiler_LCNF_usesModuleFrom___boxed(lean_object*, lean_object*);
 static lean_object* _init_l_panic___at___00__private_Lean_Compiler_LCNF_EmitUtil_0__Lean_Compiler_LCNF_collectUsedDecls_go_spec__2___closed__0(void){
@@ -1389,113 +1386,25 @@ lean_dec_ref(v_decls_422_);
 return v_res_426_;
 }
 }
-LEAN_EXPORT uint8_t l___private_Init_Data_Array_Basic_0__Array_anyMUnsafe_any___at___00Lean_Compiler_LCNF_usesModuleFrom_spec__0(lean_object* v_modulePrefix_427_, lean_object* v_as_428_, size_t v_i_429_, size_t v_stop_430_){
+LEAN_EXPORT uint8_t l_Lean_Compiler_LCNF_usesModuleFrom(lean_object* v_env_427_, lean_object* v_modulePrefix_428_){
 _start:
 {
-uint8_t v___x_435_; 
-v___x_435_ = lean_usize_dec_eq(v_i_429_, v_stop_430_);
-if (v___x_435_ == 0)
-{
-lean_object* v___x_436_; lean_object* v_toImport_437_; uint8_t v_irPhases_438_; uint8_t v___x_439_; uint8_t v___x_440_; 
-v___x_436_ = lean_array_uget_borrowed(v_as_428_, v_i_429_);
-v_toImport_437_ = lean_ctor_get(v___x_436_, 0);
-v_irPhases_438_ = lean_ctor_get_uint8(v___x_436_, sizeof(void*)*1);
-v___x_439_ = 1;
-v___x_440_ = l_Lean_instBEqIRPhases_beq(v_irPhases_438_, v___x_439_);
-if (v___x_440_ == 0)
-{
-lean_object* v_module_441_; uint8_t v___x_442_; 
-v_module_441_ = lean_ctor_get(v_toImport_437_, 0);
-v___x_442_ = l_Lean_Name_isPrefixOf(v_modulePrefix_427_, v_module_441_);
-if (v___x_442_ == 0)
-{
-goto v___jp_431_;
-}
-else
-{
-return v___x_442_;
+lean_object* v___x_429_; uint8_t v___x_430_; 
+v___x_429_ = l_Lean_Environment_header(v_env_427_);
+v___x_430_ = l_Lean_EnvironmentHeader_anyRuntimeIRUnder(v___x_429_, v_modulePrefix_428_);
+lean_dec_ref(v___x_429_);
+return v___x_430_;
 }
 }
-else
-{
-goto v___jp_431_;
-}
-}
-else
-{
-uint8_t v___x_443_; 
-v___x_443_ = 0;
-return v___x_443_;
-}
-v___jp_431_:
-{
-size_t v___x_432_; size_t v___x_433_; 
-v___x_432_ = ((size_t)1ULL);
-v___x_433_ = lean_usize_add(v_i_429_, v___x_432_);
-v_i_429_ = v___x_433_;
-goto _start;
-}
-}
-}
-LEAN_EXPORT lean_object* l___private_Init_Data_Array_Basic_0__Array_anyMUnsafe_any___at___00Lean_Compiler_LCNF_usesModuleFrom_spec__0___boxed(lean_object* v_modulePrefix_444_, lean_object* v_as_445_, lean_object* v_i_446_, lean_object* v_stop_447_){
+LEAN_EXPORT lean_object* l_Lean_Compiler_LCNF_usesModuleFrom___boxed(lean_object* v_env_431_, lean_object* v_modulePrefix_432_){
 _start:
 {
-size_t v_i_boxed_448_; size_t v_stop_boxed_449_; uint8_t v_res_450_; lean_object* v_r_451_; 
-v_i_boxed_448_ = lean_unbox_usize(v_i_446_);
-lean_dec(v_i_446_);
-v_stop_boxed_449_ = lean_unbox_usize(v_stop_447_);
-lean_dec(v_stop_447_);
-v_res_450_ = l___private_Init_Data_Array_Basic_0__Array_anyMUnsafe_any___at___00Lean_Compiler_LCNF_usesModuleFrom_spec__0(v_modulePrefix_444_, v_as_445_, v_i_boxed_448_, v_stop_boxed_449_);
-lean_dec_ref(v_as_445_);
-lean_dec(v_modulePrefix_444_);
-v_r_451_ = lean_box(v_res_450_);
-return v_r_451_;
-}
-}
-LEAN_EXPORT uint8_t l_Lean_Compiler_LCNF_usesModuleFrom(lean_object* v_env_452_, lean_object* v_modulePrefix_453_){
-_start:
-{
-lean_object* v___x_454_; lean_object* v_modules_455_; lean_object* v___x_456_; lean_object* v___x_457_; uint8_t v___x_458_; 
-v___x_454_ = l_Lean_Environment_header(v_env_452_);
-v_modules_455_ = lean_ctor_get(v___x_454_, 3);
-lean_inc_ref(v_modules_455_);
-lean_dec_ref(v___x_454_);
-v___x_456_ = lean_unsigned_to_nat(0u);
-v___x_457_ = lean_array_get_size(v_modules_455_);
-v___x_458_ = lean_nat_dec_lt(v___x_456_, v___x_457_);
-if (v___x_458_ == 0)
-{
-lean_dec_ref(v_modules_455_);
-return v___x_458_;
-}
-else
-{
-if (v___x_458_ == 0)
-{
-lean_dec_ref(v_modules_455_);
-return v___x_458_;
-}
-else
-{
-size_t v___x_459_; size_t v___x_460_; uint8_t v___x_461_; 
-v___x_459_ = ((size_t)0ULL);
-v___x_460_ = lean_usize_of_nat(v___x_457_);
-v___x_461_ = l___private_Init_Data_Array_Basic_0__Array_anyMUnsafe_any___at___00Lean_Compiler_LCNF_usesModuleFrom_spec__0(v_modulePrefix_453_, v_modules_455_, v___x_459_, v___x_460_);
-lean_dec_ref(v_modules_455_);
-return v___x_461_;
-}
-}
-}
-}
-LEAN_EXPORT lean_object* l_Lean_Compiler_LCNF_usesModuleFrom___boxed(lean_object* v_env_462_, lean_object* v_modulePrefix_463_){
-_start:
-{
-uint8_t v_res_464_; lean_object* v_r_465_; 
-v_res_464_ = l_Lean_Compiler_LCNF_usesModuleFrom(v_env_462_, v_modulePrefix_463_);
-lean_dec(v_modulePrefix_463_);
-lean_dec_ref(v_env_462_);
-v_r_465_ = lean_box(v_res_464_);
-return v_r_465_;
+uint8_t v_res_433_; lean_object* v_r_434_; 
+v_res_433_ = l_Lean_Compiler_LCNF_usesModuleFrom(v_env_431_, v_modulePrefix_432_);
+lean_dec(v_modulePrefix_432_);
+lean_dec_ref(v_env_431_);
+v_r_434_ = lean_box(v_res_433_);
+return v_r_434_;
 }
 }
 lean_object* runtime_initialize_Lean_Compiler_LCNF_CompilerM(uint8_t builtin);

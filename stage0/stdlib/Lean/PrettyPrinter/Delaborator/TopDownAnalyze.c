@@ -177,8 +177,8 @@ lean_object* l_Lean_Elab_Term_setElabConfig(lean_object*);
 lean_object* l_Lean_SubExpr_mkRoot(lean_object*);
 lean_object* lean_st_mk_ref(lean_object*);
 lean_object* l_Lean_Exception_toMessageData(lean_object*);
-lean_object* lean_io_mono_nanos_now();
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_mono_nanos_now_unobserved();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 lean_object* l_Lean_registerTraceClass(lean_object*, uint8_t, lean_object*);
 uint8_t l_Lean_Expr_hasLooseBVars(lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Option_register___at___00__private_Lean_PrettyPrinter_Delaborator_TopDownAnalyze_0__Lean_initFn_00___x40_Lean_PrettyPrinter_Delaborator_TopDownAnalyze_4187059859____hygCtx___hyg_4__spec__0(lean_object*, lean_object*, lean_object*);
@@ -25432,7 +25432,7 @@ goto v___jp_9001_;
 v___jp_8974_:
 {
 lean_object* v___x_8978_; double v___x_8979_; double v___x_8980_; double v___x_8981_; double v___x_8982_; double v___x_8983_; lean_object* v___x_8984_; lean_object* v___x_8985_; lean_object* v___x_8986_; lean_object* v___x_8987_; lean_object* v___x_8988_; 
-v___x_8978_ = lean_io_mono_nanos_now();
+v___x_8978_ = lean_io_mono_nanos_now_unobserved();
 v___x_8979_ = lean_float_of_nat(v___y_8976_);
 v___x_8980_ = lean_float_once(&l_Lean_PrettyPrinter_Delaborator_topDownAnalyze___closed__2, &l_Lean_PrettyPrinter_Delaborator_topDownAnalyze___closed__2_once, _init_l_Lean_PrettyPrinter_Delaborator_topDownAnalyze___closed__2);
 v___x_8981_ = lean_float_div(v___x_8979_, v___x_8980_);
@@ -25452,7 +25452,7 @@ return v___x_8988_;
 v___jp_8989_:
 {
 lean_object* v___x_8993_; double v___x_8994_; double v___x_8995_; lean_object* v___x_8996_; lean_object* v___x_8997_; lean_object* v___x_8998_; lean_object* v___x_8999_; lean_object* v___x_9000_; 
-v___x_8993_ = lean_io_get_num_heartbeats();
+v___x_8993_ = lean_io_get_num_heartbeats_unobserved();
 v___x_8994_ = lean_float_of_nat(v___y_8990_);
 v___x_8995_ = lean_float_of_nat(v___x_8993_);
 v___x_8996_ = lean_box_float(v___x_8994_);
@@ -25478,7 +25478,7 @@ v___x_9005_ = l_Lean_Option_get___at___00Lean_PrettyPrinter_Delaborator_topDownA
 if (v___x_9005_ == 0)
 {
 lean_object* v___x_9006_; uint8_t v_trackZetaDelta_9007_; lean_object* v_zetaDeltaSet_9008_; lean_object* v_lctx_9009_; lean_object* v_localInstances_9010_; lean_object* v_defEqCtx_x3f_9011_; lean_object* v_synthPendingDepth_9012_; lean_object* v_customCanUnfoldPredicate_x3f_9013_; uint8_t v_univApprox_9014_; uint8_t v_inTypeClassResolution_9015_; uint8_t v_cacheInferType_9016_; lean_object* v___x_9017_; lean_object* v___x_9018_; uint64_t v___x_9019_; lean_object* v___x_9020_; lean_object* v___x_9021_; lean_object* v___x_9022_; 
-v___x_9006_ = lean_io_mono_nanos_now();
+v___x_9006_ = lean_io_mono_nanos_now_unobserved();
 v_trackZetaDelta_9007_ = lean_ctor_get_uint8(v_a_8938_, sizeof(void*)*7);
 v_zetaDeltaSet_9008_ = lean_ctor_get(v_a_8938_, 1);
 v_lctx_9009_ = lean_ctor_get(v_a_8938_, 2);
@@ -25608,7 +25608,7 @@ goto v___jp_8974_;
 else
 {
 lean_object* v___x_9039_; uint8_t v_trackZetaDelta_9040_; lean_object* v_zetaDeltaSet_9041_; lean_object* v_lctx_9042_; lean_object* v_localInstances_9043_; lean_object* v_defEqCtx_x3f_9044_; lean_object* v_synthPendingDepth_9045_; lean_object* v_customCanUnfoldPredicate_x3f_9046_; uint8_t v_univApprox_9047_; uint8_t v_inTypeClassResolution_9048_; uint8_t v_cacheInferType_9049_; lean_object* v___x_9050_; lean_object* v___x_9051_; uint64_t v___x_9052_; lean_object* v___x_9053_; lean_object* v___x_9054_; lean_object* v___x_9055_; 
-v___x_9039_ = lean_io_get_num_heartbeats();
+v___x_9039_ = lean_io_get_num_heartbeats_unobserved();
 v_trackZetaDelta_9040_ = lean_ctor_get_uint8(v_a_8938_, sizeof(void*)*7);
 v_zetaDeltaSet_9041_ = lean_ctor_get(v_a_8938_, 1);
 v_lctx_9042_ = lean_ctor_get(v_a_8938_, 2);

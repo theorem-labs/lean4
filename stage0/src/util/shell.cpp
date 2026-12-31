@@ -14,8 +14,10 @@ Author: Leonardo de Moura
 #include <vector>
 #include <set>
 #include "runtime/stackinfo.h"
+#include "runtime/io.h"
 #include "runtime/interrupt.h"
 #include "runtime/memory.h"
+#include "runtime/alloc.h"
 #include "runtime/thread.h"
 #include "runtime/debug.h"
 #include "runtime/sstream.h"
@@ -38,6 +40,7 @@ Author: Leonardo de Moura
 #include "library/print.h"
 #include "initialize/init.h"
 #include "library/ir_interpreter.h"
+#include "runtime/runtime_digest.h"
 #ifdef _MSC_VER
 #include <io.h>
 #define STDOUT_FILENO 1
@@ -162,7 +165,11 @@ static struct option g_long_options[] = {
     {"run",          no_argument,       0, 'r'},
     {"o",            optional_argument, 0, 'o'},
     {"i",            optional_argument, 0, 'i'},
-    {"usage",        required_argument, 0, 'U'},
+    {"reads",        required_argument, 0, 'K'},
+    {"reads-handed", no_argument,       0, 'X'},
+    {"reads-stamps", required_argument, 0, '7'},
+    {"runtime-stamps", required_argument, 0, '8'},
+    {"runtime-stamps-out", required_argument, 0, '9'},
     {"stdin",        no_argument,       0, 'I'},
     {"root",         required_argument, 0, 'R'},
     {"memory",       required_argument, 0, 'M'},
@@ -194,6 +201,17 @@ static struct option g_long_options[] = {
     {"incr-save",    required_argument, 0, 'Y'},
     {"incr-load",    required_argument, 0, 'Z'},
     {"incr-header-save", required_argument, 0, 'H'},
+    {"compiler-digest", no_argument,    0, 'F'},
+    {"verify-toolchain", no_argument,   0, 'Q'},
+    {"runtime-digest", no_argument,     0, 'G'},
+    {"require-runtime", required_argument, 0, 'U'},
+    {"usage-slices", no_argument,       0, 'k'},
+    {"qtrace",       required_argument, 0, 'm'},
+    {"qcontrib",     required_argument, 0, 'n'},
+    {"qkeys",        required_argument, 0, '6'},
+    {"qtimes",       required_argument, 0, 'z'},
+    {"qtrace-identity", required_argument, 0, 'A'},
+    {"qcontrib-readback", required_argument, 0, '5'},
 #ifdef LEAN_DEBUG
     {"debug",        required_argument, 0, 'B'},
 #endif
@@ -201,11 +219,29 @@ static struct option g_long_options[] = {
 };
 
 static char const * g_opt_str =
-    "PdD:o:i:U:b:c:C:qgvVht:012j:012rR:M:012T:012ap:eE:Y:Z:H:"
+    "PdD:o:i:b:c:C:qgvVht:012j:012rR:M:012T:012ap:eE:Y:Z:H:"
 #if defined(LEAN_MULTI_THREAD)
     "s:012"
 #endif
 ; // NOLINT
+
+/* Whether the command line names an option whose work reads the runtime digest or the objects mapped after startup
+(`runtime/runtime_digest.h`). The measurement hashes each host library at every start, so a compile that writes neither
+record does without it. `getopt_long` takes any unambiguous beginning of a name, so a beginning counts; `run` is the one
+whole option name that begins one of these, and the arguments after it are its program's, not options. */
+static bool asks_runtime_digest(int argc, char ** argv) {
+    static char const * const names[] = {"qtrace", "qtrace-identity", "reads", "reads-handed", "runtime-digest", "require-runtime"};
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--run") == 0 || std::strcmp(argv[i], "-r") == 0) return false;
+        if (std::strncmp(argv[i], "--", 2) != 0) continue;
+        char const * arg = argv[i] + 2;
+        size_t n = std::strcspn(arg, "=");
+        for (char const * name : names) {
+            if (n > 0 && std::strncmp(arg, name, n) == 0) return true;
+        }
+    }
+    return false;
+}
 
 namespace lean {
 extern "C" obj_res lean_shell_main(obj_arg args, obj_arg shell_opts);
@@ -311,6 +347,29 @@ extern "C" LEAN_EXPORT int lean_main(int argc, char ** argv) {
     auto init_start = std::chrono::steady_clock::now();
     lean::initializer init;
     second_duration init_time = std::chrono::steady_clock::now() - init_start;
+    // The linked toolchain is initialized. `IO.initializing` stays true until the options are processed, since a plugin
+    // they name may register extensions, but not with the toolchain's authority (`Lean.toolchainStartup`).
+    lean::lean_io_end_toolchain_startup();
+    // The usage recorders' heap: reserved here, in the `lean` executable alone, with recording on or off alike, so that a
+    // compile's heap gets the same address space either way (`runtime/mimalloc.cpp`)
+    lean_usage_heap_init();
+    // Before any plugin loads (option processing loads them): what runs the compile from outside the toolchain. A
+    // measurement the build handed (`--runtime-stamps=file`) and where to write this one (`--runtime-stamps-out=file`)
+    // are read here, before the options are processed, since the measurement runs first, and so is `--reads-handed`, under
+    // which no loaded library is hashed; only these exact spellings count, and any other measures as without them
+    // (`runtime/runtime_digest.h`)
+    if (asks_runtime_digest(argc, argv)) {
+        char const * stamps_in = nullptr;
+        char const * stamps_out = nullptr;
+        for (int i = 1; i < argc; i++) {
+            if (std::strcmp(argv[i], "--run") == 0 || std::strcmp(argv[i], "-r") == 0) break;
+            if (std::strncmp(argv[i], "--runtime-stamps=", 17) == 0) stamps_in = argv[i] + 17;
+            else if (std::strncmp(argv[i], "--runtime-stamps-out=", 21) == 0) stamps_out = argv[i] + 21;
+            else if (std::strcmp(argv[i], "--reads-handed") == 0) lean_runtime_digest_handed();
+        }
+        lean_runtime_digest_stamps(stamps_in, stamps_out);
+        lean_runtime_digest_startup();
+    }
 
     try {
         // Remark: This currently runs under `IO.initializing = true`.

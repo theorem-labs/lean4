@@ -5,6 +5,7 @@ Author: Henrik Böving
 */
 
 #include "runtime/uv/net_addr.h"
+#include "runtime/io.h"
 #include <cstring>
 
 namespace lean {
@@ -221,6 +222,8 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_interface_addresses() {
     uv_interface_address_t* info;
     int count;
 
+    // The machine's network interfaces, which no key determines
+    lean_io_record_name("Std.Net.interfaceAddresses", "system", "query");
     if (uv_interface_addresses(&info, &count) != 0) {
         return lean_io_result_mk_error(lean_mk_io_error_invalid_argument(EINVAL, mk_string("failed to get interface addresses")));
     }

@@ -49,7 +49,7 @@ size_t lean_usize_of_nat(lean_object*);
 lean_object* l_Lean_Name_mkStr3(lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_Name_append(lean_object*, lean_object*);
 uint8_t l___private_Lean_Util_Trace_0__Lean_checkTraceOption_go(lean_object*, lean_object*, lean_object*);
-lean_object* lean_io_mono_nanos_now();
+lean_object* lean_io_mono_nanos_now_unobserved();
 double lean_float_of_nat(lean_object*);
 double lean_float_div(double, double);
 lean_object* l_Lean_replaceRef(lean_object*, lean_object*);
@@ -62,7 +62,7 @@ double lean_float_sub(double, double);
 uint8_t lean_float_decLt(double, double);
 extern lean_object* l_Lean_trace_profiler_useHeartbeats;
 extern lean_object* l_Lean_trace_profiler_threshold;
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 LEAN_EXPORT lean_object* l_Lean_Meta_Tactic_BVDecide_ProcessHypResult_ctorIdx___impl(uint8_t);
 LEAN_EXPORT lean_object* l_Lean_Meta_Tactic_BVDecide_ProcessHypResult_ctorIdx___impl___boxed(lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Meta_Tactic_BVDecide_ProcessHypResult_ctorElim___redArg(lean_object*);
@@ -2255,7 +2255,7 @@ goto v___jp_1044_;
 v___jp_953_:
 {
 lean_object* v___x_957_; double v___x_958_; double v___x_959_; double v___x_960_; double v___x_961_; double v___x_962_; lean_object* v___x_963_; lean_object* v___x_964_; lean_object* v___x_965_; lean_object* v___x_966_; lean_object* v___x_967_; 
-v___x_957_ = lean_io_mono_nanos_now();
+v___x_957_ = lean_io_mono_nanos_now_unobserved();
 v___x_958_ = lean_float_of_nat(v___y_954_);
 v___x_959_ = lean_float_once(&l_Lean_Meta_Tactic_BVDecide_Cegar_processNewHyps___closed__18, &l_Lean_Meta_Tactic_BVDecide_Cegar_processNewHyps___closed__18_once, _init_l_Lean_Meta_Tactic_BVDecide_Cegar_processNewHyps___closed__18);
 v___x_960_ = lean_float_div(v___x_958_, v___x_959_);
@@ -2363,7 +2363,7 @@ goto v___jp_973_;
 v___jp_1000_:
 {
 lean_object* v___x_1004_; double v___x_1005_; double v___x_1006_; lean_object* v___x_1007_; lean_object* v___x_1008_; lean_object* v___x_1009_; lean_object* v___x_1010_; lean_object* v___x_1011_; 
-v___x_1004_ = lean_io_get_num_heartbeats();
+v___x_1004_ = lean_io_get_num_heartbeats_unobserved();
 v___x_1005_ = lean_float_of_nat(v___y_1001_);
 v___x_1006_ = lean_float_of_nat(v___x_1004_);
 v___x_1007_ = lean_box_float(v___x_1005_);
@@ -2493,7 +2493,7 @@ v___x_1051_ = l_Lean_Option_get___at___00Lean_Meta_Tactic_BVDecide_Cegar_process
 if (v___x_1051_ == 0)
 {
 lean_object* v___x_1052_; lean_object* v___x_1053_; lean_object* v_satExpr_1054_; lean_object* v_hypQueue_1055_; lean_object* v_usedHyps_1056_; uint8_t v_didChange_1057_; lean_object* v_theoryState_1058_; lean_object* v_solverTimeBudgetMs_1059_; lean_object* v_roundBudget_1060_; lean_object* v___x_1062_; uint8_t v_isShared_1063_; uint8_t v_isSharedCheck_1201_; 
-v___x_1052_ = lean_io_mono_nanos_now();
+v___x_1052_ = lean_io_mono_nanos_now_unobserved();
 v___x_1053_ = lean_st_ref_take(v_a_706_);
 v_satExpr_1054_ = lean_ctor_get(v___x_1053_, 0);
 v_hypQueue_1055_ = lean_ctor_get(v___x_1053_, 1);
@@ -3071,7 +3071,7 @@ goto v___jp_973_;
 else
 {
 lean_object* v___x_1202_; lean_object* v___x_1203_; lean_object* v_satExpr_1204_; lean_object* v_hypQueue_1205_; lean_object* v_usedHyps_1206_; uint8_t v_didChange_1207_; lean_object* v_theoryState_1208_; lean_object* v_solverTimeBudgetMs_1209_; lean_object* v_roundBudget_1210_; lean_object* v___x_1212_; uint8_t v_isShared_1213_; uint8_t v_isSharedCheck_1351_; 
-v___x_1202_ = lean_io_get_num_heartbeats();
+v___x_1202_ = lean_io_get_num_heartbeats_unobserved();
 v___x_1203_ = lean_st_ref_take(v_a_706_);
 v_satExpr_1204_ = lean_ctor_get(v___x_1203_, 0);
 v_hypQueue_1205_ = lean_ctor_get(v___x_1203_, 1);

@@ -5,9 +5,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Leonardo de Moura, Sebastian Ullrich
 */
 #pragma once
+#include <atomic>
+#include "runtime/thread.h"
 #include "kernel/environment.h"
 
 namespace lean {
+/* Held while an import's compacted region is freed; `g_region_frees` counts those. A thread's kept module handles
+   (`lean_environment_module_idxs`) hold names of such regions, which no reference count protects. */
+mutex & region_free_mutex();
+extern std::atomic<size_t> g_region_frees;
+
 /* Wrapper for `Lean.Environment` */
 class LEAN_EXPORT elab_environment : public object_ref {
 public:

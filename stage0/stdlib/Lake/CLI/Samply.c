@@ -1,6 +1,6 @@
 // Lean compiler output
 // Module: Lake.CLI.Samply
-// Imports: public import Init.System.IO import Lean.Data.Json import Lean.Compiler.NameDemangling import Lake.Util.IO import Lake.Util.Url import Init.Data.String.Extra import Init.Data.String.Search import Init.Data.String.TakeDrop import Init.System.Uri import Init.While
+// Imports: public import Init.System.IO import Lean.Data.Json import Lean.Compiler.NameDemangling import Lake.Util.IO import Lake.Util.Proc import Lake.Util.Url import Init.Data.String.Extra import Init.Data.String.Search import Init.Data.String.TakeDrop import Init.System.Uri import Init.While
 #include <lean/lean.h>
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -30,7 +30,7 @@ lean_object* l_String_Slice_posGE___redArg(lean_object*, lean_object*);
 lean_object* l_String_Slice_Pattern_ForwardSliceSearcher_buildTable(lean_object*);
 lean_object* lean_mk_empty_array_with_capacity(lean_object*);
 lean_object* lean_array_push(lean_object*, lean_object*);
-lean_object* l_IO_Process_output(lean_object*, lean_object*);
+lean_object* l_Lake_outputProc(lean_object*, lean_object*, uint8_t);
 uint8_t lean_uint32_dec_eq(uint32_t, uint32_t);
 lean_object* lean_mk_io_user_error(lean_object*);
 lean_object* lean_io_process_child_kill(lean_object*, lean_object*);
@@ -43,7 +43,7 @@ lean_object* l_Array_extract___redArg(lean_object*, lean_object*, lean_object*);
 lean_object* lean_string_push(lean_object*, uint32_t);
 lean_object* lean_get_stderr();
 lean_object* l_Array_append___redArg(lean_object*, lean_object*);
-lean_object* lean_io_process_spawn(lean_object*);
+lean_object* l_Lake_spawnProc(lean_object*, uint8_t);
 lean_object* lean_uint32_to_nat(uint32_t);
 lean_object* l_Nat_reprFast(lean_object*);
 lean_object* l_IO_FS_writeFile(lean_object*, lean_object*);
@@ -61,7 +61,7 @@ lean_object* l_mkPanicMessageWithDecl(lean_object*, lean_object*, lean_object*, 
 extern lean_object* l_instInhabitedError;
 lean_object* l_instInhabitedEIO___aux__1___boxed(lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* lean_panic_fn_borrowed(lean_object*, lean_object*);
-lean_object* l_IO_Process_run(lean_object*, lean_object*);
+lean_object* l_Lake_runProc(lean_object*, lean_object*);
 lean_object* l_Lean_Json_parse(lean_object*);
 lean_object* l_Lean_Json_getObjValD(lean_object*, lean_object*);
 size_t lean_array_size(lean_object*);
@@ -463,7 +463,8 @@ lean_ctor_set(v___x_27_, 3, v___x_23_);
 lean_ctor_set(v___x_27_, 4, v___x_24_);
 lean_ctor_set_uint8(v___x_27_, sizeof(void*)*5, v___x_25_);
 lean_ctor_set_uint8(v___x_27_, sizeof(void*)*5 + 1, v___x_26_);
-v___x_28_ = l_IO_Process_output(v___x_27_, v___x_23_);
+v___x_28_ = l_Lake_outputProc(v___x_27_, v___x_23_, v___x_25_);
+lean_dec_ref_known(v___x_27_, 5);
 if (lean_obj_tag(v___x_28_) == 0)
 {
 lean_object* v_a_29_; lean_object* v___x_31_; uint8_t v_isShared_32_; uint8_t v_isSharedCheck_49_; 
@@ -2123,7 +2124,7 @@ _start:
 lean_object* v___x_512_; lean_object* v___x_513_; lean_object* v___x_514_; lean_object* v___x_515_; lean_object* v___x_516_; lean_object* v___x_517_; 
 v___x_512_ = ((lean_object*)(l___private_Lake_CLI_Samply_0__Lake_Samply_waitForServer___closed__2));
 v___x_513_ = lean_unsigned_to_nat(2u);
-v___x_514_ = lean_unsigned_to_nat(58u);
+v___x_514_ = lean_unsigned_to_nat(59u);
 v___x_515_ = ((lean_object*)(l___private_Lake_CLI_Samply_0__Lake_Samply_waitForServer___closed__1));
 v___x_516_ = ((lean_object*)(l___private_Lake_CLI_Samply_0__Lake_Samply_waitForServer___closed__0));
 v___x_517_ = l_mkPanicMessageWithDecl(v___x_516_, v___x_515_, v___x_514_, v___x_513_, v___x_512_);
@@ -6777,7 +6778,7 @@ lean_ctor_set(v___x_1986_, 3, v___x_1983_);
 lean_ctor_set(v___x_1986_, 4, v_env_1930_);
 lean_ctor_set_uint8(v___x_1986_, sizeof(void*)*5, v___x_1984_);
 lean_ctor_set_uint8(v___x_1986_, sizeof(void*)*5 + 1, v___x_1985_);
-v___x_1987_ = lean_io_process_spawn(v___x_1986_);
+v___x_1987_ = l_Lake_spawnProc(v___x_1986_, v___x_1984_);
 if (lean_obj_tag(v___x_1987_) == 0)
 {
 lean_object* v_a_1988_; lean_object* v___x_1989_; 
@@ -6902,7 +6903,7 @@ lean_ctor_set(v___x_2032_, 3, v___x_1983_);
 lean_ctor_set(v___x_2032_, 4, v___x_2031_);
 lean_ctor_set_uint8(v___x_2032_, sizeof(void*)*5, v___x_1984_);
 lean_ctor_set_uint8(v___x_2032_, sizeof(void*)*5 + 1, v___x_1985_);
-v___x_2033_ = lean_io_process_spawn(v___x_2032_);
+v___x_2033_ = l_Lake_spawnProc(v___x_2032_, v___x_1984_);
 if (lean_obj_tag(v___x_2033_) == 0)
 {
 lean_object* v_a_2034_; lean_object* v___x_2035_; lean_object* v___x_2036_; 
@@ -6943,7 +6944,8 @@ lean_ctor_set(v___x_2047_, 3, v___x_1983_);
 lean_ctor_set(v___x_2047_, 4, v___x_2031_);
 lean_ctor_set_uint8(v___x_2047_, sizeof(void*)*5, v___x_1984_);
 lean_ctor_set_uint8(v___x_2047_, sizeof(void*)*5 + 1, v___x_1985_);
-v___x_2048_ = l_IO_Process_run(v___x_2047_, v___x_1983_);
+v___x_2048_ = l_Lake_runProc(v___x_2047_, v___x_1983_);
+lean_dec_ref_known(v___x_2047_, 5);
 if (lean_obj_tag(v___x_2048_) == 0)
 {
 lean_object* v_a_2049_; lean_object* v___x_2050_; lean_object* v___x_2051_; 
@@ -7027,8 +7029,8 @@ goto v_reusejp_2075_;
 v_reusejp_2075_:
 {
 lean_object* v___x_2077_; 
-v___x_2077_ = l_IO_Process_run(v___x_2073_, v___x_2076_);
-lean_dec_ref(v___x_2076_);
+v___x_2077_ = l_Lake_runProc(v___x_2073_, v___x_2076_);
+lean_dec_ref_known(v___x_2073_, 5);
 if (lean_obj_tag(v___x_2077_) == 0)
 {
 lean_object* v_a_2078_; lean_object* v___x_2079_; lean_object* v___x_2080_; 
@@ -7072,7 +7074,8 @@ lean_ctor_set(v___x_2091_, 3, v___x_1983_);
 lean_ctor_set(v___x_2091_, 4, v___x_2031_);
 lean_ctor_set_uint8(v___x_2091_, sizeof(void*)*5, v___x_1984_);
 lean_ctor_set_uint8(v___x_2091_, sizeof(void*)*5 + 1, v___x_1985_);
-v___x_2092_ = l_IO_Process_run(v___x_2091_, v___x_1983_);
+v___x_2092_ = l_Lake_runProc(v___x_2091_, v___x_1983_);
+lean_dec_ref_known(v___x_2091_, 5);
 if (lean_obj_tag(v___x_2092_) == 0)
 {
 lean_object* v___x_2093_; lean_object* v___x_2094_; lean_object* v___x_2095_; 
@@ -8115,6 +8118,7 @@ lean_object* runtime_initialize_Init_System_IO(uint8_t builtin);
 lean_object* runtime_initialize_Lean_Data_Json(uint8_t builtin);
 lean_object* runtime_initialize_Lean_Compiler_NameDemangling(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_IO(uint8_t builtin);
+lean_object* runtime_initialize_Lake_Util_Proc(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Url(uint8_t builtin);
 lean_object* runtime_initialize_Init_Data_String_Extra(uint8_t builtin);
 lean_object* runtime_initialize_Init_Data_String_Search(uint8_t builtin);
@@ -8138,6 +8142,9 @@ res = runtime_initialize_Lean_Compiler_NameDemangling(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_IO(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = runtime_initialize_Lake_Util_Proc(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_Url(builtin);
@@ -8171,6 +8178,7 @@ lean_object* initialize_Init_System_IO(uint8_t builtin);
 lean_object* initialize_Lean_Data_Json(uint8_t builtin);
 lean_object* initialize_Lean_Compiler_NameDemangling(uint8_t builtin);
 lean_object* initialize_Lake_Util_IO(uint8_t builtin);
+lean_object* initialize_Lake_Util_Proc(uint8_t builtin);
 lean_object* initialize_Lake_Util_Url(uint8_t builtin);
 lean_object* initialize_Init_Data_String_Extra(uint8_t builtin);
 lean_object* initialize_Init_Data_String_Search(uint8_t builtin);
@@ -8192,6 +8200,9 @@ res = initialize_Lean_Compiler_NameDemangling(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Util_IO(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Lake_Util_Proc(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Util_Url(builtin);

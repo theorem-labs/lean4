@@ -105,8 +105,8 @@ lean_object* l_Lean_Meta_isExprDefEq(lean_object*, lean_object*, lean_object*, l
 uint8_t l_Lean_Expr_isAppOfArity(lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_Expr_appFn_x21(lean_object*);
 lean_object* l_Lean_Expr_appArg_x21(lean_object*);
-lean_object* lean_io_mono_nanos_now();
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_mono_nanos_now_unobserved();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 lean_object* l_Lean_Meta_instantiateMVarsIfMVarApp___redArg(lean_object*, lean_object*);
 lean_object* l_Lean_Expr_cleanupAnnotations(lean_object*);
 uint8_t l_Lean_Expr_isApp(lean_object*);
@@ -8024,7 +8024,7 @@ goto v___jp_2402_;
 v___jp_2337_:
 {
 lean_object* v___x_2341_; double v___x_2342_; double v___x_2343_; double v___x_2344_; double v___x_2345_; double v___x_2346_; lean_object* v___x_2347_; lean_object* v___x_2348_; lean_object* v___x_2349_; lean_object* v___x_2350_; lean_object* v___x_2351_; 
-v___x_2341_ = lean_io_mono_nanos_now();
+v___x_2341_ = lean_io_mono_nanos_now_unobserved();
 v___x_2342_ = lean_float_of_nat(v___y_2339_);
 v___x_2343_ = lean_float_once(&l_Lean_Meta_rwMatcher___closed__25, &l_Lean_Meta_rwMatcher___closed__25_once, _init_l_Lean_Meta_rwMatcher___closed__25);
 v___x_2344_ = lean_float_div(v___x_2342_, v___x_2343_);
@@ -8130,7 +8130,7 @@ goto v___jp_2352_;
 v___jp_2372_:
 {
 lean_object* v___x_2376_; double v___x_2377_; double v___x_2378_; lean_object* v___x_2379_; lean_object* v___x_2380_; lean_object* v___x_2381_; lean_object* v___x_2382_; lean_object* v___x_2383_; 
-v___x_2376_ = lean_io_get_num_heartbeats();
+v___x_2376_ = lean_io_get_num_heartbeats_unobserved();
 v___x_2377_ = lean_float_of_nat(v___y_2374_);
 v___x_2378_ = lean_float_of_nat(v___x_2376_);
 v___x_2379_ = lean_box_float(v___x_2377_);
@@ -8226,7 +8226,7 @@ v___x_2406_ = l_Lean_Option_get___at___00Lean_Meta_rwMatcher_spec__11(v_options_
 if (v___x_2406_ == 0)
 {
 lean_object* v___x_2407_; lean_object* v___x_2408_; 
-v___x_2407_ = lean_io_mono_nanos_now();
+v___x_2407_ = lean_io_mono_nanos_now_unobserved();
 lean_inc(v_a_2014_);
 lean_inc_ref(v_a_2013_);
 lean_inc(v_a_2012_);
@@ -8383,7 +8383,7 @@ else
 {
 lean_object* v___x_2436_; lean_object* v___x_2437_; 
 lean_del_object(v___x_2074_);
-v___x_2436_ = lean_io_get_num_heartbeats();
+v___x_2436_ = lean_io_get_num_heartbeats_unobserved();
 lean_inc(v_a_2014_);
 lean_inc_ref(v_a_2013_);
 lean_inc(v_a_2012_);

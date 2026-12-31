@@ -227,8 +227,8 @@ lean_object* l_Lean_mkApp5(lean_object*, lean_object*, lean_object*, lean_object
 uint8_t l_Lean_Expr_isLet(lean_object*);
 uint8_t l_Lean_Expr_isConstOf(lean_object*, lean_object*);
 lean_object* l_Lean_Elab_Tactic_Do_emitVC(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
-lean_object* lean_io_mono_nanos_now();
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_mono_nanos_now_unobserved();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 lean_object* l_Lean_Expr_sort___override(lean_object*);
 lean_object* l_Lean_Expr_getAppNumArgs(lean_object*);
 lean_object* lean_mk_array(lean_object*, lean_object*);
@@ -34600,7 +34600,7 @@ LEAN_EXPORT lean_object* l___private_Lean_Elab_Tactic_Do_VCGen_0__Lean_Elab_Tact
 _start:
 {
 lean_object* v___x_13268_; lean_object* v___x_13269_; 
-v___x_13268_ = lean_io_mono_nanos_now();
+v___x_13268_ = lean_io_mono_nanos_now_unobserved();
 v___x_13269_ = lean_alloc_ctor(0, 1, 0);
 lean_ctor_set(v___x_13269_, 0, v___x_13268_);
 return v___x_13269_;
@@ -34625,7 +34625,7 @@ LEAN_EXPORT lean_object* l___private_Lean_Elab_Tactic_Do_VCGen_0__Lean_Elab_Tact
 _start:
 {
 lean_object* v___x_13287_; lean_object* v___x_13288_; 
-v___x_13287_ = lean_io_get_num_heartbeats();
+v___x_13287_ = lean_io_get_num_heartbeats_unobserved();
 v___x_13288_ = lean_alloc_ctor(0, 1, 0);
 lean_ctor_set(v___x_13288_, 0, v___x_13287_);
 return v___x_13288_;

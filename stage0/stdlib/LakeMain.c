@@ -13,26 +13,27 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-uint32_t l_Lake_cli(lean_object*);
+uint32_t l_Lake_cli(lean_object*, uint8_t);
 LEAN_EXPORT lean_object* _lean_main(lean_object*);
 LEAN_EXPORT lean_object* l_main___boxed(lean_object*, lean_object*);
 LEAN_EXPORT lean_object* _lean_main(lean_object* v_args_1_){
 _start:
 {
-uint32_t v___x_3_; lean_object* v___x_4_; lean_object* v___x_5_; 
-v___x_3_ = l_Lake_cli(v_args_1_);
-v___x_4_ = lean_box_uint32(v___x_3_);
-v___x_5_ = lean_alloc_ctor(0, 1, 0);
-lean_ctor_set(v___x_5_, 0, v___x_4_);
-return v___x_5_;
+uint8_t v___x_3_; uint32_t v___x_4_; lean_object* v___x_5_; lean_object* v___x_6_; 
+v___x_3_ = 1;
+v___x_4_ = l_Lake_cli(v_args_1_, v___x_3_);
+v___x_5_ = lean_box_uint32(v___x_4_);
+v___x_6_ = lean_alloc_ctor(0, 1, 0);
+lean_ctor_set(v___x_6_, 0, v___x_5_);
+return v___x_6_;
 }
 }
-LEAN_EXPORT lean_object* l_main___boxed(lean_object* v_args_6_, lean_object* v_a_7_){
+LEAN_EXPORT lean_object* l_main___boxed(lean_object* v_args_7_, lean_object* v_a_8_){
 _start:
 {
-lean_object* v_res_8_; 
-v_res_8_ = _lean_main(v_args_6_);
-return v_res_8_;
+lean_object* v_res_9_; 
+v_res_9_ = _lean_main(v_args_7_);
+return v_res_9_;
 }
 }
 lean_object* runtime_initialize_Init_System_IO(uint8_t builtin);

@@ -1431,7 +1431,6 @@ v_val_621_ = lean_ctor_get(v_a_620_, 0);
 lean_inc(v_val_621_);
 lean_dec_ref_known(v_a_620_, 1);
 v___x_622_ = l_Lean_Meta_Sym_Simp_SymSimpExtension_getTheorems___redArg(v_val_621_, v___y_617_);
-lean_dec(v_val_621_);
 if (lean_obj_tag(v___x_622_) == 0)
 {
 lean_object* v_a_623_; lean_object* v___x_624_; 

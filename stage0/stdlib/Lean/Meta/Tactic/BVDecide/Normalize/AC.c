@@ -83,7 +83,7 @@ lean_object* l_Lean_instantiateMVarsCore(lean_object*, lean_object*);
 lean_object* l_Lean_Meta_Sym_shareCommonInc(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* l_Option_merge___redArg(lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_mkNatLit(lean_object*);
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 lean_object* l_Lean_replaceRef(lean_object*, lean_object*);
 lean_object* l_Lean_PersistentArray_toArray___redArg(lean_object*);
 extern lean_object* l_Lean_trace_profiler;
@@ -94,7 +94,7 @@ uint8_t lean_float_decLt(double, double);
 extern lean_object* l_Lean_trace_profiler_useHeartbeats;
 extern lean_object* l_Lean_trace_profiler_threshold;
 double lean_float_div(double, double);
-lean_object* lean_io_mono_nanos_now();
+lean_object* lean_io_mono_nanos_now_unobserved();
 extern lean_object* l_Lean_checkEmoji;
 lean_object* l_Lean_Meta_getLevel(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_Meta_Tactic_BVDecide_Normalize_PreProcessM_simpHyp___redArg(uint8_t, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
@@ -8508,7 +8508,7 @@ goto v___jp_3047_;
 v___jp_2984_:
 {
 lean_object* v___x_2988_; double v___x_2989_; double v___x_2990_; lean_object* v___x_2991_; lean_object* v___x_2992_; lean_object* v___x_2993_; lean_object* v___x_2994_; lean_object* v___x_2995_; 
-v___x_2988_ = lean_io_get_num_heartbeats();
+v___x_2988_ = lean_io_get_num_heartbeats_unobserved();
 v___x_2989_ = lean_float_of_nat(v___y_2986_);
 v___x_2990_ = lean_float_of_nat(v___x_2988_);
 v___x_2991_ = lean_box_float(v___x_2989_);
@@ -8594,7 +8594,7 @@ goto v___jp_2996_;
 v___jp_3014_:
 {
 lean_object* v___x_3018_; double v___x_3019_; double v___x_3020_; double v___x_3021_; double v___x_3022_; double v___x_3023_; lean_object* v___x_3024_; lean_object* v___x_3025_; lean_object* v___x_3026_; lean_object* v___x_3027_; lean_object* v___x_3028_; 
-v___x_3018_ = lean_io_mono_nanos_now();
+v___x_3018_ = lean_io_mono_nanos_now_unobserved();
 v___x_3019_ = lean_float_of_nat(v___y_3016_);
 v___x_3020_ = lean_float_once(&l_Lean_Meta_Tactic_BVDecide_Normalize_canonicalizeWithSharing___closed__4, &l_Lean_Meta_Tactic_BVDecide_Normalize_canonicalizeWithSharing___closed__4_once, _init_l_Lean_Meta_Tactic_BVDecide_Normalize_canonicalizeWithSharing___closed__4);
 v___x_3021_ = lean_float_div(v___x_3019_, v___x_3020_);
@@ -8692,7 +8692,7 @@ v___x_3051_ = l_Lean_Option_get___at___00Lean_Meta_Tactic_BVDecide_Normalize_can
 if (v___x_3051_ == 0)
 {
 lean_object* v___x_3052_; lean_object* v___x_3053_; lean_object* v_a_3054_; uint8_t v___x_3055_; 
-v___x_3052_ = lean_io_mono_nanos_now();
+v___x_3052_ = lean_io_mono_nanos_now_unobserved();
 v___x_3053_ = l_Lean_Meta_Tactic_BVDecide_Normalize_canonicalizeWithSharing___lam__0(v_cls_2847_, v_inheritedTraceOptions_2845_, v_a_2810_, v_a_2811_, v_a_2812_, v_a_2813_, v_a_2814_, v_a_2815_, v_a_2816_, v_a_2817_, v_a_2818_);
 v_a_3054_ = lean_ctor_get(v___x_3053_, 0);
 lean_inc(v_a_3054_);
@@ -8753,7 +8753,7 @@ goto v___jp_3029_;
 else
 {
 lean_object* v___x_3066_; lean_object* v___x_3067_; lean_object* v_a_3068_; uint8_t v___x_3069_; 
-v___x_3066_ = lean_io_get_num_heartbeats();
+v___x_3066_ = lean_io_get_num_heartbeats_unobserved();
 v___x_3067_ = l_Lean_Meta_Tactic_BVDecide_Normalize_canonicalizeWithSharing___lam__0(v_cls_2847_, v_inheritedTraceOptions_2845_, v_a_2810_, v_a_2811_, v_a_2812_, v_a_2813_, v_a_2814_, v_a_2815_, v_a_2816_, v_a_2817_, v_a_2818_);
 v_a_3068_ = lean_ctor_get(v___x_3067_, 0);
 lean_inc(v_a_3068_);

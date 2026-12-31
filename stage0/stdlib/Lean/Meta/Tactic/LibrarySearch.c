@@ -47,7 +47,7 @@ lean_object* l_Lean_MessageData_ofFormat(lean_object*);
 lean_object* l_Lean_Name_mkStr1(lean_object*);
 lean_object* l_Lean_Name_append(lean_object*, lean_object*);
 uint8_t l___private_Lean_Util_Trace_0__Lean_checkTraceOption_go(lean_object*, lean_object*, lean_object*);
-lean_object* lean_io_mono_nanos_now();
+lean_object* lean_io_mono_nanos_now_unobserved();
 double lean_float_of_nat(lean_object*);
 double lean_float_div(double, double);
 lean_object* l_Lean_replaceRef(lean_object*, lean_object*);
@@ -61,7 +61,7 @@ double lean_float_sub(double, double);
 uint8_t lean_float_decLt(double, double);
 extern lean_object* l_Lean_trace_profiler_useHeartbeats;
 extern lean_object* l_Lean_trace_profiler_threshold;
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 lean_object* l_Lean_Name_mkStr4(lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_registerInternalExceptionId(lean_object*);
 uint8_t l_Lean_instBEqInternalExceptionId_beq(lean_object*, lean_object*);
@@ -6269,7 +6269,7 @@ goto v___jp_2071_;
 v___jp_2018_:
 {
 lean_object* v___x_2022_; double v___x_2023_; double v___x_2024_; double v___x_2025_; double v___x_2026_; double v___x_2027_; lean_object* v___x_2028_; lean_object* v___x_2029_; lean_object* v___x_2031_; 
-v___x_2022_ = lean_io_mono_nanos_now();
+v___x_2022_ = lean_io_mono_nanos_now_unobserved();
 v___x_2023_ = lean_float_of_nat(v___y_2019_);
 v___x_2024_ = lean_float_once(&l___private_Lean_Meta_Tactic_LibrarySearch_0__Lean_Meta_LibrarySearch_librarySearchLemma___closed__3, &l___private_Lean_Meta_Tactic_LibrarySearch_0__Lean_Meta_LibrarySearch_librarySearchLemma___closed__3_once, _init_l___private_Lean_Meta_Tactic_LibrarySearch_0__Lean_Meta_LibrarySearch_librarySearchLemma___closed__3);
 v___x_2025_ = lean_float_div(v___x_2023_, v___x_2024_);
@@ -6343,7 +6343,7 @@ goto v___jp_2018_;
 v___jp_2047_:
 {
 lean_object* v___x_2051_; double v___x_2052_; double v___x_2053_; lean_object* v___x_2054_; lean_object* v___x_2055_; lean_object* v___x_2057_; 
-v___x_2051_ = lean_io_get_num_heartbeats();
+v___x_2051_ = lean_io_get_num_heartbeats_unobserved();
 v___x_2052_ = lean_float_of_nat(v___y_2048_);
 v___x_2053_ = lean_float_of_nat(v___x_2051_);
 v___x_2054_ = lean_box_float(v___x_2052_);
@@ -6407,7 +6407,7 @@ if (v___x_2075_ == 0)
 {
 lean_object* v___x_2076_; lean_object* v___x_2077_; lean_object* v_cache_2078_; lean_object* v_zetaDeltaFVarIds_2079_; lean_object* v_postponed_2080_; lean_object* v_diag_2081_; lean_object* v___x_2083_; uint8_t v_isShared_2084_; uint8_t v_isSharedCheck_2109_; 
 lean_del_object(v___x_1941_);
-v___x_2076_ = lean_io_mono_nanos_now();
+v___x_2076_ = lean_io_mono_nanos_now_unobserved();
 v___x_2077_ = lean_st_ref_take(v_a_1934_);
 v_cache_2078_ = lean_ctor_get(v___x_2077_, 1);
 v_zetaDeltaFVarIds_2079_ = lean_ctor_get(v___x_2077_, 2);
@@ -6621,7 +6621,7 @@ else
 lean_object* v___x_2111_; lean_object* v___x_2112_; lean_object* v_cache_2113_; lean_object* v_zetaDeltaFVarIds_2114_; lean_object* v_postponed_2115_; lean_object* v_diag_2116_; lean_object* v___x_2118_; uint8_t v_isShared_2119_; uint8_t v_isSharedCheck_2144_; 
 lean_del_object(v___x_2010_);
 lean_del_object(v___x_2005_);
-v___x_2111_ = lean_io_get_num_heartbeats();
+v___x_2111_ = lean_io_get_num_heartbeats_unobserved();
 v___x_2112_ = lean_st_ref_take(v_a_1934_);
 v_cache_2113_ = lean_ctor_get(v___x_2112_, 1);
 v_zetaDeltaFVarIds_2114_ = lean_ctor_get(v___x_2112_, 2);
@@ -8848,7 +8848,7 @@ goto v___jp_2867_;
 v___jp_2840_:
 {
 lean_object* v___x_2844_; double v___x_2845_; double v___x_2846_; double v___x_2847_; double v___x_2848_; double v___x_2849_; lean_object* v___x_2850_; lean_object* v___x_2851_; lean_object* v___x_2852_; lean_object* v___x_2853_; lean_object* v___x_2854_; 
-v___x_2844_ = lean_io_mono_nanos_now();
+v___x_2844_ = lean_io_mono_nanos_now_unobserved();
 v___x_2845_ = lean_float_of_nat(v___y_2842_);
 v___x_2846_ = lean_float_once(&l___private_Lean_Meta_Tactic_LibrarySearch_0__Lean_Meta_LibrarySearch_librarySearchLemma___closed__3, &l___private_Lean_Meta_Tactic_LibrarySearch_0__Lean_Meta_LibrarySearch_librarySearchLemma___closed__3_once, _init_l___private_Lean_Meta_Tactic_LibrarySearch_0__Lean_Meta_LibrarySearch_librarySearchLemma___closed__3);
 v___x_2847_ = lean_float_div(v___x_2845_, v___x_2846_);
@@ -8868,7 +8868,7 @@ return v___x_2854_;
 v___jp_2855_:
 {
 lean_object* v___x_2859_; double v___x_2860_; double v___x_2861_; lean_object* v___x_2862_; lean_object* v___x_2863_; lean_object* v___x_2864_; lean_object* v___x_2865_; lean_object* v___x_2866_; 
-v___x_2859_ = lean_io_get_num_heartbeats();
+v___x_2859_ = lean_io_get_num_heartbeats_unobserved();
 v___x_2860_ = lean_float_of_nat(v___y_2857_);
 v___x_2861_ = lean_float_of_nat(v___x_2859_);
 v___x_2862_ = lean_box_float(v___x_2860_);
@@ -8894,7 +8894,7 @@ v___x_2871_ = l_Lean_Option_get___at___00__private_Lean_Meta_Tactic_LibrarySearc
 if (v___x_2871_ == 0)
 {
 lean_object* v___x_2872_; lean_object* v___x_2873_; uint8_t v___x_2874_; lean_object* v___x_2875_; lean_object* v___x_2876_; lean_object* v___x_2877_; lean_object* v___f_2878_; lean_object* v___x_2879_; lean_object* v___x_2880_; 
-v___x_2872_ = lean_io_mono_nanos_now();
+v___x_2872_ = lean_io_mono_nanos_now_unobserved();
 v___x_2873_ = l_Lean_Core_instMonadOptionsCoreM_checkedOptions(v_a_2820_);
 v___x_2874_ = 0;
 v___x_2875_ = lean_alloc_ctor(0, 0, 4);
@@ -9009,7 +9009,7 @@ goto v___jp_2840_;
 else
 {
 lean_object* v___x_2897_; lean_object* v___x_2898_; uint8_t v___x_2899_; lean_object* v___x_2900_; lean_object* v___x_2901_; lean_object* v___x_2902_; lean_object* v___f_2903_; lean_object* v___x_2904_; lean_object* v___x_2905_; 
-v___x_2897_ = lean_io_get_num_heartbeats();
+v___x_2897_ = lean_io_get_num_heartbeats_unobserved();
 v___x_2898_ = l_Lean_Core_instMonadOptionsCoreM_checkedOptions(v_a_2820_);
 v___x_2899_ = 0;
 v___x_2900_ = lean_alloc_ctor(0, 0, 4);

@@ -13,6 +13,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+size_t lean_usize_add(size_t, size_t);
+size_t lean_usize_sub(size_t, size_t);
+uint8_t lean_usize_dec_lt(size_t, size_t);
 LEAN_EXPORT lean_object* l___private_Lean_CompactedRegion_0__Lean_CompactorSpec;
 lean_object* lean_compacted_region_free(lean_object*);
 LEAN_EXPORT lean_object* l_Lean_CompactedRegion_free___boxed(lean_object*, lean_object*);
@@ -20,6 +23,8 @@ lean_object* lean_compacted_region_save(lean_object*, lean_object*, lean_object*
 LEAN_EXPORT lean_object* l_Lean_CompactedRegion_save___boxed(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* lean_compacted_region_read(lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_Lean_CompactedRegion_read___boxed(lean_object*, lean_object*, lean_object*, lean_object*);
+LEAN_EXPORT uint8_t l_Lean_CompactedRegion_follows(lean_object*, lean_object*);
+LEAN_EXPORT lean_object* l_Lean_CompactedRegion_follows___boxed(lean_object*, lean_object*);
 static lean_object* _init_l___private_Lean_CompactedRegion_0__Lean_CompactorSpec(void){
 _start:
 {
@@ -57,6 +62,31 @@ v_res_33_ = lean_compacted_region_read(v_fname_30_, v_depRegions_31_);
 lean_dec_ref(v_depRegions_31_);
 lean_dec_ref(v_fname_30_);
 return v_res_33_;
+}
+}
+LEAN_EXPORT uint8_t l_Lean_CompactedRegion_follows(lean_object* v_region_34_, lean_object* v_prev_35_){
+_start:
+{
+size_t v_baseAddr_36_; size_t v_size_37_; size_t v_baseAddr_38_; size_t v___x_39_; size_t v___x_40_; size_t v___x_41_; uint8_t v___x_42_; 
+v_baseAddr_36_ = lean_ctor_get_usize(v_region_34_, 3);
+v_size_37_ = lean_ctor_get_usize(v_prev_35_, 2);
+v_baseAddr_38_ = lean_ctor_get_usize(v_prev_35_, 3);
+v___x_39_ = lean_usize_add(v_baseAddr_38_, v_size_37_);
+v___x_40_ = lean_usize_sub(v_baseAddr_36_, v___x_39_);
+v___x_41_ = ((size_t)65536ULL);
+v___x_42_ = lean_usize_dec_lt(v___x_40_, v___x_41_);
+return v___x_42_;
+}
+}
+LEAN_EXPORT lean_object* l_Lean_CompactedRegion_follows___boxed(lean_object* v_region_43_, lean_object* v_prev_44_){
+_start:
+{
+uint8_t v_res_45_; lean_object* v_r_46_; 
+v_res_45_ = l_Lean_CompactedRegion_follows(v_region_43_, v_prev_44_);
+lean_dec_ref(v_prev_44_);
+lean_dec_ref(v_region_43_);
+v_r_46_ = lean_box(v_res_45_);
+return v_r_46_;
 }
 }
 lean_object* runtime_initialize_Init_System_IO(uint8_t builtin);

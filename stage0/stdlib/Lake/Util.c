@@ -1,6 +1,6 @@
 // Lean compiler output
 // Module: Lake.Util
-// Imports: public import Lake.Util.Binder public import Lake.Util.Casing public import Lake.Util.Cli public import Lake.Util.Cycle public import Lake.Util.Date public import Lake.Util.EquipT public import Lake.Util.Error public import Lake.Util.EStateT public import Lake.Util.Exit public import Lake.Util.Family public import Lake.Util.FilePath public import Lake.Util.Git public import Lake.Util.IO public import Lake.Util.JsonObject public import Lake.Util.Lift public import Lake.Util.Lock public import Lake.Util.Log public import Lake.Util.MainM public import Lake.Util.Message public import Lake.Util.Name public import Lake.Util.NativeLib public import Lake.Util.Opaque public import Lake.Util.OrderedTagAttribute public import Lake.Util.OrdHashSet public import Lake.Util.Proc public import Lake.Util.RBArray public import Lake.Util.Reservoir public import Lake.Util.Store public import Lake.Util.StoreInsts public import Lake.Util.String public import Lake.Util.Task public import Lake.Util.Url public import Lake.Util.Version
+// Imports: public import Lake.Util.Binder public import Lake.Util.CacheToken public import Lake.Util.Casing public import Lake.Util.Cli public import Lake.Util.Cycle public import Lake.Util.Date public import Lake.Util.DPHashMap public import Lake.Util.EquipT public import Lake.Util.Error public import Lake.Util.EStateT public import Lake.Util.Exit public import Lake.Util.Family public import Lake.Util.FilePath public import Lake.Util.Git public import Lake.Util.IO public import Lake.Util.JsonObject public import Lake.Util.Lift public import Lake.Util.Lock public import Lake.Util.Log public import Lake.Util.MainM public import Lake.Util.Message public import Lake.Util.Name public import Lake.Util.NativeLib public import Lake.Util.Opaque public import Lake.Util.OrderedTagAttribute public import Lake.Util.OrdHashSet public import Lake.Util.Proc public import Lake.Util.RBArray public import Lake.Util.Reservoir public import Lake.Util.Sha256 public import Lake.Util.Store public import Lake.Util.StoreInsts public import Lake.Util.String public import Lake.Util.Task public import Lake.Util.Url public import Lake.Util.Version
 #include <lean/lean.h>
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -14,10 +14,12 @@
 extern "C" {
 #endif
 lean_object* runtime_initialize_Lake_Util_Binder(uint8_t builtin);
+lean_object* runtime_initialize_Lake_Util_CacheToken(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Casing(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Cli(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Cycle(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Date(uint8_t builtin);
+lean_object* runtime_initialize_Lake_Util_DPHashMap(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_EquipT(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Error(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_EStateT(uint8_t builtin);
@@ -40,6 +42,7 @@ lean_object* runtime_initialize_Lake_Util_OrdHashSet(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Proc(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_RBArray(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Reservoir(uint8_t builtin);
+lean_object* runtime_initialize_Lake_Util_Sha256(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_Store(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_StoreInsts(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Util_String(uint8_t builtin);
@@ -56,6 +59,9 @@ lean_initialize();
 res = runtime_initialize_Lake_Util_Binder(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
+res = runtime_initialize_Lake_Util_CacheToken(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_Casing(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
@@ -66,6 +72,9 @@ res = runtime_initialize_Lake_Util_Cycle(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_Date(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = runtime_initialize_Lake_Util_DPHashMap(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_EquipT(builtin);
@@ -134,6 +143,9 @@ lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_Reservoir(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
+res = runtime_initialize_Lake_Util_Sha256(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
 res = runtime_initialize_Lake_Util_Store(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
@@ -162,10 +174,12 @@ _G_meta_initialized = true;
 return lean_io_result_mk_ok(lean_box(0));
 }
 lean_object* initialize_Lake_Util_Binder(uint8_t builtin);
+lean_object* initialize_Lake_Util_CacheToken(uint8_t builtin);
 lean_object* initialize_Lake_Util_Casing(uint8_t builtin);
 lean_object* initialize_Lake_Util_Cli(uint8_t builtin);
 lean_object* initialize_Lake_Util_Cycle(uint8_t builtin);
 lean_object* initialize_Lake_Util_Date(uint8_t builtin);
+lean_object* initialize_Lake_Util_DPHashMap(uint8_t builtin);
 lean_object* initialize_Lake_Util_EquipT(uint8_t builtin);
 lean_object* initialize_Lake_Util_Error(uint8_t builtin);
 lean_object* initialize_Lake_Util_EStateT(uint8_t builtin);
@@ -188,6 +202,7 @@ lean_object* initialize_Lake_Util_OrdHashSet(uint8_t builtin);
 lean_object* initialize_Lake_Util_Proc(uint8_t builtin);
 lean_object* initialize_Lake_Util_RBArray(uint8_t builtin);
 lean_object* initialize_Lake_Util_Reservoir(uint8_t builtin);
+lean_object* initialize_Lake_Util_Sha256(uint8_t builtin);
 lean_object* initialize_Lake_Util_Store(uint8_t builtin);
 lean_object* initialize_Lake_Util_StoreInsts(uint8_t builtin);
 lean_object* initialize_Lake_Util_String(uint8_t builtin);
@@ -202,6 +217,9 @@ _G_initialized = true;
 res = initialize_Lake_Util_Binder(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
+res = initialize_Lake_Util_CacheToken(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
 res = initialize_Lake_Util_Casing(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
@@ -212,6 +230,9 @@ res = initialize_Lake_Util_Cycle(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Util_Date(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Lake_Util_DPHashMap(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Util_EquipT(builtin);
@@ -278,6 +299,9 @@ res = initialize_Lake_Util_RBArray(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Util_Reservoir(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Lake_Util_Sha256(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Util_Store(builtin);

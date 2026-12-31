@@ -593,7 +593,6 @@ _start:
 {
 uint8_t v_res_139_; lean_object* v_r_140_; 
 v_res_139_ = l___private_Lake_DSL_AttributesCore_0__Lake_initFn___lam__1_00___x40_Lake_DSL_AttributesCore_2501670873____hygCtx___hyg_2_(v_name_137_, v_x_138_);
-lean_dec(v_name_137_);
 v_r_140_ = lean_box(v_res_139_);
 return v_r_140_;
 }
@@ -1079,7 +1078,6 @@ _start:
 {
 uint8_t v_res_370_; lean_object* v_r_371_; 
 v_res_370_ = l___private_Lake_DSL_AttributesCore_0__Lake_initFn___lam__1_00___x40_Lake_DSL_AttributesCore_736500823____hygCtx___hyg_2_(v_name_368_, v_env_369_);
-lean_dec(v_name_368_);
 v_r_371_ = lean_box(v_res_370_);
 return v_r_371_;
 }
@@ -1235,12 +1233,14 @@ _start:
 {
 lean_object* v___x_428_; uint8_t v___x_429_; 
 v___x_428_ = l_Lake_scriptAttr;
+lean_inc(v_name_426_);
 lean_inc_ref(v_env_427_);
 v___x_429_ = l_Lake_OrderedTagAttribute_hasTag(v___x_428_, v_env_427_, v_name_426_);
 if (v___x_429_ == 0)
 {
 lean_object* v___x_430_; uint8_t v___x_431_; 
 v___x_430_ = l_Lake_leanExeAttr;
+lean_inc(v_name_426_);
 lean_inc_ref(v_env_427_);
 v___x_431_ = l_Lake_OrderedTagAttribute_hasTag(v___x_430_, v_env_427_, v_name_426_);
 if (v___x_431_ == 0)
@@ -1253,12 +1253,14 @@ return v___x_433_;
 else
 {
 lean_dec_ref(v_env_427_);
+lean_dec(v_name_426_);
 return v___x_431_;
 }
 }
 else
 {
 lean_dec_ref(v_env_427_);
+lean_dec(v_name_426_);
 return v___x_429_;
 }
 }
@@ -1268,7 +1270,6 @@ _start:
 {
 uint8_t v_res_436_; lean_object* v_r_437_; 
 v_res_436_ = l___private_Lake_DSL_AttributesCore_0__Lake_initFn___lam__1_00___x40_Lake_DSL_AttributesCore_3062214538____hygCtx___hyg_2_(v_name_434_, v_env_435_);
-lean_dec(v_name_434_);
 v_r_437_ = lean_box(v_res_436_);
 return v_r_437_;
 }
@@ -1424,6 +1425,7 @@ _start:
 {
 lean_object* v___x_494_; uint8_t v___x_495_; 
 v___x_494_ = l_Lake_scriptAttr;
+lean_inc(v_name_492_);
 lean_inc_ref(v_env_493_);
 v___x_495_ = l_Lake_OrderedTagAttribute_hasTag(v___x_494_, v_env_493_, v_name_492_);
 if (v___x_495_ == 0)
@@ -1436,6 +1438,7 @@ return v___x_497_;
 else
 {
 lean_dec_ref(v_env_493_);
+lean_dec(v_name_492_);
 return v___x_495_;
 }
 }
@@ -1445,7 +1448,6 @@ _start:
 {
 uint8_t v_res_500_; lean_object* v_r_501_; 
 v_res_500_ = l___private_Lake_DSL_AttributesCore_0__Lake_initFn___lam__1_00___x40_Lake_DSL_AttributesCore_587736814____hygCtx___hyg_2_(v_name_498_, v_env_499_);
-lean_dec(v_name_498_);
 v_r_501_ = lean_box(v_res_500_);
 return v_r_501_;
 }

@@ -1,6 +1,6 @@
 // Lean compiler output
 // Module: Lake.Config
-// Imports: public import Lake.Config.Artifact public import Lake.Config.Cache public import Lake.Config.ConfigDecl public import Lake.Config.ConfigTarget public import Lake.Config.Context public import Lake.Config.Defaults public import Lake.Config.Dependency public import Lake.Config.Dynlib public import Lake.Config.Env public import Lake.Config.ExternLib public import Lake.Config.ExternLibConfig public import Lake.Config.FacetConfig public import Lake.Config.Glob public import Lake.Config.InputFile public import Lake.Config.InputFileConfig public import Lake.Config.InstallPath public import Lake.Config.Kinds public import Lake.Config.LakeConfig public import Lake.Config.Lang public import Lake.Config.LeanConfig public import Lake.Config.LeanExe public import Lake.Config.LeanExeConfig public import Lake.Config.LeanLib public import Lake.Config.LeanLibConfig public import Lake.Config.MetaClasses public import Lake.Config.Module public import Lake.Config.Monad public import Lake.Config.Opaque public import Lake.Config.OutFormat public import Lake.Config.Package public import Lake.Config.Pattern public import Lake.Config.Script public import Lake.Config.TargetConfig public import Lake.Config.Workspace public import Lake.Config.WorkspaceConfig
+// Imports: public import Lake.Config.Artifact public import Lake.Config.Cache public import Lake.Config.ConfigDecl public import Lake.Config.ConfigTarget public import Lake.Config.Context public import Lake.Config.Defaults public import Lake.Config.Dependency public import Lake.Config.Dynlib public import Lake.Config.Env public import Lake.Config.ExternLib public import Lake.Config.ExternLibConfig public import Lake.Config.FacetConfig public import Lake.Config.Glob public import Lake.Config.InputFile public import Lake.Config.InputFileConfig public import Lake.Config.InstallPath public import Lake.Config.Kinds public import Lake.Config.LakeConfig public import Lake.Config.Lang public import Lake.Config.LeanConfig public import Lake.Config.LeanExe public import Lake.Config.LeanExeConfig public import Lake.Config.LeanLib public import Lake.Config.LeanLibConfig public import Lake.Config.MetaClasses public import Lake.Config.Module public import Lake.Config.Monad public import Lake.Config.Opaque public import Lake.Config.OutFormat public import Lake.Config.Package public import Lake.Config.Pattern public import Lake.Config.PushQueue public import Lake.Config.RemoteCache public import Lake.Config.Script public import Lake.Config.TargetConfig public import Lake.Config.Workspace public import Lake.Config.WorkspaceConfig
 #include <lean/lean.h>
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -44,6 +44,8 @@ lean_object* runtime_initialize_Lake_Config_Opaque(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Config_OutFormat(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Config_Package(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Config_Pattern(uint8_t builtin);
+lean_object* runtime_initialize_Lake_Config_PushQueue(uint8_t builtin);
+lean_object* runtime_initialize_Lake_Config_RemoteCache(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Config_Script(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Config_TargetConfig(uint8_t builtin);
 lean_object* runtime_initialize_Lake_Config_Workspace(uint8_t builtin);
@@ -148,6 +150,12 @@ lean_dec_ref(res);
 res = runtime_initialize_Lake_Config_Pattern(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
+res = runtime_initialize_Lake_Config_PushQueue(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = runtime_initialize_Lake_Config_RemoteCache(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
 res = runtime_initialize_Lake_Config_Script(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
@@ -200,6 +208,8 @@ lean_object* initialize_Lake_Config_Opaque(uint8_t builtin);
 lean_object* initialize_Lake_Config_OutFormat(uint8_t builtin);
 lean_object* initialize_Lake_Config_Package(uint8_t builtin);
 lean_object* initialize_Lake_Config_Pattern(uint8_t builtin);
+lean_object* initialize_Lake_Config_PushQueue(uint8_t builtin);
+lean_object* initialize_Lake_Config_RemoteCache(uint8_t builtin);
 lean_object* initialize_Lake_Config_Script(uint8_t builtin);
 lean_object* initialize_Lake_Config_TargetConfig(uint8_t builtin);
 lean_object* initialize_Lake_Config_Workspace(uint8_t builtin);
@@ -300,6 +310,12 @@ res = initialize_Lake_Config_Package(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Config_Pattern(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Lake_Config_PushQueue(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Lake_Config_RemoteCache(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_Config_Script(builtin);

@@ -259,7 +259,10 @@ object * object_compactor::copy_object(object * o, size_t sz) {
     void * mem = alloc(sz);
     memcpy(mem, o, sz);
     object * r = static_cast<object*>(mem);
-    lean_set_non_heap_header(r, sz, lean_ptr_tag(o), lean_ptr_other(o));
+    // Without mimalloc, a small object's size is the unaligned size it was allocated with (`lean_small_object_size`);
+    // record the 8-aligned size that `alloc` reserved and zero-filled, as builds with mimalloc do, which readers of
+    // compacted regions such as leantar require.
+    lean_set_non_heap_header(r, lean_align(sz, sizeof(void*)), lean_ptr_tag(o), lean_ptr_other(o));
     lean_assert(!lean_has_rc(r));
     lean_assert(lean_ptr_tag(r) == lean_ptr_tag(o));
     lean_assert(lean_ptr_other(r) == lean_ptr_other(o));

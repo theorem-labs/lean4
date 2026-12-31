@@ -54,10 +54,14 @@ endif
 
 ifeq "${USE_LAKE}" "ON"
 
-# build in parallel; without usage-cutoff data, which no build reads for toolchain modules (the Lean githash pins
-# them) and which would otherwise be loaded by every import of them
+# build in parallel; `LAKE_USAGE_CUTOFF=0` turns off the old usage cutoff of stage 0's Lake (`PREV_STAGE` for stage 1),
+# which still reads the switch; the Lake of this tree reads no such switch, so the setting does nothing for stage 2, and
+# the empty `LAKE_USAGE_KEEP` beside it says so to that Lake, which would warn of the old switch alone. That Lake then
+# keeps modules, and refuses a `LAKE_KEEP_ENTRIES=off` of the caller, so that is empty too.
+# The C compiler of this build (`LEAN_CC`, CMake's C compiler) is outside the previous stage's native-tool bundle, so a
+# Lake of this tree builds every C object on every build and logs why (`Lake.Internal.nativeReuse`)
 Init:
-	LEAN_GITHASH=${LAKE_LEAN_GITHASH} LAKE_USAGE_CUTOFF=0 ${PREV_STAGE}/bin/lake build -f ${CMAKE_BINARY_DIR}/lakefile.toml ${LEAN_EXTRA_LAKE_OPTS} $(LAKE_EXTRA_ARGS)
+	LEAN_GITHASH=${LAKE_LEAN_GITHASH} LAKE_USAGE_CUTOFF=0 LAKE_USAGE_KEEP= LAKE_KEEP_ENTRIES= ${PREV_STAGE}/bin/lake build -f ${CMAKE_BINARY_DIR}/lakefile.toml ${LEAN_EXTRA_LAKE_OPTS} $(LAKE_EXTRA_ARGS)
 
 Std Lean LeanExport Lake Leanc LeanChecker LeanIR: Init
 
@@ -144,10 +148,11 @@ ifeq "${CMAKE_SYSTEM_NAME}" "Windows"
 # can't use bundled llvm-ar before LLVM 16, https://github.com/llvm/llvm-project/issues/55023
 	ar dP ${LIB}/lean/diff.a @${LIB}/temp/diff.a.in
 	#"${CMAKE_AR}" tP ${LIB}/lean/diff.a
-# now again up to `Lean.Meta` and `Lean.Elab.Tactic.Conv`; the roots should be import-only modules
-# as they are not deleted from `diff.a` below and so end up in `leanshared` as well
+# now again up to `Lean.Meta`, `Lean.Elab.Tactic.Conv` and `Lean.Elab.PreDefinition.WF`; the roots
+# should be import-only modules as they are not deleted from `diff.a` below and so end up in
+# `leanshared` as well
 	$(LEANC_SH) -shared -o $(OUTLIB)/libleanshared_2$(SO) \
-	  ${LIB}/lean/../temp/Lean/Meta.*o.export ${LIB}/lean/../temp/Lean/Elab/Tactic/Conv.*o.export ${LIB}/lean/diff.a -Wl,--no-whole-archive -lleanshared_1 -lInit_shared -Wl,--out-implib,${LIB}/lean/libleanshared_2.dll.a ${LEANSHARED_LINKER_FLAGS} ${TOOLCHAIN_SHARED_LINKER_FLAGS} ${LEANC_OPTS} -Wl,-Map=${LIB}/temp/libleanshared_2.map
+	  ${LIB}/lean/../temp/Lean/Meta.*o.export ${LIB}/lean/../temp/Lean/Elab/Tactic/Conv.*o.export ${LIB}/lean/../temp/Lean/Elab/PreDefinition/WF.*o.export ${LIB}/lean/diff.a -Wl,--no-whole-archive -lleanshared_1 -lInit_shared -Wl,--out-implib,${LIB}/lean/libleanshared_2.dll.a ${LEANSHARED_LINKER_FLAGS} ${TOOLCHAIN_SHARED_LINKER_FLAGS} ${LEANC_OPTS} -Wl,-Map=${LIB}/temp/libleanshared_2.map
 	echo -n "$(OUTLIB)/libleanshared_2$(SO) symbols: "
 	nm $(OUTLIB)/libleanshared_2$(SO) --extern-only | wc -l
 	sed -En 's/.*\s(\S*\.o\.export):.*/\1/p' ${LIB}/temp/libleanshared_2.map > ${LIB}/temp/diff.a.in

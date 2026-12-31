@@ -43,6 +43,7 @@ functions, which have a (relatively) homogeneous ABI that we can use without run
 #include "runtime/io.h"
 #include "runtime/option_ref.h"
 #include "runtime/array_ref.h"
+#include "runtime/thread.h"
 #include "kernel/trace.h"
 #include "library/constants.h"
 #include "library/time_task.h"
@@ -51,6 +52,7 @@ functions, which have a (relatively) homogeneous ABI that we can use without run
 #include "util/nat.h"
 #include "util/option_declarations.h"
 #include "util/name_hash_map.h"
+#include "library/usage_flags.h"
 
 #ifndef LEAN_DEFAULT_INTERPRETER_PREFER_NATIVE
 #define LEAN_DEFAULT_INTERPRETER_PREFER_NATIVE true
@@ -202,6 +204,13 @@ extern "C" object * lean_usage_record_used(obj_arg n);
 /** \brief Record `n` as used by the module being elaborated, for its usage data (`Lean.recordUsedName`). */
 static void record_used(name const & n) {
     lean_dec(lean_usage_record_used(n.to_obj_arg()));
+}
+
+/** \brief Whether the names the interpreter resolves are recorded (`usage_flag_used`, `usage_flags.h`), so that
+`record_used` records: with a full recording and with the offer level, which needs them for the seal
+(`Lean.enableSealInputs`). Once on, it stays on, and a name recorded stays recorded (`Lean.usedNames`). */
+static inline bool usage_recording_on() {
+    return usage_on(usage_flag_used, memory_order_acquire);
 }
 
 extern "C" double lean_float_of_nat(lean_obj_arg a);
@@ -377,6 +386,9 @@ struct native_symbol_cache_entry {
     void * m_addr;
     // true iff we chose the boxed version of a function where the IR uses the unboxed version
     bool m_boxed;
+    // true once the function was recorded as used (`record_used`) while usage recording was on; in an interpreter's own
+    // cache, once that interpreter knows it was
+    bool m_recorded;
 };
 
 // Caches native symbol lookup successes _and_ failures; we assume no native code is loaded or
@@ -839,26 +851,52 @@ private:
        });
     }
 
-    /** \brief Return cached lookup result for given unmangled function name in the current binary. */
+    /** \brief Records `fn` as used (`record_used`), with usage recording on, and marks its process-wide cache entry
+    recorded, so that later interpreters skip the call: a name recorded stays recorded. Returns `true`. */
+    static bool note_used(name const & fn) {
+        record_used(fn);
+        std::unique_lock<std::shared_mutex> lock(*g_native_symbol_cache_mutex);
+        auto ne = g_native_symbol_cache->find(fn);
+        if (ne != g_native_symbol_cache->end()) ne->second.m_recorded = true;
+        return true;
+    }
+
+    /** \brief Caches `fn` with `native`, its entry in the process-wide cache, recording `fn` as used unless the entry
+    says it was: a process that ran the interpreter before it switched usage recording on, such as a test that runs
+    the frontend twice, already resolved `fn` then. */
+    const symbol_cache_entry& cache_known_symbol(name const & fn, native_symbol_cache_entry native) {
+        if (!native.m_recorded && usage_recording_on()) native.m_recorded = note_used(fn);
+        symbol_cache_entry e_new { get_decl(fn), native };
+        return m_symbol_cache.emplace(fn, std::move(e_new)).first->second;
+    }
+
+    /** \brief Return cached lookup result for given unmangled function name in the current binary. Every declaration
+    the interpreter resolves, a hit in either cache too, counts as used by the module being elaborated (`record_used`),
+    and through its digest everything that one calls. */
     const symbol_cache_entry& lookup_symbol(name const & fn) {
         auto e = m_symbol_cache.find(fn);
         if (e != m_symbol_cache.end()) {
+            native_symbol_cache_entry & native = e->second.m_native;
+            // resolved by this interpreter while usage recording was off
+            if (!native.m_recorded && usage_recording_on()) native.m_recorded = note_used(fn);
             return e->second;
         }
         std::shared_lock<std::shared_mutex> lock(*g_native_symbol_cache_mutex);
         auto ne = g_native_symbol_cache->find(fn);
         if (ne != g_native_symbol_cache->end()) {
-            symbol_cache_entry e_new { get_decl(fn), ne->second };
-            return m_symbol_cache.emplace(fn, std::move(e_new)).first->second;
+            native_symbol_cache_entry native = ne->second;
+            lock.unlock();
+            return cache_known_symbol(fn, native);
         }
         lock.unlock();
         std::unique_lock<std::shared_mutex> unique_lock(*g_native_symbol_cache_mutex);
         ne = g_native_symbol_cache->find(fn);
         if (ne != g_native_symbol_cache->end()) {
-            symbol_cache_entry e_new { get_decl(fn), ne->second };
-            return m_symbol_cache.emplace(fn, std::move(e_new)).first->second;
+            native_symbol_cache_entry native = ne->second;
+            unique_lock.unlock();
+            return cache_known_symbol(fn, native);
         }
-        symbol_cache_entry e_new { get_decl(fn), {nullptr, false} };
+        symbol_cache_entry e_new { get_decl(fn), {nullptr, false, false} };
         if (m_prefer_native || decl_tag(e_new.m_decl) == decl_kind::Extern || has_init_attribute(m_env, fn)) {
             string_ref mangled = get_symbol_stem(m_env, fn);
             string_ref boxed_mangled = mk_mangled_boxed_name(mangled);
@@ -879,10 +917,8 @@ private:
         }
         g_native_symbol_cache->insert({ fn, e_new.m_native });
         unique_lock.unlock();
-        // The first resolution of `fn` in this process (later interpreter instances find it in the global cache
-        // above): every declaration the interpreter runs, and through its digest everything that one calls,
-        // counts as used by the module being elaborated.
-        record_used(fn);
+        // the first resolution of `fn` in this process
+        if (usage_recording_on()) e_new.m_native.m_recorded = note_used(fn);
         return m_symbol_cache.emplace(fn, std::move(e_new)).first->second;
     }
 
@@ -906,7 +942,19 @@ private:
         if (o_entry != g_init_globals->end()) {
             // persistent, so no `inc` needed
             auto o = o_entry->second;
-            return type_is_scalar(t) ? unbox_t(o, t) : o;
+            value r = type_is_scalar(t) ? unbox_t(o, t) : o;
+            // `run_init` resolved `fn` (`lookup_symbol`), possibly before usage recording was switched on: this hit is a
+            // resolution too. Recorded once per interpreter, which then finds `fn` in its own cache. The cache entry is
+            // made with recording on or off, so that the interpreter's own work is the same either way.
+            if (usage_recording_on()) {
+                std::shared_lock<std::shared_mutex> lock(*g_native_symbol_cache_mutex);
+                auto ne = g_native_symbol_cache->find(fn);
+                bool recorded = ne != g_native_symbol_cache->end() && ne->second.m_recorded;
+                lock.unlock();
+                if (!recorded) note_used(fn);
+            }
+            m_constant_cache.insert({ fn, constant_cache_entry { type_is_scalar(t), r } });
+            return r;
         }
 
         const symbol_cache_entry& e = lookup_symbol(fn);

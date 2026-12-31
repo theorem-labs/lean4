@@ -3102,6 +3102,7 @@ lean_inc_ref(v_body_767_);
 lean_dec_ref_known(v_type_758_, 3);
 v_d_768_ = lean_expr_instantiate_rev(v_binderType_766_, v_xs_759_);
 lean_dec_ref(v_binderType_766_);
+lean_inc_ref(v_d_768_);
 v___x_769_ = l_Lean_isMarkedBorrowed(v_d_768_);
 v___x_770_ = l_Lean_Compiler_LCNF_mkAuxParam(v_pu_757_, v_d_768_, v___x_769_, v_a_761_, v_a_762_, v_a_763_, v_a_764_);
 if (lean_obj_tag(v___x_770_) == 0)
