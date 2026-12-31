@@ -455,17 +455,20 @@ def expectOneRead (failures : IO.Ref (Array String)) : IO Unit := do
     check failures (ruleOf v == Rule.io.label) s!"a decision after the checked file changed: io, got {ruleOf v}"
 
 /-- Decides a world with an entry, `A.olean` removed from disk, and the decision's held evidence for `A` set by `held`
-(per part) and `heldContrib`: the typed outcome's rule, and for a refusal the provider `A`. -/
+(per part) and `heldContrib` (from the SHA-256 of `A`'s record): the typed outcome's rule, and for a refusal the provider
+`A`. `after` is done to the file of that record once the build has read it. -/
 def expectHeld (failures : IO.Ref (Array String)) (what rule : String) (held : String → Option HeldPart)
-    (heldContrib : Option HeldPart := none) : IO Unit := do
+    (heldContrib : Option (Sha256 → HeldPart) := none) (after : FilePath → IO Unit := fun _ => pure ()) : IO Unit := do
   IO.FS.withTempDir fun dir => do
     let w ← mkWorld dir
     discard <| w.addEntry w.trace
+    let sha := sha256Bytes (← IO.FS.readBinFile (dir / "A.qcontrib"))
     IO.FS.removeFile (dir / "A.olean")
+    after (dir / "A.qcontrib")
     let adm := Admission.ofStart (← Lean.Toolchain.admitPinned w.spec.toolchainRoot (dir / "verified") IO.Process.output)
     let files : DecideFiles := {DecideFiles.disk with
       held := fun m part => if m == `A then held part else none
-      heldContrib := fun m => if m == `A then heldContrib else none}
+      heldContrib := fun m => if m == `A then heldContrib.map (· sha) else none}
     let (v, d) ← decide adm w.spec w.store (files := files)
     let reason := match v with | .keep _ => "" | .compile r => s!" ({r.render})"
     check failures (ruleOf v == rule && (rule == "keep" || d.provider == some `A))
@@ -1119,7 +1122,13 @@ def main : IO UInt32 := do
   expectHeld failures "a held part whose evidence conflicts" "binding" (olean (.conflict "selected twice"))
   expectHeld failures "a held part with its producer's digest" "keep" (olean (.service aOlean 7))
   expectHeld failures "a held part with another digest" "binding" (olean (.service (sha256Bytes "other".toUTF8) 5))
-  expectHeld failures "a held record with no evidence" "held-records" (fun _ => none) (some (.unavailable "no record"))
+  expectHeld failures "a held record with no evidence" "held-records" (fun _ => none) (some fun _ => .unavailable "no record")
+  let held := olean (.service aOlean 7)
+  expectHeld failures "a held record that is its producer's" "keep" held (some (.service · 1))
+  expectHeld failures "a held record with other bytes than its producer's" "binding" held (some fun _ => .service aOlean 7)
+  expectHeld failures "a held record that is not at its path" "held-records" held (some (.service · 1)) IO.FS.removeFile
+  expectHeld failures "a held record that is no record any more" "binding" held (some (.service · 1)) (IO.FS.writeFile · "x")
+  expectHeld failures "a record on disk that is not at its path" "binding" held none IO.FS.removeFile
   -- a plugin's or dynlib's record output is its shared library, not whichever output comes first
   let digest (c : Char) (size : Nat) := s!"{"".pushn c 64}/{size}"
   let output (d : String) := Json.mkObj [("executable", false), ("digest", d)]

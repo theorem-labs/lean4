@@ -551,10 +551,6 @@ public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref 
         {rule := .incompleteClosure, provider? := m,
          detail := s!"the toolchain has no contribution record of {m}, so no question about it can hold"}
       else {rule := .binding, provider? := m, detail := s!"importArts names no record of {m}"}
-    if let some sha256 := want? then
-      unless ← path.pathExists do
-        let detail := s!"the record {sha256.hex} of {m}, which its producer action output on the build service, is not at {path}"
-        refuseWith {rule := .heldRecords, provider? := m, detail}
     let load : DecideM LoadedContrib := if arts.origin? != some .toolchain then store.memo.loadContrib path else
       match spec.contribDigests.find? m with
       | some sha256 => store.memo.loadToolchain path sha256
@@ -566,7 +562,12 @@ public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref 
           let detail := s!"{path} is not the record {sha256.hex} that the producer action of {m} output"
           refuseWith {rule := .binding, provider? := m, detail}
       return loaded
-    | .error r => refuseWith {r with provider? := r.provider?.getD m}
+    | .error r =>
+      if let some sha256 := want? then
+        unless ← path.pathExists do
+          let detail := s!"the record {sha256.hex} of {m}, which its producer action output on the build service, is not at {path}"
+          refuseWith {rule := .heldRecords, provider? := m, detail}
+      refuseWith {r with provider? := r.provider?.getD m}
 
 /-- The roots of the file checks of `spec`'s entries in `store` (`ReadCheck.rooted` when an entry is written,
 `ReadCheck.check` when one is decided): the store's workspace, and the toolchain a compile would run on. -/
