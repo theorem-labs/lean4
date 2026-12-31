@@ -429,6 +429,18 @@ public def confirmMismatch (kept : CompileParts) (differs : Array String) (f1 f2
       else .nondeterministic differs
 
 /--
+The two fresh compiles that confirm a mismatch (`auditKept`), as a clean audit takes them: both, or why there are not two.
+A fresh compile that failed is no result. A compile that was killed (a memory limit, a full disk) fails too, and two such
+failures agree with each other, so taken as results they would confirm a mismatch that no compile made. The mismatch then
+waits for confirmation.
+-/
+public def freshPair (f1 f2 : Except String CompileParts) : Except String (CompileParts × CompileParts) :=
+  match f1, f2 with
+  | .ok a, .ok b => .ok (a, b)
+  | .error why, _ => .error s!"fresh compile 1 failed: {why}"
+  | _, .error why => .error s!"fresh compile 2 failed: {why}"
+
+/--
 The outcome of one module of the merge-queue sample's evidence: its kept entry's outputs `kept` against its two fresh
 compiles `f1` and `f2`. Only the parts of `auditedParts` that a fresh compile made are compared: one neither made
 (listed `null` or left out), such as the IR record of a module that postpones code generation, can be neither confirmed

@@ -78,6 +78,23 @@ def unstableAlone : CleanOutcome := confirmMismatch kept2 #["ilean"]
 #guard audited (.needsConfirmation #["olean"]) ==
   (#["usage audit: needs confirmation: B", "usage audit: 1 kept modules recompiled, 0 differ"], 3)
 
+-- the two fresh compiles of a mismatch (`freshPair`): one that failed (a killed compile, a full disk) is no result, so two
+-- failures, which agree with each other, confirm nothing: the mismatch waits for confirmation (exit 3) and says why
+def made2 : CompileParts := {identity := id0, parts := #[("olean", h 2)]}
+#guard (freshPair (.ok made2) (.ok made2)) matches .ok _
+#guard (freshPair (.error "killed") (.error "killed")) matches .error _
+#guard (freshPair (.ok made2) (.error "no space left on device")) matches .error _
+def failedTwice : IO (Array String × UInt32) := do
+  let ms ← auditKept #[("m", `B, kept)]
+    (fun _ => pure (.ok {identity := id0, parts := #[("olean", h 2), ("ir.qcontrib", h 5)]}))
+    (some fun _ => pure (freshPair (.error "killed") (.error "killed"))) among
+  return (CleanCounts.lines (CleanCounts.of ms) ms, (CleanCounts.of ms).exitCode)
+#eval show IO Unit from do
+  let r ← failedTwice
+  unless r == (#["usage audit: needs confirmation: B: fresh compile 1 failed: killed",
+      "usage audit: 1 kept modules recompiled, 0 differ"], 3) do
+    throw <| IO.userError s!"two failed fresh compiles: {r}"
+
 -- a kept module that could not be compared, beside one that is the same: UNKNOWN, exit 2, no pass (it may be a wrong
 -- keep the audit did not see); beside a confirmed one, the confirmed one decides (exit 1)
 def auditedTwo (b c : CleanOutcome) : Array String × UInt32 :=
