@@ -76,11 +76,14 @@ return) may reuse its output: when each one is bound by the step's trace.
 - A file of the admitted toolchain's native-tool bundle (`ToolchainTraces.bundle`) is bound by the toolchain's traces,
   whatever it is: admission checked it against the manifest, with every file of the toolchain that it can run or load.
 - A machine-code program outside the bundle (`isMachineCodeProgram`; an image's `clang-21` that `LEAN_CC` names) is bound
-  by its identity, which holds what it runs and loads and what it reads outside the toolchain and the workspace: the
-  bytes of the driver, of every program it runs and plugin it loads, and of every shared library the loader resolves for
-  each of them, the driver's effective commands (`-###`), the files of every include directory the compiler searches
-  (`searchDirsHash`), and the start files and libraries a link reads (`linkInputsHash`). So such a step replays, and a
-  no-change build runs no compiler and no linker.
+  by its identity, which holds what it runs and loads and, of what it reads outside the toolchain and the workspace, what
+  the driver's commands name: the bytes of the driver, of every program it runs and plugin it loads, and of every shared
+  library the loader resolves for each program (not for a plugin), the driver's effective commands (`-###`), the files of
+  every include directory the compiler searches (`searchDirsHash`), and a link's start files and each library that a
+  `-l` finds in the `-L` directories of the linker's command (`linkInputsHash`). A library that the linker finds in its
+  own search directories alone (`ld --verbose` lists them as `SEARCH_DIR`; `/usr/local/lib` is one, which Debian's gcc
+  does not pass as `-L`) is not held, nor are the libraries a plugin loads: the README lists both under "Files No Native
+  Key Holds". So such a step replays, and a no-change build runs no compiler and no linker.
 - Any other file outside the bundle, a script (a wrapper), is not bound: Lake cannot tell which programs it runs, and one
   that changes the output need not show in the `-###` output that the script passes on. Such a step refuses reuse and logs
   why: its output is always built (`buildArtifactUnlessUpToDate` with `reuse := false`), in every package and every build.
