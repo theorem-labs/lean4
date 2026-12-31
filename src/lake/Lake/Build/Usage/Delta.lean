@@ -252,15 +252,25 @@ public def Store.readList (s : Store) (h : Sha256) : IO (Except String StoredLis
 /-- Puts the record of each workspace module of closure `c` into the store, once per build (`Memo.stored`): an entry of
 a compile that `c` was the closure of names them, and a later decision reads those that are no longer a module's. A record
 that is there already is written again only if a collection marked it (`Lake.Usage.collect`), which would else delete it
-once its mark is old enough. Fails where a record's file is not the one the closure was read from. -/
-public def Store.putRecords (s : Store) (c : Closure) : IO Unit := do
+once its mark is old enough. A record's file that cannot be read, or whose bytes are not the ones the closure took it for,
+goes to `changed` (by default a failure), before any of its bytes are put: a store entry
+(`Lake.Module.recordEntry`) then has no entry, and the store is not taken for one that cannot be written. -/
+public def Store.putRecords (s : Store) (c : Closure)
+    (changed : String → IO Unit := fun what => throw <| IO.userError what) : IO Unit := do
   for cm in c.modules do
     if cm.origin == .toolchain then continue
     let sha := cm.loaded.sha256
     if (← s.memo.stored.get).contains sha.hex then continue
     if !(← (s.casPath sha).pathExists) || (← (s.markPath sha).pathExists) then
-      let put ← s.putFile cm.loaded.path
-      unless put == sha do throw <| IO.userError s!"{cm.loaded.path} has SHA-256 {put}, not {sha}"
+      let bytes ← match ← (IO.FS.readBinFile cm.loaded.path).toBaseIO with
+        | .ok bytes => pure bytes
+        | .error e =>
+          changed s!"{cm.loaded.path} ({e})"
+          return
+      if sha256Bytes bytes != sha then
+        changed s!"{cm.loaded.path} has SHA-256 {sha256Bytes bytes}, not {sha}"
+        return
+      discard <| s.putBytes bytes
     s.memo.stored.modify (·.insert sha.hex)
 
 /-! ## Whole records -/

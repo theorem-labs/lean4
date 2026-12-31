@@ -585,6 +585,27 @@ public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref 
           refuseWith {rule := .heldRecords, provider? := m, detail}
       refuseWith {r with provider? := r.provider?.getD m}
 
+/-- `contribSource` for a self-check that binds no files (`SelfCheck.run` without `bindFiles`), which a store entry runs
+for each module of its compile's closure: a workspace module's record is the one its producer recorded
+(`CompileSpec.contribDigests`), with the header that the build decoded from those bytes (`Memo.heads`), so the entry
+makes no `stat` of it. The closure check requires that record (`checkClosure`), and without `bindFiles` it takes the
+parts on the same ground, that no build takes a module's outputs, or restores any, with other bytes than its trace's.
+A toolchain module, a module whose record the build holds no header of, and one whose record the compile is handed by
+service digest that is not that one, are loaded as `contribSource` loads them. -/
+public def producedContribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref (Option Reason))
+    (files : DecideFiles := .disk) : ContribSource :=
+  let disk := contribSource spec store failure files
+  fun m => do
+    let some arts := spec.setup.importArts.find? m | disk m
+    if arts.origin? == some .toolchain then return ← disk m
+    let (some path, some sha256) := (arts.contrib?, spec.contribDigests.find? m) | disk m
+    match files.heldContrib m with
+    | none => pure ()
+    | some (.service held _) => unless held == sha256 do return ← disk m
+    | some _ => return ← disk m
+    let some head := (← store.memo.heads.get).find? sha256.hex | disk m
+    return {head, sha256, path}
+
 /-- The roots of the file checks of `spec`'s entries in `store` (`ReadCheck.rooted` when an entry is written,
 `ReadCheck.check` when one is decided): the store's workspace, and the toolchain a compile would run on. -/
 public def Store.readRoots (store : Store) (spec : CompileSpec) : ReadRoots :=

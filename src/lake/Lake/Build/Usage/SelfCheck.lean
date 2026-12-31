@@ -18,7 +18,11 @@ What a compile must show before its entry is written (`SelfCheck.run`), so that 
   the build knows without reading one again: a module's trace holds the hashes of its outputs and of its record, all of
   one compile; no build takes the module's outputs, or restores any, with other bytes than its trace's
   (`Module.outputsAtRest`, `Module.unchangedOutputs?`); and a compile that opened another file than the one Lake hashed
-  for the import has a read record that is not known (`ReadVerdict.checkImports`), so it gets no entry.
+  for the import has a read record that is not known (`ReadVerdict.checkImports`), so it gets no entry. On the same
+  ground a workspace module's record is the one its producer recorded, with the header the build decoded from those
+  bytes, and no file of it is looked at again (`producedContribSource`): a record that is gone, or has other bytes,
+  when the entry puts it into the store costs that entry (`Store.putRecords`), and every decision that could keep a
+  module by the entry reads the records again.
   `LAKE_USAGE_SELF_CHECK=1` (`UsageContext.selfCheck`), for tests, reads them: it hashes each part of the closure's
   workspace modules, and compares each toolchain module's files with the admitted manifest. The decision of a module
   that has an entry always does. A fault is a
@@ -170,9 +174,10 @@ The self-check of a fresh compile of `spec` that wrote the key record `asked`, h
 a decision is (`admission`); with `bindFiles`, the closure's parts too, their digests from `files` (`checkClosure`). A
 toolchain that is not admitted, a closure or a loaded library whose records do not bind, a load that the setup does not
 name and an item that no digest vouches for are reasons not to write the entry (`.error`). The answers of `trace?` are
-compared. Without `bindFiles`, the check goes over the modules that `Closure.telling?` names, and looks at the record of a
-library's module once a build (`checkNatives`). `delta` can ask for its comparison with the check that looks at every
-module (`SelfCheck.compareForms`).
+compared. Without `bindFiles`, the check goes over the modules that `Closure.telling?` names, takes each workspace
+module's record by the SHA-256 its producer recorded (`producedContribSource`), and looks at the record of a library's
+module once a build (`checkNatives`). `delta` can ask for its comparison with the check that looks at every module
+(`SelfCheck.compareForms`).
 -/
 public def SelfCheck.run (admission : Except (FilePath × String) Admission) (spec : CompileSpec) (store : Store)
     (asked : Asked) (checks : Array ReadCheck) (searchLoads : Array Name) (trace? : Option Trace := none)
@@ -183,7 +188,8 @@ public def SelfCheck.run (admission : Except (FilePath × String) Admission) (sp
   let failure ← IO.mkRef none
   let seen ← IO.mkRef ({} : Std.HashMap Name LoadedContrib)
   let contrib (spec : CompileSpec) : ContribSource :=
-    ContribSource.once (contribSource spec store failure files) seen
+    ContribSource.once (if bindFiles then contribSource spec store failure files
+      else producedContribSource spec store failure files) seen
   let (spec, closure) ← match ← (spec.closure store.memo adm.root adm.exact? contrib).toBaseIO with
     | .ok r => pure r
     | .error e => return .error ((← failure.get).getD {rule := .binding, detail := toString e})

@@ -5248,8 +5248,9 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
         let some h := Sha256.ofHex? out.digest.hash
           | throw <| IO.userError s!"invalid service digest for {mod.name}.{part}"
         return (part, some h)
-    -- a later decision reads the records that the list names and that are no longer a module's
-    store.putRecords closure
+    -- a later decision reads the records that the list names and that are no longer a module's; a closure record that is
+    -- gone or has other bytes than its producer wrote costs this entry, as an output of the module's own would
+    store.putRecords closure (changed := changed)
     return {
       module := mod.name, identity := Lake.Usage.compileIdentity spec, closure := ← store.putList list
       keys := ← store.putBytes bytes, contrib := ← putChecked "qcontrib" qcontrib.toString cbytes

@@ -4,10 +4,10 @@ source ../common.sh
 ./clean.sh
 
 # A compile's store entry runs behind its module's job (`Module.writeEntryBehind`): its importers do not wait for it, the
-# build's end does, and an output replaced before it runs costs that one entry and no more. A, B and C are `prelude`
-# files that import no toolchain module (B imports A), so their compiles pass the self-check and write entries. Each row
-# has a store (`LAKE_CACHE_DIR`) and a build directory of its own. With `LAKE_TEST_HOLD_ENTRY`, the entry of a module
-# whose `hold/<module>.hold` exists waits for `hold/<module>.go`.
+# build's end does, and an output replaced before it runs costs that one entry and no more. A, B, C and D are `prelude`
+# files that import no toolchain module (B and D import A), so their compiles pass the self-check and write entries.
+# Each row has a store (`LAKE_CACHE_DIR`) and a build directory of its own. With `LAKE_TEST_HOLD_ENTRY`, the entry of a
+# module whose `hold/<module>.hold` exists waits for `hold/<module>.go`.
 #   written     A plain build: A and B have entries when it ends.
 #   behind      A's entry is held until 2 s after it started: B's `.olean` is older than the release (`behind-importer`),
 #               and the build's end waits for A's entry (`behind-entry`). Red where the entry runs in A's job (B waits
@@ -17,12 +17,14 @@ source ../common.sh
 #               its job took.
 #   contrib     As `rewritten` for A's contribution record, in a build of A and C: A has no entry, C has one. Red where
 #               the entry does not check the record against the SHA-256 its job took.
+#   closure-changed, closure-gone  A's record changes or goes while B's entry waits, after D's entry read it: see
+#               `closure_row`.
 #   kill        Lake is killed while A's entry is held: no entry of A, and the next build (B edited) succeeds, says nothing
 #               of the store, and leaves only whole entries, B's among them.
 #   failed      A's entry fails (its hold cannot write `hold/A.held`, a directory): the build succeeds, prints no error,
 #               warns once that A has no store entry, and B has one. Red where an entry's error is logged as an error.
 # A store that cannot be written at all: `usageStoreUnwritable`. The service route: `remoteExecEntryBehind`.
-copy_to_work lakefile.toml A.lean B.lean C.lean
+copy_to_work lakefile.toml A.lean B.lean C.lean D.lean
 W=$PWD
 export LAKE_TEST_HOLD_ENTRY="$W/hold"
 FAILED=()
@@ -111,6 +113,39 @@ wait "$releaser" || :
 check contrib-A "$(entry_of A)" none
 check contrib-C "$(entry_of C)" entry
 check contrib-store "$(said contrib 'usage store cannot be written')" 0
+
+# A store entry takes each closure module's record by the SHA-256 that the module's job recorded, with the header that
+# the build decoded from those bytes, and makes no `stat` of the record (`producedContribSource`). D imports A too.
+# A's and B's entries are held; D's entry reads A's record, as the first entry of the build to need it, and puts it into
+# the store. Then A's record is changed (`closure-changed`) or removed (`closure-gone`), and A and B are let go. A's own
+# entry finds its record not the one its job hashed: no entry. B's entry binds A's record as A's job wrote it, which the
+# store holds: B has an entry, and the build says nothing of the store. The next build of B succeeds, says nothing of
+# the store, and leaves B's `.olean` with the first build's bytes: what reads the entry reads A's record again. Red
+# where B's entry looks at A's file again (no entry for B), and where a record that changed or is gone fails the next
+# build or is taken for a store that cannot be written.
+closure_row() {  # closure_row ROW EDIT: EDIT changes A's record, given its path
+  local row=$1 edit=$2 releaser
+  fresh "$row"
+  touch hold/A.hold hold/B.hold
+  (await_file hold/A.held && await_file hold/B.held &&
+    await_file "$(usage_store)/cas/$(sha256sum .lake/build/lib/lean/A.qcontrib | cut -d' ' -f1)" &&
+    "$edit" .lake/build/lib/lean/A.qcontrib && touch hold/A.go hold/B.go) &
+  releaser=$!
+  check "$row-rc" "$(build "$row" B D)" 0
+  wait "$releaser" || :
+  check "$row-A" "$(entry_of A)" none
+  check "$row-B" "$(entry_of B)" entry
+  check "$row-D" "$(entry_of D)" entry
+  check "$row-store" "$(said "$row" 'usage store cannot be written')" 0
+  cp .lake/build/lib/lean/B.olean "$row.B.olean"
+  rm -f hold/*.hold
+  check "$row-next-rc" "$(build "$row-next" B)" 0
+  check "$row-next-store" "$(said "$row-next" 'usage store cannot be written')" 0
+  check "$row-next-B" "$(cmp -s .lake/build/lib/lean/B.olean "$row.B.olean" && echo same || echo differs)" same
+}
+append_byte() { printf x >> "$1"; }
+closure_row closure-changed append_byte
+closure_row closure-gone rm
 
 fresh kill
 touch hold/A.hold
