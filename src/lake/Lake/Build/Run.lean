@@ -569,6 +569,8 @@ def mkBuildContext
   if let (some note, none) := (note?, first?) then discard <| (IO.eprintln s!"warning: {note}").toBaseIO
   if ws.lakeEnv.usageKeepOff then
     discard <| (IO.eprintln "LAKE_USAGE_KEEP=off: this build keeps no module").toBaseIO
+  if ws.lakeEnv.usageEntriesOff then
+    discard <| (IO.eprintln "LAKE_KEEP_ENTRIES=off: this build writes no entry that a later build could keep").toBaseIO
   return {
     opaqueWs := ws
     toBuildConfig := {cfg with

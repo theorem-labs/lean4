@@ -135,10 +135,17 @@ public structure Env where
   /--
   Whether the builds of this Lake keep no module (`LAKE_USAGE_KEEP=off`): a stale module that has stored compiles is
   compared with none of them and compiles, with the rule `keep-off` (`Module.usageDecision`). A module whose trace is up to date is replayed as always,
-  and no store's control (`ctl/cutoff`) changes. A result of the build service leaves no entry in the usage store
-  (`Module.noteServiceRecords`); a local compile leaves one as always.
+  and no store's control (`ctl/cutoff`) changes. The build's results leave their entries in the usage store as always, so
+  that a later build can keep them.
   -/
   usageKeepOff : Bool := false
+  /--
+  Whether the builds of this Lake write no entry to the usage store (`LAKE_KEEP_ENTRIES=off`), neither for a result of
+  the build service (`Module.noteServiceRecords`) nor for a local compile (`Module.buildLean`): for a build whose store
+  no later build reads, e.g., a grade in a machine of its own. Only with `usageKeepOff`; `Env.compute` refuses it alone.
+  No key and no compile's environment has it.
+  -/
+  usageEntriesOff : Bool := false
   /--
   Whether Lake gives the workspaces of one user on one mount one shared artifact cache when `LAKE_CACHE_DIR` is unset
   (i.e., `LAKE_CACHE_PER_MOUNT`, off unless set to a true value; see `Lake.mountCache?`).
@@ -460,6 +467,7 @@ public def compute
     unless (← untrustedWarned.modifyGet fun warned => (warned, true)) do
       discard <| (IO.eprintln s!"warning: Lake's usage-store defaults are off: {why}").toBaseIO
   setDefaultTokenScript settings.tokenScript?
+  let usageKeepOff ← computeUsageKeepOff
   addCacheDirs userHome? toolchain {
     lake, lean, elan?,
     pkgUrlMap := ← computePkgUrlMap
@@ -470,7 +478,8 @@ public def compute
     leanEnv := ← computeLeanEnv
     verifyRetrace := ((← IO.getEnv "LAKE_RETRACE_VERIFY").bind envToBool?).getD false
     traceRetrace := ((← IO.getEnv "LAKE_RETRACE_TRACE").bind envToBool?).getD false
-    usageKeepOff := ← computeUsageKeepOff
+    usageKeepOff
+    usageEntriesOff := ← computeUsageEntriesOff usageKeepOff
     lakeConfig? := settings.lakeConfig?
     lakeConfigBytes? := settings.lakeConfigBytes?
     cacheKey? := (← IO.getEnv "LAKE_CACHE_KEY").map (·.trimAscii.copy)
@@ -549,6 +558,17 @@ where
     | "" => return false
     | "off" => return true
     | v => throw s!"'LAKE_USAGE_KEEP' must be off, or empty or unset for a build that keeps modules, got '{v}'"
+  computeUsageEntriesOff (keepOff : Bool) : EIO String Bool := do
+    match (← IO.getEnv "LAKE_KEEP_ENTRIES").getD "" with
+    | "" => return false
+    | "off" =>
+      -- A build that keeps modules reads the entries of the builds before it. One of the two settings is then a mistake,
+      -- and Lake cannot tell which: to write no entry would make later builds compile more, and nothing would say why.
+      unless keepOff do
+        throw "'LAKE_KEEP_ENTRIES' is off, but this Lake keeps modules, which needs the entries of earlier builds; set \
+          LAKE_USAGE_KEEP=off too if no later build reads this build's entries, else unset LAKE_KEEP_ENTRIES"
+      return true
+    | v => throw s!"'LAKE_KEEP_ENTRIES' must be off, or empty or unset for a build that writes its entries, got '{v}'"
   computeLeanEnv : EIO String (Array (String × String)) := do
     let some names ← IO.getEnv "LAKE_LEAN_ENV" | return #[]
     let names := (names.splitOn ",").toArray.map (·.trimAscii.copy) |>.filter (!·.isEmpty)

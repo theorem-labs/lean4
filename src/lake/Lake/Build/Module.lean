@@ -5784,7 +5784,7 @@ def Module.buildLean
       -- The entry runs behind the job, once the outputs are published (`Module.writeEntryBehind`, `Module.localEntry`)
       let entry? : Option (JobM Unit) ← match spec? with
         | some spec =>
-          if records && questions && keyed then
+          if records && questions && keyed && !(← getLakeEnv).usageEntriesOff then
             let parts := outputs.filter (Lake.Usage.outputParts.contains ·.2.1)
             some <$> mod.localEntry spec (parts.map fun (file, ext, _) => (ext, file))
               (parts.map fun (_, ext, hash, _) => (ext, hash)) staged ((← getLog).takeFrom logPos)
@@ -6060,10 +6060,11 @@ materialized output (`served`) is here and holds the bytes the service's digest 
 the service did not certify. The entry runs behind the job (`Module.writeEntryBehind`), with the key record, the question
 trace and the times as bytes read here, and the output parts that are here; it checks the bytes of each file it saves
 against the service's digest, so the files are hashed there and only where an entry can be written: a compile that
-records no questions (`ModulePreSetup.recordsQuestions`) hashes none. A build that keeps no module (`LAKE_USAGE_KEEP=off`)
-writes no entry here: it would not use the entry itself, and the entry's self-check asks for the records of all modules
-that the module imports, however indirectly. Used by the module's own service compile
-(`Module.buildRemote`) and by its promotion (`Module.promoteUnder`), whose outputs replace the module's.
+records no questions (`ModulePreSetup.recordsQuestions`) hashes none. With `LAKE_KEEP_ENTRIES=off` it writes no entry,
+which saves the entry's self-check: that asks for the records of all modules that the module imports, however indirectly.
+`LAKE_USAGE_KEEP=off` alone does not: the build itself keeps no module, but a later one can keep these. Used by the
+module's own service compile (`Module.buildRemote`) and by its promotion (`Module.promoteUnder`), whose outputs replace
+the module's.
 -/
 def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
     (entry? : Option (Recordable × Lake.Usage.CompileSpec)) (verdict : ReadVerdict) (log : Log) (served : Array (RemoteExec.Digest × FilePath)) (arts : ModuleOutputArtifacts)
@@ -6079,7 +6080,7 @@ def Module.noteServiceRecords (mod : Module) (presetup : ModulePreSetup)
   else if contribSha?.isNone || !(← mod.qkeysFile.pathExists) then
     if presetup.recordsQuestions || contribSha?.isNone then
       logVerbose s!"{mod.name}: no store entry: the service returned no key record or contribution record"
-  else if (← getLakeEnv).usageKeepOff then
+  else if (← getLakeEnv).usageEntriesOff then
     pure ()
   else if let some (_, spec) := entry? then
     -- Taken here, under the caller's hold of the module's publication lock: the key record, which is removed below, the
