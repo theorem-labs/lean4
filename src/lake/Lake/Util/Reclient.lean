@@ -116,7 +116,7 @@ def proxyRuns (proxy : FilePath) : BaseIO Bool := do
 /-- Asks the proxy of `proxy` to end, and waits for nothing. -/
 def endProxy (proxy : FilePath) : IO Unit := do
   if let some pid ← proxyPid? proxy then
-    discard <| runProgram "sh" #["-c", "kill -TERM \"$1\"", "sh", pid]
+    discard <| runProgram "/bin/sh" #["-c", "kill -TERM \"$1\"", "sh", pid]
 
 /-- Whether the proxy of `proxy` ever answered a call. If its start failed, it never does: it answers each call with the
 error of its start. -/
@@ -196,7 +196,7 @@ place counts, or if the variable is `own`: then this command has a proxy of its 
 must count. A default place that does not count costs every command a proxy's start, so the command says it. -/
 def proxyBase? (cfg : ReclientConfig) : IO (Option (FilePath × String)) := do
   if cfg.proxyDir?.any (·.toString == "own") then return none
-  let out ← runProgram "sh"
+  let out ← runProgram "/bin/sh"
     #["-c", proxyBaseScript, "sh", (cfg.proxyDir?.map (·.toString)).getD "", toString maxProxyBaseBytes]
   let mut why := out.stderr.trimAscii.copy
   if let [dir, namespaces, wrong, _] := out.stdout.splitOn "\n" then
