@@ -186,6 +186,7 @@ for g in ${selected//,/ }; do
   fi
 done
 echo "groups: $passed passed, $skipped with their Go-test rows skipped$([ "$failed" = 0 ] || echo ', at least one failed')"
-# Where no group passed and one skipped, no group may have run a row: ctest's skip, not a pass
-if [ "$failed" = 0 ] && [ "$passed" = 0 ] && [ "$skipped" -gt 0 ]; then exit 77; fi
+# A group whose Go-test rows were skipped did not run all its rows, so the test did not run whole: where no group
+# failed, that is ctest's skip (SKIP_RETURN_CODE 77), not a pass. A failed group fails the test, whatever others skipped
+if [ "$failed" = 0 ] && [ "$skipped" -gt 0 ]; then exit 77; fi
 exit "$failed"
