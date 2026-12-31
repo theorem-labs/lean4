@@ -9,7 +9,9 @@ source ../common.sh
 # For each edit made between the two builds (none, one that no importer uses, one that T.B uses):
 #   - `lake build --no-build` exits 3 and changes no output;
 #   - `lake build` makes every output of a clean build and prints T.B's message once;
-#   - a fresh tree on the cache that both used gets the same outputs.
+#   - a fresh tree on the cache that both used: each output that `lake query --no-build` names has a clean build's bytes,
+#     and the tree holds no output with other bytes. A fresh tree that Lake fills from its cache can keep an output in
+#     the cache and name it there (only what a build of it needs is restored), so the tree alone is not compared.
 # Then `lake query` gives a reader this toolchain's file from a tree that only the release built, and the release builds
 # the first trees and fresh ones again, with its own outputs.
 REF=${C_SOURCE_REFERENCE_SYSROOT:-}
@@ -74,6 +76,25 @@ hash_in() {  # hash_in OUTPUTS FILE: the hash of the output whose path ends with
   awk -v f="/$2" 'length($2) > length(f) && substr($2, length($2) - length(f) + 1) == f {print $1}' <<< "$1"
 }
 
+# named TREE CACHE OUTPUTS: one line for each module and kind: `ok` when the file that this Lake names without building
+# (`lake query --no-build`) has the bytes of OUTPUTS, else what it names or found
+named() {
+  local mod ext file got
+  for mod in A B C; do
+    for ext in olean ilean c; do
+      file=$(this "$1" "$2" query --no-build "+T.$mod:$ext" | tail -n 1)
+      if [ -f "$file" ]; then got=$(sha256sum < "$file" | cut -d ' ' -f 1); else got="no file: ${file:-nothing named}"; fi
+      if [ "$got" = "$(hash_in "$3" "T/$mod.$ext")" ]; then echo "T.$mod:$ext ok"; else echo "T.$mod:$ext $got"; fi
+    done
+  done
+}
+all_named=$(for mod in A B C; do for ext in olean ilean c; do echo "T.$mod:$ext ok"; done; done)
+
+# stray TREE OUTPUTS: each output in TREE's build directory whose bytes are not those of OUTPUTS
+stray() {
+  grep -vxF -f <(printf '%s\n' "$2") <(outputs "$1") || true
+}
+
 declare -A clean clean_release
 for edit in none unused used; do
   files "$W/clean-$edit" "$edit"
@@ -106,7 +127,9 @@ for edit in none unused used; do
   files "$W/fresh-$edit" "$edit"
   status=0; this "$W/fresh-$edit" "$cache" build || status=$?
   is "$status" 0 "$edit: a fresh tree on the cache that both used"
-  is "$(outputs "$W/fresh-$edit")" "${clean[$edit]}" "$edit: with the outputs of a clean build"
+  is "$(named "$W/fresh-$edit" "$cache" "${clean[$edit]}")" "$all_named" \
+    "$edit: each output that Lake names has a clean build's bytes"
+  is "$(stray "$W/fresh-$edit" "${clean[$edit]}")" "" "$edit: and the tree holds no output with other bytes"
 done
 
 files "$W/reader" none
