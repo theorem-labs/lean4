@@ -653,7 +653,11 @@ def build_inputs(root, args):
     and the stamp (device, inode, size, modification and status-change times in nanoseconds) of every toolchain file but
     the `.verified` file, which admission writes, of the `--readback-lean` program, and of the source the readback takes
     for each toolchain module with every place it looks before it (`readback`)."""
-    # No isRacy guard: what this build writes last is a new inode (write_atomic); all else predates step 5's rehash.
+    # No isRacy guard. Each write of this build comes before the stamps that end it (each a new inode, `write_atomic`), so
+    # for those writes the stamps hold the bytes that step 5 read. A write by another process does not: one after step
+    # 5's rehash and before those stamps, or one in place in the same timestamp tick as those stamps that keeps the size,
+    # leaves stamps that match bytes that no step read, and the next build skips steps 2 to 5. No other process may write
+    # the toolchain while a build runs.
     def stamp(path):
         try:
             st = os.stat(path)
