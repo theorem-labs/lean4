@@ -63,5 +63,6 @@ test_cmd_eq "1bc" cat .lake/packages/dep/.lake/build/c.txt
 # verify the hash has been cleared
 test_exp ! -f .lake/packages/dep/b.txt.hash
 test_run build dep
-# verify a rebuild occurred based on the new `b.txt`
+# verify a rebuild occurred based on the new `b.txt`. That no old hash of `b.txt` is used is shown by the check above
+# alone: the commits hold no trace, so this build makes `b.txt` again and writes its hash anew
 test_cmd_eq "2bc" cat .lake/packages/dep/.lake/build/c.txt
