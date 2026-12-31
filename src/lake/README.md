@@ -998,16 +998,21 @@ source-build `LAKE_HOME`. `LAKE_RECLIENT_TEST_BIN_DIR` instead supplies already-
 For an independently linked local Lake, `LAKE_HOME` points to its source build directory
 holding `.lake/build/lib`; the runner defaults it to `tests/lake`.
 
-One test is a route-lake check: `TestRouteLakeStockReferenceReplay` replays, with the Lake under
-test, what the stock release with the same compiler left on the service, which only a Lake-only
-release has. Its inputs are `C_SOURCE_REFERENCE_SYSROOT` (that release's root),
+One test is a route-lake check: `TestRouteLakeStockReferenceReplay`. The stock release with the same
+compiler, which only a Lake-only release has, builds a small tree on the test's service through
+reclient. Then the Lake under test, run from its own root, must take over what the stock left: in
+the stock's work tree and in a new checkout it sends no module action and leaves the stock's bytes;
+after an edit that a module does not read, it keeps that module; after a change of a value that the
+module reads, it compiles it; and against a service that holds nothing, it sends the stock's own
+actions. Its inputs are `C_SOURCE_REFERENCE_SYSROOT` (that release's root),
 `C_SOURCE_REFERENCE_LAKE` (its `bin/lake`), and the pins `C_SOURCE_REFERENCE_LEAN_GITHASH`,
 `C_SOURCE_REFERENCE_LEAN_SHA256` and `C_SOURCE_REFERENCE_LIBLAKE_SHA256`. With none of them set,
 the runner and the test report the check as not applicable: a compiler release has no stock
 release with its compiler. With any of them set, the test runs and fails on a missing one. The
-test drives the stock Lake through the protocol-1 bridge (`fake_lean_remote.py`). A stock Lake
-that uses reclient, as r27.2's does, takes no such bridge, so r27.2 cannot be the reference of
-this test.
+stock Lake runs with its own root as `LEAN_SYSROOT`, and every build names that root as the
+service's (`LAKE_REMOTE_EXEC_SYSROOT`), as the build service's toolchain entry does. A stock Lake
+given another root's `LEAN_SYSROOT` probes the `lean` of one root with the libraries of the other,
+so it pins another runtime, and every one of its actions differs from those of the Lake under test.
 
 | Result | Meaning |
 | --- | --- |
