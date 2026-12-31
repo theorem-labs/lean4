@@ -3393,6 +3393,9 @@ These will come *after* any other arguments.
 
 If `plugin := true`, the resulting `Dynlib` will be marked as a Lean plugin.
 This means it is expected to have a `initialize_<libName>` symbol.
+
+The library's key holds Lean's trace (`addLeanTrace`) beside the native link's (`addNativeLinkTrace`), as the keys of
+Lean's own links do: a library that links Lean's (`-lleanshared`) links again when the compiler changes.
 -/
 public def buildSharedLibSync
   (libName : String) (libFile : FilePath)
@@ -3406,6 +3409,9 @@ public def buildSharedLibSync
   addCcEnvTrace
   let linkArgs := (← mkLinkArgs linkObjs linkLibs linkDeps) ++ args
   addNativeLinkTrace
+  -- the files of `lib/lean` that the compiler's digest covers (`libleanshared`, `libInit_shared`) are in Lean's trace,
+  -- not in the native link's
+  addLeanTrace
   let tools ← addLinkerTrace linker (#["-shared"] ++ args) (← getLean) (← getLeanInstall).sysroot
   let macosxDeploymentTarget? :=
     macosxDeploymentTarget? <|> (← getMacOSXDeploymentTarget?)
