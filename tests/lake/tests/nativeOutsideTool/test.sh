@@ -130,6 +130,33 @@ case "$(uname -s)/$(uname -m)" in
   *) echo "SKIPPED row nolist: ld-nolist is a loader of Linux on x86-64 or AArch64" ;;
 esac
 
+# A machine-code compiler that names the system's loader (`PT_INTERP`) and needs no shared library, as a Go launcher
+# built with CGO_ENABLED=0 -buildmode=pie does (`nolibs.c`, which runs REAL_CC): glibc's loader lists it as
+# `statically linked`, an answer that names no library, so Lake identifies it, and a no-change build runs no native
+# step. The premise: the listing says just that, and the compiler compiles a file when Lake does not run it.
+echo "--- compiler: a dynamic program that needs no library"
+case "$(uname -s)/$(uname -m)" in
+  Linux/x86_64 | Linux/aarch64)
+    d="$W/nolibs"; mkdir -p "$d/bin"
+    "$HCC" -O1 -nostdlib -fPIE -pie -fno-stack-protector -DTARGET="\"$REAL_CC\"" -o "$d/bin/cc" "$W/../nolibs.c"
+    listing=$(LD_TRACE_LOADED_OBJECTS=1 "$d/bin/cc" 2>&1 || :)
+    [ "$(printf '%s' "$listing" | tr -d '[:space:]')" = staticallylinked ] ||
+      { echo "FAILURE: UNKNOWN: the loader's listing of nolibs is not 'statically linked': $listing"; exit 1; }
+    printf 'int f(void) { return 1; }\n' > "$d/f.c"
+    "$d/bin/cc" -c "$d/f.c" -o "$d/f.o" || { echo "FAILURE: the compiler nolibs does not compile"; exit 1; }
+    test_exp -s "$d/f.o"
+    cp -r "$W/t" "$d/t" && rm -rf "$d/t/.lake"
+    (
+      cd "$d/t"
+      export LEAN_CC="$d/bin/cc"
+      n=$(native nolibs); echo "nolibs: $n"; test_exp "$n" -ge 2
+      no_match_text 'always built' nolibs.out
+      test_cmd_eq 0 native nolibs-noop
+    )
+    ;;
+  *) echo "SKIPPED row nolibs: nolibs is a program of Linux on x86-64 or AArch64" ;;
+esac
+
 # A script as the compiler: it runs its child, a script that runs REAL_CC. The child's change adds a byte to
 # each object, which no output of the script shows, so only a build of every native step on every build is right.
 echo "--- compiler: a script"
