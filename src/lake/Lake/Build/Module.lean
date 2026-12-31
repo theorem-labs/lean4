@@ -4802,7 +4802,8 @@ identity (`Module.usageSpec`). Neither has an identity (`Lake.Usage.refuseUniden
 build service, `pin?` is the runtime the build pinned for its compiles there, so that a keep takes only an entry of that
 runtime. On both routes a keep takes only an entry whose compile read no file that this build would not hand it
 (`handedDecideFiles`). An entry whose service outputs were lost is not kept (`heldEntryRetired`), and neither is one of a
-`module` file over a marked module that its compile does not load (`Lake.Usage.checkBelow`). It writes nothing.
+`module` file over a marked module that its compile does not load (`Lake.Usage.checkBelow`). A build that keeps no module
+(`LAKE_USAGE_KEEP=off`) reads no entry: a module that has one compiles by rule `keep-off`. It writes nothing.
 -/
 def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Option ServiceRuntimePin := none) :
     JobM (Option Lake.Usage.CompileSpec × Lake.Usage.Verdict × Lake.Usage.DecisionRecord × Lake.Usage.DeltaOut) := do
@@ -4820,8 +4821,18 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
   let head ← match ← mod.usageSpec presetup (mod.setupHead presetup) (pin? := pin?) with
     | .ok head => pure head
     | .error e => return ← noIdentity e
-  if let .ok #[] ← store.lookup (Lake.Usage.compileIdentity head) then
+  let entries ← store.lookup (Lake.Usage.compileIdentity head)
+  let keepOff := (← getLakeEnv).usageKeepOff
+  if keepOff || entries matches .ok #[] then
     let (verdict, record) ← Lake.Usage.decide admission head store (entries? := some #[])
+    let offReason? : Option Lake.Usage.Reason := match verdict, entries with
+      | .compile {rule := .noEntry, ..}, .ok names => if names.isEmpty then none else some {
+          rule := .keepOff
+          detail := s!"LAKE_USAGE_KEEP is off, so its stored compiles ({names.size}) are not compared"}
+      | .compile {rule := .noEntry, ..}, .error e => some {rule := .storeUnreadable, detail := e}
+      | _, _ => none
+    if let some reason := offReason? then
+      return (none, .compile reason, {record with rule := some reason.rule}, {})
     return (none, verdict, record, {})
   let setup ← mkModuleSetup mod presetup
   let spec ← match ← mod.usageSpec presetup setup (pin? := pin?) with
@@ -4834,9 +4845,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
     (out? := some out)
   if let .keep name := verdict then
     let refused? : Option Lake.Usage.Reason ← do
-      if (← getLakeEnv).usageKeepOff then
-        pure <| some {rule := .keepOff, detail := s!"usage entry {name.hex} would be kept, but LAKE_USAGE_KEEP is off"}
-      else if ← heldEntryRetired (some name) then pure <| some (retiredHeldEntryReason name)
+      if ← heldEntryRetired (some name) then pure <| some (retiredHeldEntryReason name)
       else if !presetup.isModule then pure none
       else if let .ok adm := admission then
         let ws ← getWorkspace

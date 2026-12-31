@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The two ways a build keeps no module without a change to any store's control: `LAKE_USAGE_KEEP=off`, and a decision
-# file (`LAKE_USAGE_DECISIONS`) that cannot be opened. In both, a module that the decision would keep compiles, one whose
-# trace is up to date is replayed, `ctl/cutoff` stays as it is, and the next build without the setting keeps again. Any
-# other value of `LAKE_USAGE_KEEP` but an empty one stops Lake. `LAKE_USAGE_CUTOFF`, which releases up to r25 read, keeps
-# nothing from being kept, and Lake says so. Verdicts are read from the decision records, except in the build that can
-# write none.
+# The two ways a build keeps no module without a change to any store's control: `LAKE_USAGE_KEEP=off`, which compares no
+# module with its stored compiles, and a decision file (`LAKE_USAGE_DECISIONS`) that cannot be opened. In both, a module
+# that has a stored compile which holds compiles, one whose trace is up to date is replayed, `ctl/cutoff` stays as it is,
+# and the next build without the setting keeps again. Any other value of `LAKE_USAGE_KEEP` but an empty one stops Lake.
+# `LAKE_USAGE_CUTOFF`, which releases up to r25 read, keeps nothing from being kept, and Lake says so. Verdicts are read
+# from the decision records, except in the build that can write none.
 source ../common.sh
 here=$(pwd)
 work=$here/work
@@ -97,6 +97,19 @@ grep -qF 'LAKE_USAGE_KEEP=off: this build keeps no module' "$work/off.out" && ok
 same_control off
 (cd "$ws" && LAKE_USAGE_KEEP=off "$LAKE" explain B) > "$work/explain.out" 2>&1 || fail "explain: $(cat "$work/explain.out")"
 grep -q '^Compiling B: keep-off' "$work/explain.out" && ok "explain: keep-off" || fail "explain: $(cat "$work/explain.out")"
+
+## Off: nothing is compared. `LAKE_USAGE_DELTA_COUNTS` gets a line for each module whose stored compiles a build compared:
+## none with the switch. Its control is the same change without it, after which B, C and D are compared and kept.
+allow_plants "$ws"
+counted() { if [ -e "$work/$1.counts" ]; then grep -cE $'^[BCD]\t' "$work/$1.counts" || true; else echo 0; fi; }
+edit_a u2b
+build off_counts LAKE_USAGE_KEEP=off LAKE_USAGE_DELTA_COUNTS="$work/off_counts.counts" || fail "off_counts: $(cat "$work/off_counts.out")"
+compiled off_counts keep-off B C D
+edit_a u2c
+build on_counts LAKE_USAGE_DELTA_COUNTS="$work/on_counts.counts" || fail "on_counts: $(cat "$work/on_counts.out")"
+kept on_counts B C D
+[ "$(counted on_counts)" = 3 ] && ok "on_counts: B, C and D were compared" || fail "on_counts: UNKNOWN: $(cat "$work/on_counts.counts")"
+[ "$(counted off_counts)" = 0 ] && ok "off_counts: nothing was compared" || fail "off_counts: $(cat "$work/off_counts.counts")"
 
 ## The next builds without it: nothing is stale, and after another change the decision keeps again.
 build after || fail "after: $(cat "$work/after.out")"

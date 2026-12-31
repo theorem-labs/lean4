@@ -133,8 +133,8 @@ public structure Env where
   /-- Log retrace CPU, snapshot CPU and closed-summary coverage (`LAKE_RETRACE_TRACE`). -/
   traceRetrace : Bool := false
   /--
-  Whether the builds of this Lake keep no module (`LAKE_USAGE_KEEP=off`): a stale module that the decision would keep
-  compiles, with the rule `keep-off` (`Module.usageDecision`). A module whose trace is up to date is replayed as always,
+  Whether the builds of this Lake keep no module (`LAKE_USAGE_KEEP=off`): a stale module that has stored compiles is
+  compared with none of them and compiles, with the rule `keep-off` (`Module.usageDecision`). A module whose trace is up to date is replayed as always,
   and no store's control (`ctl/cutoff`) changes. A result of the build service leaves no entry in the usage store
   (`Module.noteServiceRecords`); a local compile leaves one as always.
   -/
