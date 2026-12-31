@@ -2163,8 +2163,19 @@ rk_files() {
   uf_w T.lean 'import T.B' 'import T.C'
 }
 rk_new_tree() { rm -rf .lake; }
+# rk_make_probe: makes the file. Tests that read the toolchain's directory of programs must not run then: ctest keeps them
+# apart by a lock (RESOURCE_LOCK), which tests/CMakeLists.txt gives to slices by their numbers and names in
+# TOOLCHAIN_BIN_LOCK. A slice that ctest runs without it fails here. Outside ctest the variable is unset.
+rk_make_probe() {
+  if [ "${TOOLCHAIN_BIN_LOCK:-}" = none ]; then
+    uf_fail "slice ${SLICE:-?} of ${SLICES:-?} makes $rk_probe without the lock that keeps the readers of that directory" \
+      "away: give this slice the lock in tests/CMakeLists.txt"
+    return 1
+  fi
+  : > "$rk_probe"
+}
 rk_appears_s0() { rm -f "$rk_probe"; rk_files 1; }
-rk_appears_s1() { rk_new_tree; : > "$rk_probe"; }
+rk_appears_s1() { rk_new_tree; rk_make_probe; }
 rk_appears_check() { uf_expect T.B compile io; }
 rk_appears_obs=T.B
 # Twin: the file is still absent, so the new tree has T.B from the cache, with no decision. T.C changed, and decides.
@@ -2180,7 +2191,7 @@ rk_archive_only() {
   LAKE_CACHE_DIR="$UF_CACHE" "$LAKE" cache add "$UF_OUT.map" >> "$UF_OUT.pack.log" 2>&1 || { cat "$UF_OUT.pack.log"; return 1; }
   rk_new_tree
 }
-rk_archive_s1() { rk_archive_only && : > "$rk_probe"; }
+rk_archive_s1() { rk_archive_only && rk_make_probe; }
 rk_archive_check() { uf_expect T.B compile io; }
 rk_archive_obs=T.B
 rk_archive_twin_s0() { rk_appears_s0; }
