@@ -312,27 +312,52 @@ JOBS=${MATRIX_JOBS:-$((CPUS / ${SLICES:-1}))}
 
 # shared_toolchains: one pair of whole-toolchain copies (`serve-toolchain`, `native-toolchain`) for every slice of a
 # ctest run, under `$MATRIX_DIR/work-toolchains/<key>`, made once. It sets TOOLCHAINS to the directory that holds the
-# pair, and SHARED_TC_KEY and SHARED_TC_USER for `release_toolchains`. <key> is a digest of the toolchain's identity
-# (the sysroot, its `lean`, its compiler-digest) and the copy recipe (the tested `lake`, `toolchain.sh`), so a copy a
-# build with another toolchain left is never reused. The pair is made under a `mkdir` lock (portable; `flock` is absent
-# on macOS) into a scratch directory beside the target and published with one `mv` on the same filesystem (atomic), so a
-# slice running at the same time sees no copy or the whole one, never a half-made one. Each slice adds a file to
-# `<key>/users` under the lock; `release_toolchains` removes it and, when none is left, the pair.
-shared_toolchains() {
-  source "$REMOTE_FIXTURES/toolchain.sh"
-  local root=$MATRIX_DIR/work-toolchains sysroot id key lock tmp made waited=0
-  mkdir -p "$root"
-  sysroot=$(lean --print-prefix)
-  # what the copies hold (the sysroot, its `lean`, its compiler digest) and how they are made (the tested `lake`,
-  # `toolchain.sh`): a copy made of anything else has another key and is never taken for this one
-  id=$(
-    norm_path "$(realpath -- "$sysroot" 2> /dev/null || echo "$sysroot")"
-    sha256_of "$sysroot/bin/lean"
-    if [ -f "$sysroot/lib/lean/compiler-digest" ]; then sha256_of "$sysroot/lib/lean/compiler-digest"; else echo none; fi
+# pair, and SHARED_TC_KEY and SHARED_TC_USER for `release_toolchains`. <key> is a digest of what the pair is made of
+# (`toolchains_key`), so a copy that a build with another toolchain left is never reused. The pair is made under a
+# `mkdir` lock (portable; `flock` is absent on macOS) into a scratch directory beside the target and published with one
+# `mv` on the same filesystem (atomic), so a slice running at the same time sees no copy or the whole one, never a
+# half-made one. Each slice adds a file to `<key>/users` under the lock; `release_toolchains` removes it and, when none
+# is left, the pair.
+
+# toolchains_key SYSROOT: the digest of all that `toolchain` copies: the names and bytes of `bin/lean`, of the tested
+# `lake` and of every file under `lib/lean`, and `toolchain.sh` itself. (What it links stays the sysroot's own file.) No
+# digest that the toolchain holds of itself stands in for the bytes: `compiler-digest` leaves Lake out, `bin/lake` is a
+# small program that loads `libLake_shared`, and the manifest that lists that library is as old as the build that wrote it
+toolchains_key() {
+  local -a sha=(sha256sum)
+  command -v sha256sum > /dev/null || sha=(shasum -a 256)
+  {
+    norm_path "$(realpath -- "$1" 2> /dev/null || echo "$1")"
+    sha256_of "$1/bin/lean"
     sha256_of "$(command -v "$LAKE")"
     sha256_of "$REMOTE_FIXTURES/toolchain.sh"
-  )
-  key=$(printf '%s\n' "$id" | { sha256sum 2> /dev/null || shasum -a 256; } | cut -d' ' -f1)
+    (cd "$1/lib/lean" && find -L . -type f ! -name compiler-digest.verified -print0 | xargs -0 "${sha[@]}") |
+      LC_ALL=C sort -k 2
+  } | "${sha[@]}" | cut -d' ' -f1
+}
+# drop_claims DIR [CLAIM]: with DIR's lock held, removes the CLAIM and those of slices that ended without
+# `release_toolchains` (an early exit, ctest's time limit), and DIR when no claim is left
+drop_claims() {
+  local claim
+  if [ -n "${2:-}" ]; then rm -f "$1/users/$2"; fi
+  for claim in "$1"/users/*; do
+    kill -0 "${claim##*.}" 2> /dev/null || rm -f "$claim"
+  done
+  if [ -z "$(ls -A "$1/users" 2> /dev/null)" ]; then rm -rf "$1"; fi
+}
+shared_toolchains() {
+  source "$REMOTE_FIXTURES/toolchain.sh"
+  local root=$MATRIX_DIR/work-toolchains sysroot key lock made dir waited=0
+  mkdir -p "$root"
+  sysroot=$(lean --print-prefix)
+  key=$(toolchains_key "$sysroot")
+  # A failed run's copies of another toolchain, which no slice would take again
+  for dir in "$root"/*/; do
+    dir=${dir%/} lock=$root/.lock.${dir##*/}
+    if [ "${dir##*/}" = "$key" ] || [ ! -d "$dir" ] || ! mkdir "$lock" 2> /dev/null; then continue; fi
+    drop_claims "$dir"
+    rmdir "$lock"
+  done
   TOOLCHAINS=$root/$key
   lock=$root/.lock.$key
   until mkdir "$lock" 2> /dev/null; do
@@ -345,18 +370,20 @@ shared_toolchains() {
       return 1
     fi
   done
-  # The lock goes whatever happens, so that a failed copy does not stop the slices waiting for it
-  trap 'rmdir "$lock" 2> /dev/null || true' EXIT
+  # The lock goes whatever happens, so that a failed copy does not stop the slices waiting for it, and so does the part
+  # of a copy that is there. An EXIT trap runs when this function has ended: it sees none of its `local` variables
+  SHARED_TC_LOCK=$lock SHARED_TC_TMP=''
+  trap 'rm -rf "$SHARED_TC_TMP"; rmdir "$SHARED_TC_LOCK" 2> /dev/null || true' EXIT
   if [ ! -f "$TOOLCHAINS/.ready" ]; then
     # made in a scratch directory beside the target and renamed into place (the same file system): a slice killed
     # while it copies leaves `.tmp.*` and publishes nothing, and `.ready` is in the copy before the rename
-    tmp=$(mktemp -d "$root/.tmp.XXXXXX")
+    SHARED_TC_TMP=$(mktemp -d "$root/.tmp.XXXXXX")
     made=$SECONDS
-    toolchain "$tmp/serve-toolchain"
-    toolchain "$tmp/native-toolchain"
-    touch "$tmp/.ready"
+    toolchain "$SHARED_TC_TMP/serve-toolchain"
+    toolchain "$SHARED_TC_TMP/native-toolchain"
+    touch "$SHARED_TC_TMP/.ready"
     rm -rf "$TOOLCHAINS"
-    mv "$tmp" "$TOOLCHAINS"
+    mv "$SHARED_TC_TMP" "$TOOLCHAINS"
     # one slice of a run says `made`, the others `took`: what the sharing saves is in that difference
     echo "shared toolchains: made $TOOLCHAINS in $((SECONDS - made)) s"
   else
@@ -370,7 +397,8 @@ shared_toolchains() {
   trap - EXIT
 }
 # release_toolchains: this slice drops its claim on the shared pair; the last slice out removes it. Called before the
-# final status, not from an EXIT trap, because `stop_mock` clears the EXIT trap and one set here would not survive it.
+# final status, not from an EXIT trap, because `stop_mock` clears the EXIT trap and one set here would not survive it. A
+# slice that ends before that leaves its claim to the next slice that drops one (`drop_claims`).
 release_toolchains() {
   [ -n "${SHARED_TC_KEY:-}" ] || return 0
   local root=$MATRIX_DIR/work-toolchains waited=0
@@ -380,8 +408,7 @@ release_toolchains() {
     waited=$((waited + 1))
     [ "$waited" -le 1500 ] || return 0
   done
-  rm -f "$dir/users/$SHARED_TC_USER"
-  if [ -z "$(ls -A "$dir/users" 2> /dev/null)" ]; then rm -rf "$dir"; fi
+  drop_claims "$dir" "$SHARED_TC_USER"
   rmdir "$lock"
 }
 
