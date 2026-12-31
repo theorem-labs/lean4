@@ -314,7 +314,7 @@ public def auditUnknownOnError (audit : String) (json : Bool) (report? : Option 
 def SampledModule.line (m : SampledModule) : String :=
   let said := match m.outcome with
     | .same => s!"audit: {m.module}: same"
-    | .confirmed ps => s!"audit: {m.module}: confirmed: {", ".intercalate ps.toList}"
+    | .confirmed ps us => s!"audit: {m.module}: confirmed: {", ".intercalate ps.toList}{unstableSuffix us}"
     | .messagesConfirmed => s!"audit: {m.module}: {messagesAlone}; {messagesWrong}"
     | .nondeterministic ps => s!"audit: {m.module}: nondeterministic: {", ".intercalate ps.toList}; {dependsOn}"
     | .unconfirmed ps why _ => s!"audit: {m.module}: {differenceLeft}: {", ".intercalate ps.toList}; {why}"
@@ -324,7 +324,7 @@ def SampledModule.line (m : SampledModule) : String :=
   let said := match m.messagesNotCompared? with
     | some why => s!"{said}; its messages were not compared: {why}"
     | none => said
-  let said := if m.onService && (m.outcome matches .confirmed _ | .messagesConfirmed) then s!"{said}; {anotherNode}" else said
+  let said := if m.onService && (m.outcome matches .confirmed .. | .messagesConfirmed) then s!"{said}; {anotherNode}" else said
   if m.retired then s!"{said}; Lake retired its store entry after the build service lost an output of it" else said
 
 /-- A keep that a sample can take: its decision, and its module when the workspace still has it. -/
@@ -451,7 +451,7 @@ def SampleRun.sample (r : SampleRun) (compared : IO.Ref (Array SamplePick)) (b :
   unless r.json do ms.forM fun m => IO.println m.line
   if counts.confirmed > 0 then
     let confirmed := ms.filterMap fun m => match m.outcome with
-      | .confirmed ps => some s!"{m.module} ({", ".intercalate ps.toList})"
+      | .confirmed ps us => some s!"{m.module} ({", ".intercalate ps.toList}{unstableSuffix us})"
       | _ => none
     let reason := s!"sampled audit: {confirmed.size} kept module(s) differ from two fresh compiles that agree: \
       {", ".intercalate confirmed.toList}"
@@ -468,7 +468,7 @@ def SampleRun.sample (r : SampleRun) (compared : IO.Ref (Array SamplePick)) (b :
       unless r.json do IO.println s!"usage control: not written: {e}"
       code? := some 5
   for m in ms do
-    if m.outcome matches .confirmed _ | .messagesConfirmed | .nondeterministic _ | .unconfirmed .. then
+    if m.outcome matches .confirmed .. | .messagesConfirmed | .nondeterministic _ | .unconfirmed .. then
       r.emit <| m.toJson.mergeObj (Json.mkObj [("seed", toJson r.seed), ("control", control?.getD .null)])
   for p in (← picked.get) do
     if ms.any fun m => m.module == p.module && m.outcome.compared then compared.modify (·.push p)
@@ -522,20 +522,21 @@ reported, and the next in that order takes its place. A sample that cannot compa
   one starts, it stops its compile and reports `interrupted`, never a pass.
 When a sampled module's fresh compile differs from the keep's entry, two more fresh compiles say what the difference is
 (`auditBound`), one from the same copies and one in the module's own place, with its inputs checked before and after:
-- they agree with each other and differ from the entry: confirmed, which disables the store's cutoff (`disableControl`: one
-  generation later, so every keep before it compiles again);
+- they agree with each other on a file and differ there from the entry: confirmed, which disables the store's cutoff
+  (`disableControl`: one generation later, so every keep before it compiles again). The parts on which they differ from
+  each other are named beside it (`SampleOutcome.ofThree`): a part that is another one in every compile hides no wrong file;
 - the same, where the messages alone differ (what the keep replays, and what the compiles printed): confirmed on messages alone,
   the cutoff stays on, and the module is named, since a module that prints a date or a time looks the same as a wrong keep. No
   sample passes with one;
-- they differ from each other: nondeterministic, the cutoff stays on, and the module is named: its result depends on where it
-  is compiled or on something its record does not name;
+- they differ from each other and confirm no file: nondeterministic, the cutoff stays on, and the module is named: its result
+  depends on where it is compiled or on something its record does not name;
 - one gives no result, a build starts, or an input changed: the difference is not confirmed. The sample is `UNKNOWN`, no other
   module takes this one's place, and its line and the JSON keep the difference.
 
 A compile that failed is a result only when Lean rejected the source. A keep whose messages cannot be read is compared on its
 files alone, and named (`messagesNotCompared`). A module that prints a clock or the path it runs in is nondeterministic.
 
-Prints one line per audited module (`audit: <M>: same | confirmed: <parts> | confirmed on messages alone; <why> |
+Prints one line per audited module (`audit: <M>: same | confirmed: <parts>[; nondeterministic: <parts>] | confirmed on messages alone; <why> |
 nondeterministic: <parts>; <why> | difference found, not confirmed: <parts>; <why> | not comparable: <why> | stale: <why> | interrupted: <why>`) and `usage audit: <N> kept
 modules recompiled, <D> differ, <S> stale, <X> not comparable` (`<D>` counts the modules whose files differ), or for an `UNKNOWN` sample `usage audit: UNKNOWN: compared <N> of <T> kept
 modules (<S> stale, <X> not comparable, <D> differ)` (`usage audit: UNKNOWN: <why>` when it could not sample), or with
@@ -762,10 +763,13 @@ confirmed wrong keep turns the cutoff off whatever else changed meanwhile).
   the command exits 3. The parts compared are `auditedParts`. Every manifest must be of `SHA`.
 Each `M` is a manifest file or a shared store's manifest URL; with `--audit-run ID --target URL|DIR --staging URL|DIR`,
 `M` is the builder whose manifest of `SHA` the staging store holds, and the audit writes its record `ctl/audits/ID` in
-the target store (`AuditRecord`, created once). Exits: 0 nothing confirmed; 1 confirmed, and the cutoff is off now; 2
-`UNKNOWN`, nothing compared; 3 mismatches wait for confirmation; 4 a record of the run is there already; 5 confirmed,
-but the disable was not written (the control moved, could not be read, or the store refused); 6 with `--audit-run`,
-nothing confirmed but no record written (`usage audit: no record: <why>`).
+the target store (`AuditRecord`, created once). The parts on which the two fresh compiles agree decide first
+(`confirmMismatch`): a part on which they differ from each other is named beside a confirmed mismatch and hides no wrong
+part. Exits: 0 nothing confirmed and nothing nondeterministic; 1 confirmed, and the cutoff is off now; 2 `UNKNOWN`,
+nothing compared; 3 mismatches wait for confirmation; 4 a record of the run is there already; 5 confirmed, but the
+disable was not written (the control moved, could not be read, or the store refused); 6 nothing confirmed and a module
+nondeterministic (its keep neither confirmed nor cleared, so the audit does not pass), or with `--audit-run`, nothing
+confirmed but no record written (`usage audit: no record: <why>`).
 -/
 public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Option String) (json : Bool)
     (lakeMode? : Option CleanLakeMode) : IO UInt32 := do
@@ -1007,15 +1011,7 @@ public def auditIngestCli (sel : StoreSelection) (args : CliArgs) (commit? : Opt
     | .ok names => unless names.contains name do
         return ← notComparable s!"the store's index of {identity} does not name entry {name}"
     | .error e => return ← notComparable s!"the store's index of {identity}: {e}"
-    -- only the parts a fresh compile made are compared; one neither made (listed `null` or left out), such as the IR
-    -- record of a module that postpones code generation, can be neither confirmed nor cleared
-    let made := auditedParts.filter fun p => f1.any (fun (q, d?) => q == p && d?.isSome) ||
-      f2.any (fun (q, d?) => q == p && d?.isSome)
-    let d12 := partsDiffering made f1 f2
-    let dk := partsDiffering made entry.outputs f1
-    let outcome : CleanOutcome :=
-      if made.isEmpty then .notComparable "its fresh compiles made no part"
-      else if !d12.isEmpty then .nondeterministic d12 else if !dk.isEmpty then .confirmed dk else .same
+    let outcome := judgeIngested entry.outputs f1 f2
     return {module := n, source, outcome}
   let counts ← printAudit json ms
   if counts.differ > 0 then

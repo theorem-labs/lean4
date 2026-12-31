@@ -365,10 +365,12 @@ public inductive CleanOutcome where
   | notComparable (why : String)
   /-- Its clean compile differs on `parts`; no fresh compiles were given to confirm it. -/
   | needsConfirmation (parts : Array String)
-  /-- Two more fresh compiles agree with each other and differ from the kept outputs on `parts`: a wrong keep. -/
-  | confirmed (parts : Array String)
+  /-- Two more fresh compiles agree with each other and differ from the kept outputs on `parts`: a wrong keep. They differ
+  from each other on `unstable`, which hides none of `parts`. -/
+  | confirmed (parts : Array String) (unstable : Array String := #[])
   /-- Fresh compiles of it differ from each other on `parts` (or agree with the kept outputs where the clean one did
-  not): the compile is not deterministic, so its keep is neither confirmed nor cleared. -/
+  not), and agree with each other and with the kept outputs on every other part: the compile is not deterministic, so its
+  keep is neither confirmed nor cleared. -/
   | nondeterministic (parts : Array String)
 
 /-- One kept module of a cutoff build (`source` names its manifest) and what the audit found. -/
@@ -393,11 +395,23 @@ public def compareClean (kept : CompileParts) (clean? : Option CompileParts) (am
     | _, _ => .error "its compile identity is not known"
 
 /--
+Two fresh compiles `f1` and `f2` of a kept module against its kept outputs `kept`, over the parts `made`: the parts on
+which they agree with each other and differ from `kept` (a wrong keep), and the parts on which they differ from each
+other (unstable). A part that is another one in every compile is set aside, and the others decide: so it hides no wrong
+part beside it.
+-/
+public def confirmOnStable (kept f1 f2 : Array (String × Option Sha256)) (made : Array String) :
+    Array String × Array String :=
+  let unstable := partsDiffering made f1 f2
+  (partsDiffering (made.filter (!unstable.contains ·)) kept f1, unstable)
+
+/--
 The outcome of a kept module whose clean compile differs on `differs`, given two more fresh compiles of it. Only the
 parts of `among` that a fresh compile made (a digest, not `none` and not left out) are compared: a part that the fresh
 path does not make (in Lake mode, the code-generation outputs of a module that postpones code generation, its IR record
 `ir.qcontrib` included, which its code-generation job writes, not its compile) can be neither confirmed nor cleared, so
-a mismatch on such parts alone is not comparable, never a disable.
+a mismatch on such parts alone is not comparable, never a disable. The parts on which the two agree decide first
+(`confirmOnStable`): a wrong `.olean` beside an `.ilean` that is another one in every compile is confirmed.
 -/
 public def confirmMismatch (kept : CompileParts) (differs : Array String) (f1 f2 : CompileParts) (among : Array String) :
     CleanOutcome :=
@@ -408,11 +422,25 @@ public def confirmMismatch (kept : CompileParts) (differs : Array String) (f1 f2
     if !differs.any made.contains then
       .notComparable s!"its fresh compiles do not make {", ".intercalate differs.toList}"
     else
-      let d12 := partsDiffering made f1.parts f2.parts
-      if !d12.isEmpty then .nondeterministic d12
-      else
-        let dk := partsDiffering made kept.parts f1.parts
-        if dk.isEmpty then .nondeterministic differs else .confirmed dk
+      let (wrong, unstable) := confirmOnStable kept.parts f1.parts f2.parts made
+      if !wrong.isEmpty then .confirmed wrong unstable
+      else if !unstable.isEmpty then .nondeterministic unstable
+      else .nondeterministic differs
+
+/--
+The outcome of one module of the merge-queue sample's evidence: its kept entry's outputs `kept` against its two fresh
+compiles `f1` and `f2`. Only the parts of `auditedParts` that a fresh compile made are compared: one neither made
+(listed `null` or left out), such as the IR record of a module that postpones code generation, can be neither confirmed
+nor cleared. The parts on which the two agree decide first, as in `confirmMismatch`.
+-/
+public def judgeIngested (kept f1 f2 : Array (String × Option Sha256)) : CleanOutcome :=
+  let made := auditedParts.filter fun p => (partOf f1 p).isSome || (partOf f2 p).isSome
+  if made.isEmpty then .notComparable "its fresh compiles made no part"
+  else
+    let (wrong, unstable) := confirmOnStable kept f1 f2 made
+    if !wrong.isEmpty then .confirmed wrong unstable
+    else if !unstable.isEmpty then .nondeterministic unstable
+    else .same
 
 /--
 The clean audit's comparison: each kept module (`kept`, with the name of the manifest that says so) against
@@ -453,13 +481,18 @@ public def CleanCounts.of (ms : Array CleanModule) : CleanCounts :=
     | .same => {c with compared := c.compared + 1}
     | .notComparable _ => {c with notComparable := c.notComparable + 1}
     | .needsConfirmation _ => {c with compared := c.compared + 1, confirm := c.confirm.push m.module}
-    | .confirmed _ => {c with compared := c.compared + 1, differ := c.differ + 1}
+    | .confirmed .. => {c with compared := c.compared + 1, differ := c.differ + 1}
     | .nondeterministic _ => {c with compared := c.compared + 1, nondeterministic := c.nondeterministic + 1}
 
+/-- `; nondeterministic: <parts>` for the parts on which a confirmed module's fresh compiles differ, else nothing. -/
+public def unstableSuffix (unstable : Array String) : String :=
+  if unstable.isEmpty then "" else s!"; nondeterministic: {", ".intercalate unstable.toList}"
+
 /-- The lines an audit prints: one per kept module that is not the same (`usage audit: differs: <Module>: <parts>
-(confirmed)`, `nondeterministic: <Module>: <parts>`, `not comparable: <Module>: <why>`, `needs confirmation: <Module>`),
-then `usage audit: <N> kept modules recompiled, <D> differ`, or `UNKNOWN` when it compared nothing. The JSON
-(`CleanCounts.json`) names the manifest each module came from. -/
+(confirmed)`, followed by `; nondeterministic: <parts>` when its fresh compiles differ from each other on other parts,
+`nondeterministic: <Module>: <parts>`, `not comparable: <Module>: <why>`, `needs confirmation: <Module>`), then `usage
+audit: <N> kept modules recompiled, <D> differ`, or `UNKNOWN` when it compared nothing. The JSON (`CleanCounts.json`)
+names the manifest each module came from. -/
 public def CleanCounts.lines (c : CleanCounts) (ms : Array CleanModule) : Array String := Id.run do
   let mut out := #[]
   for m in ms do
@@ -467,7 +500,8 @@ public def CleanCounts.lines (c : CleanCounts) (ms : Array CleanModule) : Array 
     | .same => pure ()
     | .notComparable why => out := out.push s!"usage audit: not comparable: {m.module}: {why}"
     | .needsConfirmation _ => out := out.push s!"usage audit: needs confirmation: {m.module}"
-    | .confirmed ps => out := out.push s!"usage audit: differs: {m.module}: {", ".intercalate ps.toList} (confirmed)"
+    | .confirmed ps us =>
+      out := out.push s!"usage audit: differs: {m.module}: {", ".intercalate ps.toList} (confirmed){unstableSuffix us}"
     | .nondeterministic ps => out := out.push s!"usage audit: nondeterministic: {m.module}: {", ".intercalate ps.toList}"
   if c.compared == 0 then
     out := out.push s!"usage audit: UNKNOWN: no kept module could be compared ({c.kept} kept, {c.notComparable} not \
@@ -476,32 +510,35 @@ public def CleanCounts.lines (c : CleanCounts) (ms : Array CleanModule) : Array 
     out := out.push s!"usage audit: {c.compared} kept modules recompiled, {c.differ} differ"
   return out
 
-/-- The audit as one JSON object (`--json`). -/
+/-- The audit as one JSON object (`--json`). A confirmed module whose fresh compiles differ from each other on other
+parts names them as `unstable`. -/
 public def CleanCounts.json (c : CleanCounts) (ms : Array CleanModule) : Json :=
-  let outcomeJson (o : CleanOutcome) : String × Json := match o with
-    | .same => ("same", .null)
-    | .notComparable why => ("notComparable", .str why)
-    | .needsConfirmation ps => ("needsConfirmation", Lean.toJson ps)
-    | .confirmed ps => ("confirmed", Lean.toJson ps)
-    | .nondeterministic ps => ("nondeterministic", Lean.toJson ps)
+  let outcomeJson (o : CleanOutcome) : String × Json × Array String := match o with
+    | .same => ("same", .null, #[])
+    | .notComparable why => ("notComparable", .str why, #[])
+    | .needsConfirmation ps => ("needsConfirmation", Lean.toJson ps, #[])
+    | .confirmed ps us => ("confirmed", Lean.toJson ps, us)
+    | .nondeterministic ps => ("nondeterministic", Lean.toJson ps, #[])
   Json.mkObj [("kept", Lean.toJson c.kept), ("compared", Lean.toJson c.compared),
     ("notComparable", Lean.toJson c.notComparable), ("differ", Lean.toJson c.differ),
     ("nondeterministic", Lean.toJson c.nondeterministic), ("confirm", Lean.toJson (c.confirm.map (·.toString))),
     ("modules", Lean.toJson <| ms.map fun m =>
-      let (o, detail) := outcomeJson m.outcome
-      Json.mkObj [("module", .str m.module.toString), ("source", .str m.source), ("outcome", .str o),
-        ("detail", detail)])]
+      let (o, detail, unstable) := outcomeJson m.outcome
+      Json.mkObj <| [("module", Json.str m.module.toString), ("source", Json.str m.source), ("outcome", Json.str o),
+        ("detail", detail)] ++ (if unstable.isEmpty then [] else [("unstable", Lean.toJson unstable)]))]
 
 /-- The exit code of an audit: 2 when it compared nothing, 1 on a confirmed mismatch, 3 when mismatches wait for
-confirmation, else 0. -/
+confirmation, 6 when a module is nondeterministic (its keep is neither confirmed nor cleared, so the audit does not
+pass), else 0. -/
 public def CleanCounts.exitCode (c : CleanCounts) : UInt32 :=
-  if c.compared == 0 then 2 else if c.differ > 0 then 1 else if !c.confirm.isEmpty then 3 else 0
+  if c.compared == 0 then 2 else if c.differ > 0 then 1 else if !c.confirm.isEmpty then 3
+  else if c.nondeterministic > 0 then 6 else 0
 
 /-- The reason a disable gives for the confirmed mismatches of `ms`, found by `what` (an audit of a commit, or an
 ingested sample). -/
 public def confirmedReason (what : String) (ms : Array CleanModule) : String :=
   let confirmed := ms.filterMap fun m => match m.outcome with
-    | .confirmed ps => some s!"{m.module} ({", ".intercalate ps.toList})"
+    | .confirmed ps us => some s!"{m.module} ({", ".intercalate ps.toList}{unstableSuffix us})"
     | _ => none
   s!"{what}: {confirmed.size} kept module(s) differ from two fresh compiles that agree: {", ".intercalate confirmed.toList}"
 
@@ -775,8 +812,9 @@ public inductive SampleOutcome where
   /-- Its fresh compile made what its keep's entry holds. -/
   | same
   /-- Two more fresh compiles, one from copies of its inputs and one in its own place, agree with each other and differ
-  from its keep's entry on `parts`: a wrong keep. -/
-  | confirmed (parts : Array String)
+  from its keep's entry on `parts`: a wrong keep. They differ from each other on `unstable`, which hides none of
+  `parts`. -/
+  | confirmed (parts : Array String) (unstable : Array String := #[])
   /-- The same, on its messages alone: its files are right, and it replays what no compile of its inputs prints today. A wrong
   keep, or a module that prints a date or a time (`messagesWrong`). -/
   | messagesConfirmed
@@ -795,7 +833,7 @@ public inductive SampleOutcome where
 
 public def SampleOutcome.verdict : SampleOutcome → String
   | .same => "same"
-  | .confirmed _ => "confirmed"
+  | .confirmed .. => "confirmed"
   | .messagesConfirmed => "messagesConfirmed"
   | .nondeterministic _ => "nondeterministic"
   | .unconfirmed .. => "unconfirmed"
@@ -805,7 +843,7 @@ public def SampleOutcome.verdict : SampleOutcome → String
 
 public def SampleOutcome.detail : SampleOutcome → Json
   | .same => .null
-  | .confirmed ps => Lean.toJson ps
+  | .confirmed ps _ => Lean.toJson ps
   | .messagesConfirmed => Lean.toJson #["messages"]
   | .nondeterministic ps => Lean.toJson ps
   | .unconfirmed ps why _ => Json.mkObj [("parts", Lean.toJson ps), ("why", .str why)]
@@ -842,10 +880,14 @@ def digestJson : Option Sha256 → Json
   | none => .null
 
 /-- The JSON line of a sampled module: `{"module","verdict","detail","keep","entryRetired","parts":{part:{"kept",
-"fresh":[…]}}}`. -/
+"fresh":[…]}}}`, and `"unstable"`, the parts on which its fresh compiles differ from each other, for a confirmed module
+whose fresh compiles do. -/
 public def SampledModule.toJson (m : SampledModule) : Json :=
-  Json.mkObj [("module", .str m.module.toString), ("verdict", .str m.outcome.verdict), ("detail", m.outcome.detail),
-    ("keep", m.keep?.getD .null), ("entryRetired", .bool m.retired),
+  let unstable : List (String × Json) := match m.outcome with
+    | .confirmed _ us => if us.isEmpty then [] else [("unstable", Lean.toJson us)]
+    | _ => []
+  Json.mkObj <| [("module", .str m.module.toString), ("verdict", .str m.outcome.verdict), ("detail", m.outcome.detail)] ++
+    unstable ++ [("keep", m.keep?.getD .null), ("entryRetired", .bool m.retired),
     ("parts", Json.mkObj <| m.digests.toList.map fun (p, k, fs) =>
       (p, Json.mkObj [("kept", digestJson k), ("fresh", .arr (fs.map digestJson))]))]
 
@@ -912,9 +954,12 @@ public def CompileResult.differ (parts : Array String) (x y : CompileResult) : A
 
 /--
 What three fresh compiles say of the keep `kept`, whose first, `r1`, differs from it on `parts` (R6). The two more decide. The
-files come first, so that a message that is another one in every compile hides no wrong file:
-- the two agree on the files and differ there from the keep: confirmed, on each part where they do;
-- they differ from each other on a file, or give the files of the keep where the first did not: nondeterministic;
+files on which they agree come first, so that a part that is another one in every compile (a message, or a file) hides no
+wrong file:
+- the two agree with each other on a file and differ there from the keep: confirmed, on each part where they agree and
+  differ from the keep, with the parts on which they differ from each other named beside it. When one of the two rejects
+  the source and the other does not, or both reject it and end or print otherwise, they agree on no file;
+- else they differ from each other on a file, or give the files of the keep where the first did not: nondeterministic;
 - all three give the keep's files. The messages alone differ, and they are confirmed in the same way.
 -/
 public def SampleOutcome.ofThree (parts : Array String) (kept r1 r2 r3 : CompileResult) : SampleOutcome :=
@@ -922,8 +967,9 @@ public def SampleOutcome.ofThree (parts : Array String) (kept r1 r2 r3 : Compile
   let found := kept.differ parts r1
   let between := r2.differ parts r3
   let again := kept.differ parts r2
-  if !(files between).isEmpty then .nondeterministic between
-  else if !(files again).isEmpty then .confirmed (again.filter (!between.contains ·))
+  let stableWrong := if between.contains "exit" then #[] else (files again).filter (!between.contains ·)
+  if !stableWrong.isEmpty then .confirmed (again.filter (!between.contains ·)) between
+  else if !(files between).isEmpty then .nondeterministic between
   else if !(files found).isEmpty || !between.isEmpty || again.isEmpty then .nondeterministic found
   else .messagesConfirmed
 
@@ -1444,7 +1490,7 @@ def auditPick (store : Store) (p : SamplePick) (dir : FilePath) (yield? : BaseIO
 
 /-- Whether the audit compared a module's fresh compile with its keep's entry (a recompiled, checked module). -/
 public def SampleOutcome.compared : SampleOutcome → Bool
-  | .same | .confirmed _ | .messagesConfirmed | .nondeterministic _ => true
+  | .same | .confirmed .. | .messagesConfirmed | .nondeterministic _ => true
   | _ => false
 
 /--
@@ -1517,7 +1563,7 @@ public def SampleCounts.differ (c : SampleCounts) : Nat := c.confirmed + (c.nond
 
 public def SampleCounts.of (kept target : Nat) (ms : Array SampledModule) : SampleCounts :=
   let n (f : SampleOutcome → Bool) := (ms.filter (f ·.outcome)).size
-  {kept, target, sampled := ms.size, same := n (· matches .same), confirmed := n (· matches .confirmed _),
+  {kept, target, sampled := ms.size, same := n (· matches .same), confirmed := n (· matches .confirmed ..),
    nondeterministic := n (· matches .nondeterministic _), notComparable := n (· matches .notComparable _),
    stale := n (· matches .stale _), interrupted := n (· matches .interrupted _ | .unconfirmed _ _ true),
    notComparableModules := ms.filterMap fun m =>
