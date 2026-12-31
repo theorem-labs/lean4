@@ -850,6 +850,15 @@ public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Opti
   if args.manifests.isEmpty then throw <| IO.userError s!"{cmd}: missing option --manifest"
   if !args.confirmManifests.isEmpty && args.confirmManifests.size != 2 then
     throw <| IO.userError s!"{cmd}: --confirm-manifest is given twice, once for each fresh compile"
+  -- one file given for both is one compile, which agrees with itself; two files with equal bytes are not refused, since
+  -- two deterministic compiles give them
+  if let #[a, b] := args.confirmManifests then
+    let real (p : String) : IO String := do
+      match ← (IO.FS.realPath (FilePath.mk p)).toBaseIO with
+      | .ok r => return r.toString
+      | .error _ => return p
+    if a == b || (← real a) == (← real b) then
+      throw <| IO.userError s!"{cmd}: both --confirm-manifest are the file {a}; give the manifests of two fresh compiles"
   let record? ← match args.auditRun? with
     | none => pure none
     | some run =>

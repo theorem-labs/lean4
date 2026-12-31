@@ -61,6 +61,10 @@ act manifest "$store" "$work/b2.dec" "$commit" buck "$work/cut.json" || fail "th
 act edit "$work/cut.json" "$work/clean.json" 'for r in m["modules"].values(): r["kept"] = False'
 act edit "$work/cut.json" "$work/cut-b.json" 'm["modules"]["B"]["parts"]["olean"] = m["modules"]["C"]["parts"]["olean"]'
 act edit "$work/clean.json" "$work/fresh-b2.json" 'm["modules"]["B"]["parts"]["olean"] = "0" * 64 + ":1"'
+# Second fresh compiles with the same bytes as the first: two deterministic compiles give two such manifests, which are
+# two files, never one file given twice (row m13)
+cp "$work/clean.json" "$work/clean2.json"
+cp "$work/fresh-b2.json" "$work/fresh-b2-2.json"
 act edit "$work/cut.json" "$work/cut-none.json" 'for r in m["modules"].values(): r["kept"] = False'
 act edit "$work/clean.json" "$work/clean-id.json" 'm["modules"]["B"]["identity"] = "0" * 64'
 act edit "$work/clean.json" "$work/clean-nob.json" 'del m["modules"]["B"]'
@@ -92,12 +96,27 @@ else fail "m2: exit $rc: $(cat "$work/m2.out")"; fi
 st=$(fresh_store m3)
 g0=$(ctl "$st" generation)
 run m3 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
-  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$st"
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean2.json" --store "$st"
 if [ $rc = 1 ] && has m3 "usage audit: differs: B: olean (confirmed)" &&
     has m3 "usage audit: 3 kept modules recompiled, 1 differ" && [ "$(ctl "$st" enabled)" = false ] &&
     [ "$(ctl "$st" generation)" = $((g0 + 1)) ] && grep -q "clean audit of $commit.*B (olean)" <<< "$(ctl "$st" reason)"
 then ok "m3: a planted wrong keep, confirmed by two fresh compiles: exit 1, disabled at generation $((g0 + 1))"
 else fail "m3: exit $rc: $(cat "$work/m3.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
+# One file given for both --confirm-manifest is one compile, which agrees with itself: refused (UNKNOWN, exit 2), also
+# by another path to it, and nothing is written. Equal bytes in two files are no refusal (m3 gives clean.json and
+# clean2.json).
+ln -sf "$work/clean.json" "$work/clean-link.json"
+for how in same link; do
+  second=$work/clean.json; [ $how = link ] && second=$work/clean-link.json
+  st=$(fresh_store m13-$how)
+  before=$(digest "$st/ctl/cutoff")
+  run m13-$how "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
+    --confirm-manifest "$work/clean.json" --confirm-manifest "$second" --store "$st"
+  if [ $rc = 2 ] && has m13-$how "both --confirm-manifest are the file" && ! has m13-$how "(confirmed)" &&
+      [ "$(digest "$st/ctl/cutoff")" = "$before" ]
+  then ok "m13-$how: one file given for both confirmations ($how path) is refused: UNKNOWN, exit 2, nothing written"
+  else fail "m13-$how: exit $rc: $(cat "$work/m13-$how.out")"; fi
+done
 
 st=$(fresh_store m4)
 before=$(digest "$st/ctl/cutoff")
@@ -444,7 +463,7 @@ run r4a "$work" usage audit clean --commit "$commit" --manifest buck --audit-run
   ok "r4a: an audit that waits for confirmation writes no record" ||
   fail "r4a: exit $rc: $(cat "$work/r4a.out"); $(cat "$T/ctl/audits/r4" 2> /dev/null)"
 run r4 "$work" usage audit clean --commit "$commit" --manifest buck --audit-run r4 --target "$T" --staging "$S" \
-  --clean-manifest "$work/fresh-b2.json" --confirm-manifest "$work/fresh-b2.json" --confirm-manifest "$work/fresh-b2.json"
+  --clean-manifest "$work/fresh-b2.json" --confirm-manifest "$work/fresh-b2.json" --confirm-manifest "$work/fresh-b2-2.json"
 [ $rc = 1 ] && [ "$(act field "$T/ctl/audits/r4" verdict)" = fail ] && [ "$(act field "$T/ctl/audits/r4" differ)" = 1 ] &&
   ok "r4: the same run, confirmed: one record, verdict fail" ||
   fail "r4: exit $rc: $(cat "$work/r4.out"); $(cat "$T/ctl/audits/r4" 2> /dev/null)"
@@ -636,7 +655,7 @@ u1=$base/lake-usage/t1/usage/v1
 srun s1-init usage control init --store "$u1"
 fault '{"race": {"lake-usage/t1/usage/v1/ctl/cutoff": ["other", 1]}}'
 srun s1 usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
-  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$u1"
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean2.json" --store "$u1"
 fault '{}'
 if [ $rc = 5 ] && has s1 "usage audit: differs: B: olean (confirmed)" && has s1 "usage control: UNKNOWN:" &&
     ! act field "$bucket/lake-usage/t1/usage/v1/ctl/cutoff" enabled > /dev/null 2>&1
@@ -657,7 +676,7 @@ body = json.dumps(c, sort_keys=True, separators=(",", ":"))
 json.dump({"win": {"lake-usage/t1r/usage/v1/ctl/cutoff": [body, 1]}}, open(sys.argv[2], "w"))
 EOF
 srun s1r usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
-  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$u1r"
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean2.json" --store "$u1r"
 fault '{}'
 if [ $rc = 1 ] && [ "$(act field "$c1r" enabled)" = false ] && [ "$(act field "$c1r" generation)" = $((g1r + 2)) ]
 then ok "s1r: the disable lost to another writer's control, tried again on it, and turned it off: exit 1"
@@ -666,7 +685,7 @@ else fail "s1r: exit $rc (generation was $g1r): $(cat "$work/s1r.out"); ctl/cuto
 u1b=$base/lake-usage/t1b/usage/v1
 srun s1b-init usage control init --store "$u1b"
 srun s1b usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
-  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean.json" --store "$u1b"
+  --confirm-manifest "$work/clean.json" --confirm-manifest "$work/clean2.json" --store "$u1b"
 [ $rc = 1 ] && [ "$(act field "$bucket/lake-usage/t1b/usage/v1/ctl/cutoff" enabled)" = false ] &&
   ok "s1b: with no race the shared cutoff goes off: exit 1" || fail "s1b: exit $rc: $(cat "$work/s1b.out")"
 

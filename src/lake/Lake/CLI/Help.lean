@@ -447,8 +447,8 @@ audit clean
            is no clean compile, and the module is not comparable). A mismatch
            is compiled twice more (in Lake mode by Lake, where a compile that
            fails is no result and the mismatch waits for confirmation; else
-           the two --confirm-manifest files, whose rows must not say kept),
-           and only
+           the two --confirm-manifest files, two files whose rows must not say
+           kept; one file given for both is refused, exit 2), and only
            the parts those compiles made are compared: when the two agree with
            each other and differ from the kept outputs, it is confirmed and the
            cutoff is disabled (with the kept entry's toolchain, else
