@@ -828,10 +828,10 @@ public def retiredHeldEntryReason (name : EntryName) : Reason :=
 /--
 Why a keep of the entry `name` that the decision gave (`decide`) does not stand, whatever the compile: the build service
 lost an output of the entry, which `lake build` and `lake explain` (`Module.usageDecision`) and `lake decide`
-(`decideCli`) all ask here; or `LAKE_USAGE_KEEP` is off (`keepOff`), which only `lake decide` passes: it compares first,
-where `lake build` and `lake explain` end the decision at the lookup with that setting.
+(`decideCli`) all ask here; or `LAKE_USAGE_KEEP` is off (`keepOff`), which only `lake decide` passes as given: it
+compares first, where `lake build` and `lake explain` end the decision at the lookup with that setting and pass `false`.
 -/
-public def refuseKeep? (store : Store) (name : EntryName) (keepOff : Bool := false) : BaseIO (Option Reason) := do
+public def refuseKeep? (store : Store) (name : EntryName) (keepOff : Bool) : BaseIO (Option Reason) := do
   if keepOff then
     return some {rule := .keepOff, detail := s!"usage entry {name.hex} would be kept, but LAKE_USAGE_KEEP is off"}
   if ← (retiredHeldEntryFile store name).pathExists then return some (retiredHeldEntryReason name)

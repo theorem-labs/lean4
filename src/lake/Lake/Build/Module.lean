@@ -4911,7 +4911,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
   if let .keep name := verdict then
     let refused? : Option Lake.Usage.Reason ← do
       -- with `LAKE_USAGE_KEEP=off` the decision ended at the lookup above: only a lost service output refuses here
-      if let some reason ← Lake.Usage.refuseKeep? store name then pure (some reason)
+      if let some reason ← Lake.Usage.refuseKeep? store name (keepOff := false) then pure (some reason)
       else if !presetup.isModule then pure none
       else if let .ok adm := admission then
         let ws ← getWorkspace

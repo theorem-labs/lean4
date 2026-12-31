@@ -21,7 +21,8 @@
 #   40 is compared, but not all at the same time (`Lake.Usage.comparedAtOnce`): Lake holds under $MANY_MIB MiB of its own,
 #   where 40 comparisons at once hold some 2,000.
 # - one: a sixth tree as the fifth, its change built with one thread (`LEAN_NUM_THREADS=1`). Who has room for a
-#   comparison waits for no other task (`Lake.Usage.Memo.enterComparison`), so the build ends, and all 40 are compared.
+#   comparison waits for no other task (`Lake.Usage.Memo.enterComparison`), so the build ends within 300 s, and all 40
+#   are compared. A Lake that hangs is stopped at 1,200 s, before ctest's 1,500 s, and the row says so.
 # - meta: in a seventh tree of `module` files, A's `public import Lean` becomes `public meta import Lean`. Lean's
 #   modules come with other flags, so each left and joined: the four compile with that rule, within the bounds. A Lake
 #   without the limit took 49.9 s and 1,341 MiB for one importer.
@@ -194,8 +195,8 @@ tree "$six" ""
 for i in $(seq 5 40); do printf 'import T.A\ndef b%s : Nat := a + %s\n' $i $i > "$six/T/B$i.lean"; done
 build "$six" six
 a "$six" Lean.Data.Json
-MAX_SECONDS=600 MAX_MIB=$MANY_MIB STOP_MIB=4000 build "$six" one LEAN_NUM_THREADS=1
-MAX_SECONDS=600 MAX_MIB=$MANY_MIB bounded one
+MAX_SECONDS=300 MAX_MIB=$MANY_MIB STOP_MIB=4000 build "$six" one LEAN_NUM_THREADS=1
+MAX_SECONDS=300 MAX_MIB=$MANY_MIB bounded one
 n=$(grep -c '"module":"T\.B[0-9]*".*"rule":"question"' "$work/one.dec" || true)
 [ "$n" = 40 ] && ok "one: on one thread the build ends, and all 40 were compared" ||
   fail "one: $n of 40 compared: $(head -c 600 "$work/one.dec")"

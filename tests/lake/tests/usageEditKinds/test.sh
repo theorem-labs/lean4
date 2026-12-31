@@ -7,8 +7,9 @@
 #   `no-entry`); C compiles (`question`); B, which reads `a`, is kept, and so is W, whose change was built before.
 # - move: A imports `Lean`, below four importers; A gains `import Lean.Data.Json` above it, a module that `Lean` already
 #   brings: nothing joins or leaves, but some of Lean's modules come at other places. Lake stays within its bounds, and
-#   each of the four is kept or compiles by `question` or `large-import-change`: none of these is wrong here, as the
-#   four read only `a`, whose declaration did not change.
+#   each of the four compiles by `question`, or by `large-import-change` with a reason that names one or more modules
+#   that moved: so the decision saw the move. A keep would not be wrong, as the four read only `a`, whose declaration
+#   did not change; but it shows nothing of the move, so the row fails on it.
 # - between: B imports A and reads `a`; a new module M, which imports A, comes between them (B imports M). C imports B
 #   and reads `b`: M is below it now. B and M compile (`no-entry`: B's text changed, M is new); C is kept, as M declares
 #   nothing that it asked for.
@@ -125,8 +126,12 @@ compiled move no-entry T.A
 for i in 1 2 3 4; do
   v=$(verdict move T.B$i)
   case $v in
-    keep:*|compile:question|compile:large-import-change) ok "move: T.B$i $v" ;;
-    *) fail "move: T.B$i $v" ;;
+    compile:question) ok "move: T.B$i $v" ;;
+    compile:large-import-change)
+      if grep -qE "Compiling T\.B$i: large-import-change: [0-9]+ modules joined its imports, [0-9]+ left and [1-9][0-9]* moved" \
+        "$work/move.out"; then ok "move: T.B$i $v, and modules moved"
+      else fail "move: T.B$i $v names no module that moved: $(grep -m1 "Compiling T\.B$i" "$work/move.out")"; fi ;;
+    *) fail "move: T.B$i $v: nothing shows that the decision saw a module move" ;;
   esac
 done
 
