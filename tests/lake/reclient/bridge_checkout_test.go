@@ -365,15 +365,21 @@ lean_lib P
 	nativeRouteExit(t, out, err, 128+int(syscall.SIGTERM))
 }
 
+// A download that goes on after its Lake was killed must not replace what the next Lake built. Only Lake moves a file to
+// its final name. The old call writes in its own folder, in the directory of the killed session
+// (`lake-re-run-files.<pid>.*`), and the next Lake removes that directory. Two orders after SIGKILL:
+//   - arrived: the download ends first, so the old file is in that folder when the next Lake starts.
+//   - removed: the next Lake builds first, so the folder is gone when the download ends. Then the old file appears
+//     nowhere, and a wait for that could not fail: the test waits until the old call has ended.
+//
+// At SIGTERM Lake ends its calls itself.
 func TestLateDownloadCannotPublishAfterLakeIsKilled(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGKILL, syscall.SIGTERM} {
-		t.Run(sig.String(), func(t *testing.T) {
-			checkLateDownloadAfterLakeSignal(t, sig)
-		})
-	}
+	t.Run("killed-arrived", func(t *testing.T) { checkLateDownloadAfterLakeSignal(t, syscall.SIGKILL, true) })
+	t.Run("killed-removed", func(t *testing.T) { checkLateDownloadAfterLakeSignal(t, syscall.SIGKILL, false) })
+	t.Run("terminated", func(t *testing.T) { checkLateDownloadAfterLakeSignal(t, syscall.SIGTERM, false) })
 }
 
-func checkLateDownloadAfterLakeSignal(t *testing.T, sig syscall.Signal) {
+func checkLateDownloadAfterLakeSignal(t *testing.T, sig syscall.Signal, arrivesFirst bool) {
 	t.Helper()
 	c := startCachePolicyCase(t)
 	const source = "def p : Nat := 9385\n"
@@ -472,41 +478,76 @@ func checkLateDownloadAfterLakeSignal(t *testing.T, sig syscall.Signal) {
 	}
 	requireServiceWorkspaceLock(t, root, false)
 	integrityAbsent(t, published)
+	pid, old := build.cmd.Process.Pid, *oldOutput.Load()
+	if sig == syscall.SIGKILL && !lateCallRuns(t, pid) {
+		t.Fatal("control: no call of the killed Lake waits for the held download")
+	}
+	if arrivesFirst {
+		allowDownload()
+		within(t, 20*time.Second, "the held downloader did not finish writing the old bytes to its scratch path", func() bool {
+			return lateBytesWritten(t, published, pid, old)
+		})
+		within(t, 20*time.Second, "the killed Lake's call did not end after its download", func() bool { return !lateCallRuns(t, pid) })
+		integrityAbsent(t, published)
+	}
 	integrityOK(t, os.WriteFile(filepath.Join(root, "P.lean"), []byte(changed), 0644))
 	if out, err := c.run(t, root, true, flags, "build", "+P"); err != nil || strings.Contains(out, "waiting for another Lake") {
 		t.Fatalf("next Lake did not build while the old download was held: %v\n%s", err, out)
 	}
 	newBytes := integrityRead(t, published)
-	if digest.NewFromBlob(newBytes) == *oldOutput.Load() {
+	if digest.NewFromBlob(newBytes) == old {
 		t.Fatal("the changed source did not produce a different output")
 	}
-	allowDownload()
-	if sig == syscall.SIGTERM {
-		integrityEqual(t, published, newBytes)
-		return
-	}
-	deadline := time.NewTimer(20 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	for !lateBytesWritten(t, published, build.cmd.Process.Pid, *oldOutput.Load()) {
-		select {
-		case <-tick.C:
-		case <-deadline.C:
-			t.Fatal("the held downloader did not finish writing the old bytes to its scratch path")
+	if sig == syscall.SIGKILL {
+		left, err := filepath.Glob(filepath.Join(os.TempDir(), fmt.Sprintf("lake-re-run-files.%d.*", pid)))
+		integrityOK(t, err)
+		if len(left) != 0 {
+			t.Fatalf("the next Lake left the killed session's directory: %v", left)
 		}
+		if !arrivesFirst && !lateCallRuns(t, pid) {
+			t.Fatal("control: the killed Lake's call ended before its download went on")
+		}
+	}
+	allowDownload()
+	if sig == syscall.SIGKILL {
+		within(t, 20*time.Second, "the killed Lake's call did not end after its download", func() bool { return !lateCallRuns(t, pid) })
 	}
 	integrityEqual(t, published, newBytes)
 }
 
+// within waits for cond, at most for limit, and fails the test with message after that.
+func within(t *testing.T, limit time.Duration, message string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(limit); !cond(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal(message)
+		}
+	}
+}
+
+// lateCallRuns reports whether a process runs that the Lake with the process ID pid started for a call: its arguments
+// name the call's folder.
+func lateCallRuns(t *testing.T, pid int) bool {
+	t.Helper()
+	files, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	integrityOK(t, err)
+	for _, file := range files {
+		// A process can end while this looks
+		if args, err := os.ReadFile(file); err == nil && strings.Contains(string(args), fmt.Sprintf("/run.%d.", pid)) {
+			return true
+		}
+	}
+	return false
+}
+
 // lateBytesWritten reports whether a downloader that the killed Lake `pid` started wrote the blob `want` after its end:
-// remotetool to its scratch name beside `published`, or the proxy, for the outputs that come with a run, into the run's
-// input root under TMPDIR (`run.<pid>.*`).
+// remotetool to its scratch name beside `published`, or the proxy, for the outputs that come with a run, into the
+// call's folder in the session's directory under TMPDIR (`lake-re-run-files.<pid>.*`).
 func lateBytesWritten(t *testing.T, published string, pid int, want digest.Digest) bool {
 	t.Helper()
 	staged, err := filepath.Glob(filepath.Join(filepath.Dir(published), ".lake-re.*-*/blob"))
 	integrityOK(t, err)
-	roots, err := filepath.Glob(filepath.Join(os.TempDir(), "*", fmt.Sprintf("run.%d.*", pid)))
+	roots, err := filepath.Glob(filepath.Join(os.TempDir(), fmt.Sprintf("lake-re-run-files.%d.*", pid)))
 	integrityOK(t, err)
 	for _, root := range roots {
 		_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
