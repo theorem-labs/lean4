@@ -104,14 +104,28 @@ for n in 11 12 13; do
   expect "late: of $n closures, $((n > 12 ? n - 12 : 0)) from the build's table" \
     test "$(awk -F '\t' '$10 > 0 {n++} END {print NR ":" n + 0}' "late$n.counts")" = "$n:$((n > 12 ? n - 12 : 0))"
 done
-# entries DIR: each module's entry in the usage store below DIR, without what two compiles give apart
+# entries DIR: each module's entry in the usage store below DIR, without what two compiles give apart: its times, and the
+# random id of the build that wrote it (`build`), as `<id>`
 entries() {
   python3 - "$1/usage/v1" << 'PY'
-import json, os, sys
+import json, os, re, sys
 for f in sorted(os.listdir(sys.argv[1] + "/idx")):
     for name in json.load(open(f"{sys.argv[1]}/idx/{f}")):
         entry = json.load(open(f"{sys.argv[1]}/cas/{name}"))
-        print(json.dumps({k: v for k, v in entry.items() if k not in ("createdAt", "times")}, sort_keys=True))
+        entry = {k: v for k, v in entry.items() if k not in ("createdAt", "times")}
+        if entry.get("build") is not None:
+            assert re.fullmatch(r"[0-9a-f]{32}", entry["build"]), entry
+            entry["build"] = "<id>"
+        print(json.dumps(entry, sort_keys=True))
+PY
+}
+# entry_builds DIR: how many build ids the entries in the usage store below DIR name (`null` counts as one)
+entry_builds() {
+  python3 - "$1/usage/v1" << 'PY'
+import json, os, sys
+ids = {json.load(open(f"{sys.argv[1]}/cas/{name}")).get("build")
+       for f in os.listdir(sys.argv[1] + "/idx") for name in json.load(open(f"{sys.argv[1]}/idx/{f}"))}
+print(len(ids))
 PY
 }
 mkdir -p "$W/one"
@@ -126,6 +140,8 @@ entries "$W/each.cache" > each.entries
 expect "entries: one build and 13 builds of the 13 modules" \
   test "$(wc -l < one.entries):$(wc -l < each.entries)" = 13:13
 expect "entries: each is the same, by the table and by its own walk" cmp one.entries each.entries
+expect "entries: the one build's name one build, the 13 builds' 13" \
+  test "$(entry_builds "$W/one.cache"):$(entry_builds "$W/each.cache")" = 1:13
 build control
 expect "control: A was held" test $HELD = yes
 expect "control: K is kept" usage_kept control.jsonl T.K
