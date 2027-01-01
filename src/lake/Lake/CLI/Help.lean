@@ -396,9 +396,11 @@ audit sample
            output paths; a source that Lean rejects differs too) is compiled
            twice more, once from the same copies and once in its own place, its
            inputs checked before and after. When these two agree with each
-           other and differ from the entry, the wrong keep is confirmed and the
-           store's cutoff is disabled (one generation later, so every module
-           kept before compiles again). When they differ from each other, it is
+           other on a file and differ there from the entry, the wrong keep is
+           confirmed and the store's cutoff is disabled (one generation later,
+           so every module kept before compiles again); the parts on which they
+           differ from each other are named beside it, and hide no wrong file.
+           When they differ from each other and confirm no file, it is
            nondeterministic and the cutoff stays on. A keep whose files are
            right and whose messages differ is confirmed in the same way: the
            cutoff stays on, since a module that prints a date or a time looks
@@ -410,7 +412,8 @@ audit sample
            over anything but its source, or that the service did not run, a kept
            entry of another runtime, or a keep whose route or evidence is not
            proved, is not comparable. Prints `audit: <module>: same |
-           confirmed: <parts> | confirmed on messages alone; <why> |
+           confirmed: <parts>[; nondeterministic: <parts>] | confirmed on
+           messages alone; <why> |
            nondeterministic: <parts>; <why> | difference found, not confirmed:
            <parts>; <why> | not comparable: <why> | stale: <why> |
            interrupted: <why>` and `usage audit: N kept modules recompiled, D
@@ -444,19 +447,23 @@ audit clean
            the parts those compiles made are compared: when the two agree with
            each other and differ from the kept outputs, it is confirmed and the
            cutoff is disabled (with the kept entry's toolchain, else
-           --toolchain, else this Lake's); when they differ from each other, the
-           module is nondeterministic. Prints one line per mismatch,
-           nondeterministic or not comparable module, then `usage audit: <N>
-           kept modules recompiled, <D> differ`. With --audit-run, each
-           --manifest is the builder whose manifest of <SHA> the --staging store
-           holds, and the audit records its result as `ctl/audits/<ID>` in the
-           --target store, once. Exits 0, 1 (confirmed, and the cutoff is off
-           now), 2 (`UNKNOWN`: nothing could be compared), 3 (mismatches wait
-           for --confirm-manifest: `usage audit: needs confirmation: <module>`),
-           4 (a record of the run is there), 5 (confirmed, but the disable was
-           not written: the control moved, could not be read, or the store
-           refused) or 6 (--audit-run wrote no record: `usage audit: no record:
-           <why>`).
+           --toolchain, else this Lake's). The parts on which the two agree
+           decide first: one on which they differ from each other is named
+           beside a confirmed mismatch (`; nondeterministic: <parts>`) and
+           hides no wrong part. When they differ from each other and confirm
+           nothing, the module is nondeterministic. Prints one line per
+           mismatch, nondeterministic or not comparable module, then `usage
+           audit: <N> kept modules recompiled, <D> differ`. With --audit-run,
+           each --manifest is the builder whose manifest of <SHA> the --staging
+           store holds, and the audit records its result as `ctl/audits/<ID>`
+           in the --target store, once. Exits 0, 1 (confirmed, and the cutoff
+           is off now), 2 (`UNKNOWN`: nothing could be compared), 3 (mismatches
+           wait for --confirm-manifest: `usage audit: needs confirmation:
+           <module>`), 4 (a record of the run is there), 5 (confirmed, but the
+           disable was not written: the control moved, could not be read, or
+           the store refused) or 6 (nothing confirmed and a module
+           nondeterministic, which is no pass; or --audit-run wrote no record:
+           `usage audit: no record: <why>`).
 audit ingest
            the merge-queue sample's evidence, made by a job that ran the merge
            group's code: refused whole (exit 4) unless its run, attempt, commit

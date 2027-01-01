@@ -144,7 +144,7 @@ def rejected (said : String) : CompileResult := .error {ending := "exit code 1",
 
 def three (r1 r2 r3 : CompileResult) (parts := #["olean", "messages"]) : String × Array String :=
   match SampleOutcome.ofThree parts (made "o" "670") r1 r2 r3 with
-  | .confirmed ps => ("confirmed", ps)
+  | .confirmed ps .. => ("confirmed", ps)
   | .nondeterministic ps => ("nondeterministic", ps)
   | o => (o.verdict, #[])
 
@@ -170,6 +170,21 @@ def three (r1 r2 r3 : CompileResult) (parts := #["olean", "messages"]) : String 
 #guard three (rejected "x") (rejected "x") (made "o" "670") == ("nondeterministic", #["exit"])
 -- messages that cannot be read are no part of the comparison
 #guard three (made "p" "1") (made "p" "2") (made "p" "3") (parts := #["olean"]) == ("confirmed", #["olean"])
+-- a wrong olean that the two more agree on, beside an ilean that is another one in every compile: confirmed on the olean,
+-- and the ilean is named beside it
+def made3 (olean ilean messages : String) : CompileResult :=
+  .ok #[("olean", some (h olean)), ("ilean", some (h ilean)), ("messages", some (h messages))]
+def ofThree3 (r1 r2 r3 : CompileResult) : SampleOutcome :=
+  SampleOutcome.ofThree #["olean", "ilean", "messages"] (made3 "o" "i" "670") r1 r2 r3
+def wrongBesideUnstable := ofThree3 (made3 "p" "i1" "670") (made3 "p" "i2" "670") (made3 "p" "i3" "670")
+#guard (wrongBesideUnstable.verdict, wrongBesideUnstable.detail) == ("confirmed", toJson #["olean"])
+#guard ((SampledModule.toJson {module := `M, outcome := wrongBesideUnstable, keep? := none, digests := #[]}).getObjVal?
+  "unstable").toOption == some (toJson #["ilean"])
+-- the control: the olean is the kept one and the ilean alone varies: nondeterministic on the ilean
+def unstableAlone := ofThree3 (made3 "o" "i1" "670") (made3 "o" "i2" "670") (made3 "o" "i3" "670")
+#guard (unstableAlone.verdict, unstableAlone.detail) == ("nondeterministic", toJson #["ilean"])
+-- one of the two more rejects the source and the other makes a wrong olean: they agree on no file
+#guard three (made "p" "670") (made "p" "670") (rejected "x") == ("nondeterministic", #["exit"])
 
 def counts (os : List SampleOutcome) : SampleCounts :=
   let sampled : List SampledModule := os.zipIdx.map fun (outcome, i) => {module := .mkSimple s!"M{i}", outcome, keep? := none, digests := #[]}
@@ -191,3 +206,5 @@ def leftOpen := counts [.same, .unconfirmed #["olean"] "why" false]
 #guard (counts [.confirmed #["olean"], .unconfirmed #["olean"] "why" false]).exitCode == 1
 #guard (counts [.unconfirmed #["messages"] "why" true]).verdict == "UNKNOWN"
 #guard (counts [.stale "why", .same]).verdict == "UNKNOWN"
+-- the wrong olean beside an ilean that varies is a confirmed wrong keep: exit 1
+#guard ((counts [wrongBesideUnstable]).verdict, (counts [wrongBesideUnstable]).exitCode) == ("confirmed", 1)

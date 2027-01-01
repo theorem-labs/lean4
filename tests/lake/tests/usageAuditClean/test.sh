@@ -64,6 +64,11 @@ act edit "$work/clean.json" "$work/fresh-b2.json" 'm["modules"]["B"]["parts"]["o
 act edit "$work/cut.json" "$work/cut-none.json" 'for r in m["modules"].values(): r["kept"] = False'
 act edit "$work/clean.json" "$work/clean-id.json" 'm["modules"]["B"]["identity"] = "0" * 64'
 act edit "$work/clean.json" "$work/clean-nob.json" 'del m["modules"]["B"]'
+# A wrong .olean beside an .ilean that is another one in every compile: the clean compile's B and two more fresh compiles
+# of B each give another .ilean, and all three B's own .olean, where the cutoff build kept C's (cut-b).
+act edit "$work/clean.json" "$work/clean-il.json" 'm["modules"]["B"]["parts"]["ilean"] = "0" * 63 + "a:1"'
+act edit "$work/clean.json" "$work/fresh-il1.json" 'm["modules"]["B"]["parts"]["ilean"] = "0" * 63 + "b:1"'
+act edit "$work/clean.json" "$work/fresh-il2.json" 'm["modules"]["B"]["parts"]["ilean"] = "0" * 63 + "c:1"'
 # fresh_store NAME: a copy of the workspace's store (its entries, its enabled control) for one row.
 fresh_store() { rm -rf "$work/$1"; cp -r "$work/w.cache/usage" "$work/$1"; echo "$work/$1/v1"; }
 ctl() { act field "$1/ctl/cutoff" "$2"; }
@@ -96,10 +101,22 @@ st=$(fresh_store m4)
 before=$(digest "$st/ctl/cutoff")
 run m4 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean.json" \
   --confirm-manifest "$work/clean.json" --confirm-manifest "$work/fresh-b2.json" --store "$st"
-if [ $rc = 0 ] && has m4 "usage audit: nondeterministic: B: olean" && has m4 "3 kept modules recompiled, 0 differ" &&
+# Exit 6, not 0: a nondeterministic module's keep is neither confirmed nor cleared, so the audit does not pass. This is
+# also the control of m9: when the parts that vary are all that differs, nothing is confirmed.
+if [ $rc = 6 ] && has m4 "usage audit: nondeterministic: B: olean" && has m4 "3 kept modules recompiled, 0 differ" &&
     [ "$(digest "$st/ctl/cutoff")" = "$before" ]
-then ok "m4: fresh compiles that differ from each other: nondeterministic, the cutoff stays on"
+then ok "m4: fresh compiles that differ from each other: nondeterministic, exit 6, the cutoff stays on"
 else fail "m4: exit $rc: $(cat "$work/m4.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
+
+st=$(fresh_store m9)
+g0=$(ctl "$st" generation)
+run m9 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean-il.json" \
+  --confirm-manifest "$work/fresh-il1.json" --confirm-manifest "$work/fresh-il2.json" --store "$st"
+if [ $rc = 1 ] && has m9 "usage audit: differs: B: olean (confirmed); nondeterministic: ilean" &&
+    has m9 "usage audit: 3 kept modules recompiled, 1 differ" && [ "$(ctl "$st" enabled)" = false ] &&
+    [ "$(ctl "$st" generation)" = $((g0 + 1)) ]
+then ok "m9: a wrong .olean beside an .ilean that varies: confirmed on the .olean, the .ilean named, the cutoff goes off"
+else fail "m9: exit $rc: $(cat "$work/m9.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
 
 st=$(fresh_store m5)
 run m5 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-none.json" --clean-manifest "$work/clean.json" --store "$st"
@@ -360,8 +377,9 @@ ingest i1 --evidence "$work/ev.json" --commit "$commit" --run 77 --attempt 1
 [ $rc = 0 ] && has i1 "3 kept modules recompiled, 0 differ" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
   ok "i1: a sample whose fresh compiles are the kept entries: nothing written" || fail "i1: exit $rc: $(cat "$work/i1.out")"
 ingest i5 --evidence "$work/ev-nd.json" --commit "$commit" --run 77 --attempt 1
-[ $rc = 0 ] && has i5 "usage audit: nondeterministic: B: olean" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
-  ok "i5: fresh compiles that differ from each other: nothing written" || fail "i5: exit $rc: $(cat "$work/i5.out")"
+# Exit 6, not 0, as in m4: a nondeterministic module is neither confirmed nor cleared.
+[ $rc = 6 ] && has i5 "usage audit: nondeterministic: B: olean" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i5: fresh compiles that differ from each other: exit 6, nothing written" || fail "i5: exit $rc: $(cat "$work/i5.out")"
 ingest i6 --evidence "$work/ev-entry.json" --commit "$commit" --run 77 --attempt 1
 has i6 "usage audit: not comparable: B: its entry" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
   ok "i6: an entry that is not the module's, read from the store, is not comparable" || fail "i6: $(cat "$work/i6.out")"
@@ -392,6 +410,16 @@ before=$(digest "$st/ctl/cutoff")
 ingest i3 --evidence "$work/ev-b.json" --commit "$commit" --run 77 --attempt 1
 [ $rc = 4 ] && has i3 "made under control generation $gi" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
   ok "i3: the same claim replayed after the disable changes nothing" || fail "i3: exit $rc: $(cat "$work/i3.out")"
+# A wrong .olean that both fresh compiles agree on, beside an .ilean on which they differ: confirmed on the .olean, on a
+# store of its own at the evidence's generation.
+act edit "$work/ev.json" "$work/ev-il.json" \
+  'f = m["modules"]["B"]["fresh"]; [p.__setitem__("olean", "0" * 63 + "1") for p in f]; f[0]["ilean"] = "0" * 63 + "3"; f[1]["ilean"] = "0" * 63 + "4"'
+st=$(fresh_store i9)
+ingest i9 --evidence "$work/ev-il.json" --commit "$commit" --run 77 --attempt 1
+if [ $rc = 1 ] && has i9 "usage audit: differs: B: olean (confirmed); nondeterministic: ilean" &&
+    [ "$(ctl "$st" enabled)" = false ] && [ "$(ctl "$st" generation)" = $((gi + 1)) ]
+then ok "i9: a wrong .olean beside an .ilean that varies: confirmed on the .olean, the cutoff goes off"
+else fail "i9: exit $rc: $(cat "$work/i9.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
 
 ## On a shared store (a fake Cloud Storage bucket, `../usageSharedStore/fake_cache.py`): `auditor` may read and write
 ## the target stores and the staging store.

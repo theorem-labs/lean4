@@ -1,7 +1,8 @@
 import Lake.Build.Usage.Audit
 /-! The clean audit's confirmation rule (`Lake.Usage.confirmMismatch`), on records: a mismatch two fresh compiles agree
 on is confirmed, one they disagree on is nondeterministic, and one only on parts the fresh compiles do not make (the IR
-record of a module that postpones code generation, in Lake mode) is not comparable, never confirmed.
+record of a module that postpones code generation, in Lake mode) is not comparable, never confirmed. A part on which they
+disagree hides no wrong part on which they agree.
 -/
 open Lean Lake Lake.Usage
 
@@ -9,7 +10,7 @@ def kindOf : CleanOutcome → String
   | .same => "same"
   | .notComparable _ => "notComparable"
   | .needsConfirmation _ => "needsConfirmation"
-  | .confirmed _ => "confirmed"
+  | .confirmed .. => "confirmed"
   | .nondeterministic _ => "nondeterministic"
 
 def h (n : Nat) : Option Sha256 := some (sha256Bytes (toString n).toUTF8)
@@ -48,3 +49,24 @@ def keptNoIR : CompileParts := {identity := id0, parts := #[("olean", h 1), ("ir
 -- a fresh compile of another identity
 #guard kindOf (confirmMismatch kept #["olean"] {identity := h 9, parts := #[("olean", h 2)]}
   {identity := id0, parts := #[("olean", h 2)]} among) == "notComparable"
+
+-- a wrong olean that both fresh compiles agree on, beside an ilean that is another one in each: confirmed on the olean,
+-- the ilean named, exit 1
+def among2 : Array String := #["olean", "ilean"]
+def kept2 : CompileParts := {identity := id0, parts := #[("olean", h 1), ("ilean", h 6)]}
+def audited (o : CleanOutcome) : Array String × UInt32 :=
+  let ms : Array CleanModule := #[{module := `B, source := "m", outcome := o}]
+  (CleanCounts.lines (CleanCounts.of ms) ms, (CleanCounts.of ms).exitCode)
+def wrongBesideUnstable : CleanOutcome := confirmMismatch kept2 #["olean", "ilean"]
+  {identity := id0, parts := #[("olean", h 2), ("ilean", h 7)]} {identity := id0, parts := #[("olean", h 2), ("ilean", h 8)]}
+  among2
+#guard kindOf wrongBesideUnstable == "confirmed"
+#guard audited wrongBesideUnstable == (#["usage audit: differs: B: olean (confirmed); nondeterministic: ilean",
+  "usage audit: 1 kept modules recompiled, 1 differ"], 1)
+-- the control: the olean is the kept one, and the ilean alone varies: nondeterministic on the ilean, exit 6 (neither
+-- confirmed nor cleared, so no pass)
+def unstableAlone : CleanOutcome := confirmMismatch kept2 #["ilean"]
+  {identity := id0, parts := #[("olean", h 1), ("ilean", h 7)]} {identity := id0, parts := #[("olean", h 1), ("ilean", h 8)]}
+  among2
+#guard audited unstableAlone == (#["usage audit: nondeterministic: B: ilean",
+  "usage audit: 1 kept modules recompiled, 0 differ"], 6)
