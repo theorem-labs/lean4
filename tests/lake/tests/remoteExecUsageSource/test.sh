@@ -17,10 +17,9 @@ barrier_race() (
     export FAKE_INPUT_BARRIER="$barrier" FAKE_INPUT_BARRIER_TARGET=T.B
     export FAKE_ANSWER_BARRIER="$barrier" FAKE_ANSWER_BARRIER_TARGET=T.B
     if [ "${SOURCE_RACE_REFERENCE:-0}" = 1 ]; then
-      LAKE_REMOTE_EXEC=grpc://fake:1 LAKE_REMOTE_EXEC_FALLBACK=fail \
-        LAKE_REMOTE_EXEC_CLIENT="$HERE/../remoteExec/fake_lean_remote.py" \
-        FAKE_VERIFY_COMPILER="$LAKE_REMOTE_EXEC_SYSROOT/bin/lean" \
-        FAKE_LOG="$W/$label.requests" LAKE_REMOTE_EXEC_LOG="$W/$label.jsonl" build_at "$label" "$tree" "$@"
+      # The reference Lake goes through the same fake reclient, with no local fallback
+      LAKE_REMOTE_EXEC_FALLBACK=fail FAKE_VERIFY_COMPILER="$LAKE_REMOTE_EXEC_SYSROOT/bin/lean" \
+        remote_build "$label" "$tree" "$@"
     else
       remote_build "$label" "$tree" "$@"
     fi
@@ -132,9 +131,18 @@ compare_fresh_b() {
     reference_status=0
     SOURCE_RACE_REFERENCE=1 LAKE="$C_SOURCE_REFERENCE_LAKE" LAKE_CACHE_DIR="$release.cache" FAKE_CAS="$release.cas" \
       barrier_race race-release "$release" T.B:elabArts || reference_status=$?
-    test_exp "$reference_status" = 0
     test_cmd_eq path source_forms race-release T.B "$release" reference
-    match_text 'compiled rewritten B' "$W/race-release.out"
+    # A reference Lake from before the check compiles the rewritten B; one with the check refuses B as this Lake does
+    if [ "$reference_status" = 0 ]; then
+      echo 'the reference Lake compiled the rewritten B (it has no check of the source)'
+      match_text 'compiled rewritten B' "$W/race-release.out"
+    else
+      echo 'the reference Lake refused the rewritten B (it has the check of the source)'
+      test_exp "$reference_status" = 1
+      match_text 'T/B.lean: source file was modified during the build' "$W/race-release.out"
+      no_match_text 'compiled rewritten B' "$W/race-release.out"
+      test_exp ! -e "$release/$OUT/B.olean"
+    fi
     for ext in olean ilean; do test_cmd cmp "$tree/$OUT/A.$ext" "$release/$OUT/A.$ext"; done
     test_cmd cmp "$tree/.lake/build/ir/T/A.c" "$release/.lake/build/ir/T/A.c"
   fi
