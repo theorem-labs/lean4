@@ -469,6 +469,10 @@ def bv_tree(label="bv", **env):
     if label in BV_BUILT:
         return BV_BUILT[label]
     BV_BUILT[label] = False
+    # a confirmed row before this one left the cutoff off, and the next audit is what removes that control: with it off,
+    # the second build would keep nothing
+    if os.path.exists(CONTROL):
+        os.remove(CONTROL)
     write("lakefile.toml", 'name = "bv"\n[[lean_lib]]\nname = "V"\n')
     write("V/A.lean", "def a : Nat := 1\n" + ("" if label == "bv" else f"def tree_{label} : Nat := 0\n"))
     write("V.lean", """import V.A
@@ -548,15 +552,16 @@ def image_path():
 
 
 def image_other():
-    """The same check with another image's digest: that file was not read on the image a compile would run on now, so
-    the module is stale, and never equal. Before the repair the path alone refused it (`OUTSIDE`), which is not this
-    verdict: the text tells the two apart, not the exit code alone."""
+    """The same check with another image's digest, in the form Lake writes (`image:<hex>`): that file was not read on
+    the image a compile would run on now (the suite's is `sha256:0…01`), so the module is stale, and never equal. Before
+    the repair the path alone refused it (`OUTSIDE`), which is not this verdict: the text tells the two apart, not the
+    exit code alone."""
     global TREE
     was, TREE = TREE, f"{W}/bv"
     try:
         if not bv_tree():
             return
-        keep = planted_keep("image_other", lambda expect: f"image:sha256:{'0' * 63}2")
+        keep = planted_keep("image_other", lambda expect: f"image:{'0' * 63}2")
         if not keep:
             return
         r = audit("image_other", keep).end()
@@ -582,6 +587,36 @@ def outside_path():
         r = audit("outside_path", keep).end()
         judged(r, 2, NOT_COMPARABLE % ("V", OUTSIDE) + "$", [])
         check(not r.line("audit: V: same"), "outside_path: it is never equal", r.said)
+    finally:
+        TREE = was
+
+
+def wrong_of(keep, **parts):
+    """`keep` with `parts` of its entry's outputs replaced by other digests: a wrong keep that holds the same file
+    checks."""
+    e = json.load(open(f"{STORE}/cas/{keep['entry']}", encoding="utf-8"))
+    assert all(p in e["outputs"] for p in parts), (parts, e["outputs"])
+    e["outputs"].update(parts)
+    return dict(keep, entry=blob(text(e).encode()))
+
+
+CONFIRMED_V = "audit: V: confirmed: olean; its fresh compiles ran on the build service"
+
+
+def wrong_image():
+    """The keep of `image_path`, whose compile ran `cadical` of the build service's image, with another `.olean` in its
+    entry: the audit compares it, its three fresh compiles give V's own `.olean`, and the wrong keep is confirmed, exit
+    1, the cutoff off. This is what the repair is for: before it, the path alone made such a keep not comparable
+    (`OUTSIDE`), so no sample could find it wrong."""
+    global TREE
+    was, TREE = TREE, f"{W}/bv"
+    try:
+        if not bv_tree():
+            return
+        keep = planted_keep("wrong_image", lambda expect: expect)
+        if not keep:
+            return
+        judged(audit("wrong_image", wrong_of(keep, olean=WRONG)).end(), 1, CONFIRMED_V, ["V"] * 3, off=True)
     finally:
         TREE = was
 
@@ -670,6 +705,15 @@ def real_changed():
     in_real_tree("real_changed", act, "bvo", OTHER_IMAGE)
 
 
+def wrong_real():
+    """The keep of `real_same`, with the real file checks on the image they were read on, with another `.olean` in its
+    entry: confirmed, exit 1, the cutoff off. Before the repair: not comparable (`REAL_OUTSIDE`)."""
+    def act(keep):
+        r = audit("wrong_real", wrong_of(keep, olean=WRONG), LAKE_REMOTE_EXEC_TOOLCHAIN=REAL_IMAGE).end()
+        judged(r, 1, CONFIRMED_V, ["V"] * 3, off=True)
+    in_real_tree("wrong_real", act)
+
+
 def real_selector():
     """The keep of `real_same`, decided on the real image, audited on another one: the audit compares nothing, since
     the keep was decided for another worker selector, and says so, before and after the repair alike. The file checks
@@ -696,6 +740,10 @@ def real_decision():
             check(first and first[-1].get("verdict") != "keep",
                   "real_decision: the first build on the real image kept no entry of V read on the suite's image", first)
         write("V/A.lean", "\ndef unused2 : Nat := 0\n", "a")
+        # with the cutoff off (a confirmed row before this one) no build keeps anything, and this row would pass for
+        # that reason alone
+        if os.path.exists(CONTROL):
+            os.remove(CONTROL)
         r = Run("bvr3", "build", "V", LAKE_USAGE_DECISIONS=f"{W}/bvr3.dec", LAKE_REMOTE_EXEC_TOOLCHAIN=THIRD_IMAGE).end()
         v = [d for d in lines(f"{W}/bvr3.dec") if d.get("module") == "V"]
         check(r.rc == 0 and v and v[-1].get("verdict") != "keep",
@@ -733,7 +781,7 @@ BUILT = [a["action"] for r in (first, second) for a in r.answers if a.get("outpu
 
 ALL = (right, wrong_c, wrong_messages, needs_mode, cached_wrong, clock, down_first, down_third, source_edited, need_edited, exec_bit,
        runtime_gone, runtime_again, import_lost, import_no_record, import_edited, build_starts, plugin_no_record,
-       image_path, image_other, outside_path, real_same, real_changed, real_selector, real_decision)
+       image_path, image_other, outside_path, wrong_image, real_same, real_changed, wrong_real, real_selector, real_decision)
 names = os.environ.get("ROWS", "").split() or [f.__name__ for f in ALL]
 unknown = set(names) - {f.__name__ for f in ALL}
 if unknown:
