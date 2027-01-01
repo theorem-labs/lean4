@@ -1156,9 +1156,11 @@ graph. Lake builds take the same fields from Lake's own module graph, the one th
 
 `.qkeys` 1, `.qtrace` 4, `.qcontrib` 9, COMPILE.json 3 (2 had no `natives`; the identity's own `v` stays 2,
 since `natives` is not in it), ENTRY 8, DECISION 3, store layout `usage/v1`. A reader refuses any
-other version, and the decision then compiles the module with the rule `version`. The versions of `.qkeys`, `.qcontrib`
-and ENTRY are part of the compile identity (C3), so an entry of an older one is not even looked up; a collection still
-reads it, for the blobs that it names (`retainedVersions`). Lake's cache mapping names the contribution record stored
+other version, and the decision then compiles the module with the rule `version`; an ENTRY of version 7 is the one
+exception (`usableEntryVersions`): it is looked up and kept, and its keep names no build of it. The versions of
+`.qkeys` and `.qcontrib` are part of the compile identity (C3), so an entry made with an older one is not even looked
+up. The identity names ENTRY version 7 (`identityEntryFormat`), not 8, so that the field `build` of version 8 moves no
+key. A collection still reads every entry, for the blobs that it names (`retainedVersions`). Lake's cache mapping names the contribution record stored
 with the outputs (`qcs`, its SHA-256), and a mapping that names none is not restored. The record travels with the
 outputs, as the cache artifact `qc` and in the module's archive. The other formats the decision reads:
 
