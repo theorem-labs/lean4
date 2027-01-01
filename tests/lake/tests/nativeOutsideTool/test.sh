@@ -32,9 +32,11 @@ lakefile() {
 lakefile "\"-isystem\", \"$W/inc\""
 printf 'def T.a : Nat := 1\n' > T/A.lean
 printf 'import T.A\ndef T.b : Nat := T.a + 1\n' > T.lean
-# native NAME: `lake build -v` into NAME.out; prints how many native steps it built (C objects, shared libraries)
+# native NAME: `lake build -v` into NAME.out; prints how many native steps it built (C objects, shared libraries). A
+# failed build's output and a FAILURE line go to stderr: a caller takes stdout (`n=$(native NAME)`), and the suite then
+# stops there, so on stdout they would reach no log
 native() {
-  "$LAKE" build -v > "$1.out" 2>&1 || { cat "$1.out"; echo "FAILURE: build $1 failed"; exit 1; }
+  "$LAKE" build -v > "$1.out" 2>&1 || { cat "$1.out" >&2; echo "FAILURE: build $1 failed" >&2; exit 1; }
   grep -cE 'Built T[^ ]*:(c\.o|shared|dynlib)' "$1.out" || true
 }
 first=$(native first)
