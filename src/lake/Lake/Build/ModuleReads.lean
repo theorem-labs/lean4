@@ -9,6 +9,7 @@ public import Lake.Build.Trace
 public import Std.Data.HashSet
 public import Std.Data.HashMap
 import Lean.Data.Json
+import Lean.Data.PersistentHashSet
 public import Lean.Util.ReadRecord
 public import Lean.Util.ToolchainDigest
 public import Lake.Build.Usage.Files
@@ -191,11 +192,16 @@ record here and the newest store entry of its compile is an older Lake's (below 
 so that a user does not take the compiles for a fault. Such a module compiles once, or is fetched once, and after that
 is reused as any other; a module that starts a program compiles in every build (`ReadCheck.keyedStart`), which the
 notice does not count again, since its record is then this Lake's.
+
+Both sets are persistent (`Lean.PersistentHashSet`): a value in a reference that several threads share is never
+exclusive, so an insert into a `Std.HashSet` there copies all its buckets, while the reference is taken. One insert per
+module in each build then costs time in the square of the number of modules, and the build's other threads spin on the
+reference meanwhile. A persistent insert copies only the nodes on the path to its key.
 -/
-initialize olderLakeModules : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+initialize olderLakeModules : IO.Ref (Lean.PersistentHashSet String) ← IO.mkRef {}
 
 /-- The modules whose own read record this build found in the build directory (`ModuleReads.load`), of any version. -/
-initialize modulesWithRecord : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+initialize modulesWithRecord : IO.Ref (Lean.PersistentHashSet String) ← IO.mkRef {}
 
 /-- Notes `module` in `olderLakeModules`: an older Lake made its last build. -/
 public def noteOlderLake (module : String) : BaseIO Unit :=
@@ -211,7 +217,7 @@ public def noteOlderEntry (module : String) : BaseIO Unit := do
 how many, and why; `none` when it found none. Empties the set, so that a second build in the same process says only
 what it found itself. -/
 public def olderLakeNotice? : BaseIO (Option String) := do
-  let n ← olderLakeModules.modifyGet fun s => (s.size, {})
+  let n := (← olderLakeModules.modifyGet fun s => (s, {})).fold (fun n _ => n + 1) 0
   if n == 0 then return none
   let what := if n == 1 then "1 module was not reused from its last build: an older Lake wrote its read record or store entry"
     else s!"{n} modules were not reused from their last build: an older Lake wrote their read records or store entries"
