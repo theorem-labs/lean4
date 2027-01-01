@@ -7,7 +7,7 @@
   store.py keep ROOT MOD INPUT         the control generation of the keep that MOD's mapping for INPUT carries
                                        (`usageKeep`, C4); fails if the mapping carries none (a compile's)
 
-ROOT is the scope's directory, e.g. `<store>/a0/v2/<githash>/<platform>/test`.
+ROOT is the scope's directory, e.g. `<store>/a0/v3/<githash>/<platform>/test`.
 """
 
 import json

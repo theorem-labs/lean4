@@ -198,28 +198,32 @@ case_read_through() {
 }
 
 case_read_old_namespace() {
-  # The same export must miss when stored under v1 and restore under v2.
-  rm -rf "$STORE_DIR/a0/v1" "$STORE_DIR/a0/v2"
+  # The same export must miss when stored under v1 or v2 (the namespaces of older Lakes) and restore under v3.
+  rm -rf "$STORE_DIR/a0/v1" "$STORE_DIR/a0/v2" "$STORE_DIR/a0/v3"
   seed_remote --scope "$(remote_scope_ns v1)"
+  seed_remote --scope "$(remote_scope_ns v2)"
   test_exp -d "$STORE_DIR/a0/v1"
+  test_exp -d "$STORE_DIR/a0/v2"
   fresh
   : > "$SERVER_LOG"
   LAKE_REMOTE_CACHE=ok test_out 'Built Test' build Test native
   match_text 'Built native' produced.out
   test_cmd_eq "$(remote_targets)" count_path /in/ "$SERVER_LOG"
-  test_cmd_eq "$(remote_targets)" count_path /v2/ "$SERVER_LOG"
+  test_cmd_eq "$(remote_targets)" count_path /v3/ "$SERVER_LOG"
   test_cmd_eq 0 count_path /v1/ "$SERVER_LOG"
+  test_cmd_eq 0 count_path /v2/ "$SERVER_LOG"
   test_cmd_eq 0 count_path /a/ "$SERVER_LOG"
 
-  seed_remote --scope "$(remote_scope_ns v2)"
+  seed_remote --scope "$(remote_scope_ns v3)"
   fresh
   : > "$SERVER_LOG"
   LAKE_REMOTE_CACHE=ok test_not_out 'Built ' -v build Test native
   test_cmd_eq "$(remote_targets)" count_path /in/ "$SERVER_LOG"
   test_cmd_eq "$(remote_targets)" count_path /a/ "$SERVER_LOG"
   test_cmd_eq 0 count_path /v1/ "$SERVER_LOG"
+  test_cmd_eq 0 count_path /v2/ "$SERVER_LOG"
   test_cmd cmp seed-build/lib/lean/Test.olean .lake/build/lib/lean/Test.olean
-  rm -rf "$STORE_DIR/a0/v1"
+  rm -rf "$STORE_DIR/a0/v1" "$STORE_DIR/a0/v2"
 }
 
 case_read_404() {

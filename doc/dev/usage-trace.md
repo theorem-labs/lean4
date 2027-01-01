@@ -232,9 +232,10 @@ lists every observation that code in a compile makes of files, sockets, processe
 check, which the decision answers by observing the file again; an observation it cannot key makes the entry
 uncacheable (`uncacheable:io`). TCP and UDP operations are such observations. Only the import loader's own
 header-phase loads (phase `h`) of files listed in the compiler-digest manifest (C3) are keyed by `compilerDigest`.
-Every other observation of a toolchain path (an open, read, digest, `mmap`, `exec`, `dlopen` or listing by
+Every other observation of a toolchain path (an open, read, digest, `mmap`, `dlopen` or listing by
 compile-time code, of `bin/lean`, `lib/lean/Lake/**` or anything else) is an exact-byte `io` check: normalization
-serves only the compiler identity and never stands for byte equality.
+serves only the compiler identity and never stands for byte equality. An `exec` is the exception: a compile that
+starts a program gets no key, except the toolchain's `bin/cadical`, whose `exec` is an exact-byte `io` check.
 
 While a compile records, the memory of a loaded `.olean` file is never released, as the records hold names in it by
 address (`lean_compacted_region_free`): a command that loads and frees environments (`withImportModules`) keeps each of
@@ -728,7 +729,7 @@ build is this process's running one, or when it is a restore's (`{"restored": tr
 current namespace, or of an archive such a mapping names). A build directory's `.ltar` counts by its sidecar
 `<module>.ltar.commit` (commit, input hash, the archive's digest, `Module.ltarCommit?`); `Module.packLtar` packs only
 a result whose trace counts. Mappings of an older namespace are never read: `CacheOutput.schemaVersion` and
-`CacheMap.schemaVersion` are `2026-12-24`, `remoteCacheScope` is `v2/…`, `entryVersion` was 2 then; so the first build after
+`CacheMap.schemaVersion` are `2026-12-24`, `remoteCacheScope` was `v2/…` (it is `v3/…` since read record version 5), `entryVersion` was 2 then; so the first build after
 the change builds everything once. A toolchain not admitted at the start commits and publishes nothing; its results are
 local only and its build does not fail for that. Rows: `tests/lake/tests/buildCommit` (kill, archive, sidecar,
 caches), `toolchainTrace` (ldswap, leanswap, consistent, inplace, linktarget, helper, checkpoint), `cache` (a pre-r11
@@ -764,7 +765,7 @@ them out (`Lean.ReadRecord.filterEntries`); a read of a toolchain file by compil
 bytes. A compile-phase load of an import artifact, or a question whether one is there, is never keyed: the key holds
 the import's answers to the compile's questions, not its bytes. A socket operation (`tcp`, `udp`), a query of the
 machine's state (`system`), and an object mapped after startup that matched no file give no key. The module's record
-(`reads.json`, format 4,
+(`reads.json`, format 5,
 `Lake.ModuleReads`) carries the checks that no file Lake hashes covers (`ModuleReads.checks`: toolchain files read by
 compile-time code, and objects the loader mapped that Lake did not hand the compile), and `ModuleReads.trace?` makes
 them on Lake's trace route: a check that fails gives the module a trace no build has. A restore from Lake's cache by the
@@ -772,7 +773,7 @@ module's key makes them first too (`cachedReadsRefusal?`). The store's entry hol
 `needs` files too, whose bytes the module's key holds and its compile identity does not. One function makes both sets from
 the compile's read record, for a compile here and on the build service (`Lake.ModuleReads.classify`, whose `ReadVerdict`
 the entry's writer takes whole), so no route can write an entry without them. An entry holds them rooted
-(`ws:<rel>`, `tc:<rel>`), as `{"v": 1, "checks": [[path, op, expect], …]}` in canonical order
+(`ws:<rel>`, `tc:<rel>`), as `{"v": 2, "checks": [[path, op, expect], …]}` in canonical order
 (`ReadCheck.toJsonSet`), and the decision makes them again before a keep. A check of a file outside the toolchain
 holds only if this build would hand the compile a file at that very path (`Lake.handedDecideFiles`), since the
 compile's identity holds neither the library's `needs` nor where the package is. For a compile here these are the
@@ -882,7 +883,7 @@ the manifest's order. It is machine-local: never shipped, never cached.
 An entry is one earlier compile's result, as canonical JSON named by the SHA-256 of its bytes:
 
 ```
-{"v":8,"module":…,"identity":hex64,"keys":sha256,"trace":sha256|null,"contrib":sha256,"closure":sha256,
+{"v":9,"module":…,"identity":hex64,"keys":sha256,"trace":sha256|null,"contrib":sha256,"closure":sha256,
  "reads":sha256|null,"times":sha256|null,"commands":sha256|null,
  "outputs":{"olean":…,"olean.server":…,"olean.private":…,"ilean":…,"ir.sig":…,"ir":…,"c":…,"bc":…,"log":…},
  "toolchain":githash,"compiler":hex64,"reusedCommands":int,"writer":"lake"|"buck",
@@ -1059,7 +1060,7 @@ rule outside the set below, any other combination of `record`, `verdict`, `rule`
 | `provider` | the closure module that gives the new answer |
 | `entry` | the kept entry's name; `null` for any other record, as are the next two |
 | `store` | of a keep, the store that held the entry: `local`, or `shared` when the shared store's index named it and the local one's did not |
-| `writer` | of a keep, the build that wrote the entry, as the entry names it: `{"writer","build","commit","createdAt"}`, the program (`lake` or `buck`), the build's id (`null` for an entry that `lake cache usage-record --compile` made; for an entry of version 7, which an older Lake wrote and this Lake still keeps, the fixed text `none: an entry of version 7, written by a Lake that named no build`, never an empty text), the commit it recorded the entry for (`null` for a build without one) and the time |
+| `writer` | of a keep, the build that wrote the entry, as the entry names it: `{"writer","build","commit","createdAt"}`, the program (`lake` or `buck`), the build's id (`null` for an entry that `lake cache usage-record --compile` made, never an empty text; a keep that a Lake of ENTRY version 8 wrote of an entry of version 7 names the fixed text `none: an entry of version 7, written by a Lake that named no build`, which this Lake reads back), the commit it recorded the entry for (`null` for a build without one) and the time |
 | `candidates` | the number of entry names the identity's index gave, at most 16, whether the decision read them or not |
 | `questions` | the question count of the kept entry's trace; for a compile, of the trace whose failure the reason reports; 0 when no trace was read |
 | `answerNs` | monotonic-clock nanoseconds the decision spent computing answers |
@@ -1155,11 +1156,13 @@ graph. Lake builds take the same fields from Lake's own module graph, the one th
 ## Format versions
 
 `.qkeys` 1, `.qtrace` 4, `.qcontrib` 9, COMPILE.json 3 (2 had no `natives`; the identity's own `v` stays 2,
-since `natives` is not in it), ENTRY 8, DECISION 3, store layout `usage/v1`. A reader refuses any
-other version, and the decision then compiles the module with the rule `version`; an ENTRY of version 7 is the one
-exception (`usableEntryVersions`): it is looked up and kept, and its keep names no build of it. The versions of
+since `natives` is not in it), ENTRY 9, DECISION 3, store layout `usage/v1`. A reader refuses any
+other version, and the decision then compiles the module with the rule `version`. An ENTRY of version 8 or 7 holds
+no check of a program that the compile started from a file that it had written itself, so after an update from a Lake that wrote one each module compiles once, or is fetched once (`entryVersion`). The exceptions: a module whose compile starts a program compiles in every build (it has no key), and a mapping of the shared remote cache that an older Lake uploaded is not read (`remoteCacheScope`), so each module and each native artifact (C object, library) is uploaded there once more. A build looks up and queues mappings only under `v3`. It can still download an artifact from `v2`, when a mapping that an older Lake left in the local cache names that scope and the artifact is not in the local cache. `lake cache push`, which a build that takes claims starts itself, uploads the lines that an older Lake left in the push queue to the scope that each line names. A build that finds a module whose read record or
+entry an older Lake wrote says so once, at its end: `lake: N modules were not reused from their last build: an older
+Lake wrote their read records or store entries, …` (`Lake.olderLakeNotice?`). The versions of
 `.qkeys` and `.qcontrib` are part of the compile identity (C3), so an entry made with an older one is not even looked
-up. The identity names ENTRY version 7 (`identityEntryFormat`), not 8, so that the field `build` of version 8 moves no
+up. The identity names ENTRY version 7 (`identityEntryFormat`), not 9, so that a new ENTRY version moves no
 key. A collection still reads every entry, for the blobs that it names (`retainedVersions`). Lake's cache mapping names the contribution record stored
 with the outputs (`qcs`, its SHA-256), and a mapping that names none is not restored. The record travels with the
 outputs, as the cache artifact `qc` and in the module's archive. The other formats the decision reads:
@@ -1169,5 +1172,5 @@ outputs, as the cache artifact `qc` and in the module's archive. The other forma
 | `compiler-digest.manifest` | 1 (first line) | `Lean.Toolchain.Manifest.parse`, `compiler-digest.py` |
 | `compiler-digest.verified` | 1 (first line) | `Lean.Toolchain.admit` |
 | read record (`lean --reads`) | 10 | `Lake.ModuleReads.classify` (`Lean.ReadRecord.version`) |
-| module read record (`reads.json`) | 4 | `Lake.ModuleReads.fromJson?` (`moduleReadsVersion`) |
-| read checks of an entry | 1 (`"v"`) | `Lake.ReadCheck.fromJsonSet?` (`readChecksVersion`) |
+| module read record (`reads.json`) | 5 | `Lake.ModuleReads.fromJson?` (`moduleReadsVersion`) |
+| read checks of an entry | 2 (`"v"`) | `Lake.ReadCheck.fromJsonSet?` (`readChecksVersion`) |

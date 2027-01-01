@@ -41,19 +41,23 @@ public def compileVersion : Nat := 3
 /-- The version of the compile identity's fields (`identityJson`). It is not COMPILE.json's: a field of COMPILE.json that
 the identity leaves out changes no identity, so the store's entries stay good. -/
 public def identityVersion : Nat := 2
-/-- The version of the store entries this Lake writes. An entry of a version outside `usableEntryVersions` is refused
-(`Store.readEntry`, rule `version`) and the module compiles. Version 2 came with the namespace that only a build's commit writes (PC14
+/-- The version of a store entry; an entry of another version is refused (`Store.readEntry`, rule `version`) and the
+module compiles. That check, which every Lake makes on both sides, is what keeps the versions apart. Version 2 came with the namespace that only a build's commit writes (PC14
 r11). Version 3: the entry of a compile on the build service has the checks of its library's `needs` files
 (`Lake.ReadVerdict.checks`), which a version-2 one lacks without saying so. Versions 4 and 5 are the ones before this join: a key record and the
 closure's list in place of the question trace, without version 3's checks. Version 6 has both. Version 7: the
 closure's list names contribution records of version 9, whose headers say what the import compares of each name; an older
 record does not decode, so nothing could be compared with it. Version 8: the entry names the build that wrote it
-(`Entry.build`); it is version 7 with that one key more. -/
-public def entryVersion : Nat := 8
-/-- The entry versions a build uses: its own, and version 7, which an older Lake wrote and which differs from version 8
-only by naming no build (`Entry.format`, `Entry.writtenBy`). So an update of Lake from one that wrote version 7 keeps
-every module that the older Lake would keep. -/
-public def usableEntryVersions : List Nat := [7, entryVersion]
+(`Entry.build`). Version 9: an entry of version 7 or 8 holds no check of a program the compile started where the
+compile itself had made that program (a script it wrote among its scratch files), because the Lake that wrote it left
+every observation of such a file out of the record and out of the entry. A decision that used such an entry would
+keep the module although what the program read had changed, and the refusal of a started program
+(`ReadCheck.keyedStart`) has nothing to refuse in an entry that names none. So no version before 9 is
+used, and each module compiles once after the update, or is fetched once, and is reused after that as before. The
+exceptions: a module whose compile starts a program compiles in every build (it has no key), and a mapping of the
+shared remote cache that an older Lake uploaded is not read (`remoteCacheScope`), so each module and each native
+artifact (C object, library) is uploaded there once more. -/
+public def entryVersion : Nat := 9
 /-- The number the compile identity carries as `formats.entry`, which is NOT `entryVersion` and must not follow it.
 
 The identity is the key of the compile action, so every byte of it that changes makes the build service compile each
@@ -489,14 +493,10 @@ public structure Entry where
   reusedCommands : Nat := 0
   writer : String
   /-- The id of the build of Lake that wrote it (`Lake.decidingBuildId`: in a second pass the first pass's), as that
-  build's decisions name it (`DecisionRecord.build`); `none` where no build of Lake did, but `lake cache usage-record --compile`, and in an entry
-  of version 7. -/
+  build's decisions name it (`DecisionRecord.build`); `none` where no build of Lake did, but `lake cache usage-record --compile`. -/
   build : Option String := none
   commit : Option String
   createdAt : String
-  /-- The version the entry has in the store, one of `usableEntryVersions`: its bytes hold no `build` when it is 7, so
-  that `Entry.bytes` of an entry that was read are the bytes that name it. -/
-  format : Nat := entryVersion
 
 def entryKeys : Array String :=
   #["build", "closure", "commands", "commit", "compiler", "contrib", "createdAt", "identity", "keys", "module",
@@ -506,8 +506,8 @@ public def Entry.output? (e : Entry) (part : String) : Option Sha256 :=
   e.outputs.findSome? fun (p, d?) => if p == part then d? else none
 
 public def Entry.toJson (e : Entry) : Json :=
-  Json.mkObj <| (if e.format < 8 then [] else [("build", optJson e.build)]) ++ [
-    ("v", Lean.toJson e.format), ("module", Lean.toJson e.module), ("identity", Lean.toJson e.identity),
+  Json.mkObj [("build", optJson e.build),
+    ("v", Lean.toJson entryVersion), ("module", Lean.toJson e.module), ("identity", Lean.toJson e.identity),
     ("keys", Lean.toJson e.keys), ("trace", optJson e.trace), ("contrib", Lean.toJson e.contrib),
     ("reads", optJson e.reads),
     ("times", optJson e.times), ("commands", optJson e.commands), ("closure", Lean.toJson e.closure),
@@ -521,10 +521,10 @@ build with version 8. Before version 5 the question trace held what the compile 
 def retainedKeys (v : Nat) : Array String :=
   entryKeys.filter fun k => !(k == "closure" && v < 4) && !(k == "keys" && v < 5) && !(k == "build" && v < 8)
 
-/-- The fields of an entry of version `v`, one of `usableEntryVersions`, which the caller has checked. Private: it goes
-out of this module only as an `Entry` of a usable version or as a `RetainedEntry`. -/
-def Entry.ofFields? (v : Nat) (j : Json) : Except String Entry := do
-  exactKeys "ENTRY.json" j (retainedKeys v)
+/-- The fields of an entry of `entryVersion`, which the caller has checked. Private: its value does not hold the
+version, so it goes out of this module only as an `Entry` of `entryVersion` or as a `RetainedEntry`. -/
+def Entry.ofFields? (j : Json) : Except String Entry := do
+  exactKeys "ENTRY.json" j entryKeys
   let outs ← j.getObjVal? "outputs"
   exactKeys "ENTRY.json outputs" outs outputParts
   let outputs ← outputParts.mapM fun p => return (p, ← optField outs p)
@@ -544,26 +544,22 @@ def Entry.ofFields? (v : Nat) (j : Json) : Except String Entry := do
     toolchain := ← j.getObjValAs? String "toolchain"
     compiler := ← j.getObjValAs? Sha256 "compiler"
     reusedCommands := ← j.getObjValAs? Nat "reusedCommands"
-    build := ← if v < 8 then pure none else optField j "build"
+    build := ← optField j "build"
     commit := ← optField j "commit"
     createdAt := ← j.getObjValAs? String "createdAt"
-    format := v
   }
 
-/-- An entry that a build may use: one of `usableEntryVersions`. -/
+/-- An entry that a build may use: one of `entryVersion`. -/
 public def Entry.fromJson? (j : Json) : Except String Entry := do
-  let v ← j.getObjValAs? Nat "v"
-  unless usableEntryVersions.contains v do throw s!"ENTRY.json: version {v}, expected one of {usableEntryVersions}"
-  Entry.ofFields? v j
+  checkVersion "ENTRY.json" j entryVersion
+  Entry.ofFields? j
 
 /-- The versions of the entries that a store of `storeLayout` can list. A new `entryVersion` joins them by hand, once its
 reader is known to give every blob that it names (`retainedKeys` for one with other keys than `Entry`). -/
-public def retainedVersions : List Nat := [1, 2, 3, 4, 5, 6, 7, 8]
+public def retainedVersions : List Nat := [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 /-- A bump of `entryVersion` that forgets `retainedVersions` would stop every collection: it does not compile. -/
 example : entryVersion ∈ retainedVersions := by decide
-/-- Each usable version is one that a collection lists. -/
-example : usableEntryVersions.all (retainedVersions.contains ·) := by decide
 
 /--
 What a listed entry keeps in the store, whichever of `retainedVersions` it is: the retention's view of it
@@ -589,7 +585,7 @@ public def Entry.retained (e : Entry) : RetainedEntry where
     (#[("trace", e.trace), ("reads", e.reads), ("times", e.times), ("commands", e.commands)] ++ e.outputs).filterMap
       fun (f, h?) => h?.map (f, ·)
 
-/-- What an entry of a version `v` outside `usableEntryVersions` keeps, from its fields. -/
+/-- What an entry of the version `v` before `entryVersion` keeps, from its fields. -/
 def RetainedEntry.ofFields? (v : Nat) (j : Json) : Except String RetainedEntry := do
   let keys := retainedKeys v
   exactKeys "ENTRY.json" j keys
@@ -616,7 +612,7 @@ public def RetainedEntry.ofBytes? (name : EntryName) (bytes : ByteArray) : Excep
   unless retainedVersions.contains v do
     let newer := if v > entryVersion then " (from a newer Lake, whose collection can read it)" else ""
     throw s!"ENTRY.json: version {v}, expected one of {retainedVersions}{newer}"
-  if usableEntryVersions.contains v then return (← Entry.ofFields? v j).retained else RetainedEntry.ofFields? v j
+  if v == entryVersion then return (← Entry.ofFields? j).retained else RetainedEntry.ofFields? v j
 
 /-- The canonical bytes of an entry, which name it. -/
 public def Entry.bytes (e : Entry) : ByteArray := (canonicalJson e.toJson).toUTF8
@@ -825,13 +821,8 @@ public instance : FromJson EntryWriter where
       commit := ← optField j "commit"
       createdAt := ← j.getObjValAs? String "createdAt" }
 
-/-- What a keep's `writer` names as the build of an entry of version 7, which an older Lake wrote and which names no
-build. Only such an entry gives it (`Entry.writtenBy`); a build id is never this text. -/
-public def olderLakeBuild : String := "none: an entry of version 7, written by a Lake that named no build"
-
 public def Entry.writtenBy (e : Entry) : EntryWriter :=
-  {writer := e.writer, build := if e.format < 8 then some olderLakeBuild else e.build, commit := e.commit,
-   createdAt := e.createdAt}
+  {writer := e.writer, build := e.build, commit := e.commit, createdAt := e.createdAt}
 
 /--
 DECISION.json (C5), one line per decision, and one per self-check that found a difference or a closure fault. `record`

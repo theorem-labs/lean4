@@ -12,7 +12,8 @@ DECISION.json's one wire form (task 1.18, C5). Each record a producer writes goe
   diagnostic that never meets the production bar (`DecisionRecord.meetsProductionBar`), while each decision does;
 - a keep's `entry`, `store` and `writer`: the kept entry, the store that held it and the build that wrote it, without
   each of which the parser refuses a keep; a keep refused after the decision (`DecisionRecord.refused`) names none, and
-  a record other than a keep that names one is refused; the keep of an entry of version 7 names `olderLakeBuild`;
+  a record other than a keep that names one is refused; a keep that an older Lake wrote of an entry of version 7, whose
+  writer's build is that Lake's text for none, is read back;
 - a line of version 2, of an older Lake, without `store` and `writer`: read, and printed back as version 2;
 - a keep's `compile`, the compile binding it was decided on (`compileBinding`: its identity and the closure's
   contribution digests), which the parser reads back; a compile's record has none;
@@ -109,10 +110,11 @@ def main : IO UInt32 := do
   refused failures "a compile that names a store" (edit off.line "\"store\":null" "\"store\":\"local\"")
   refused failures "a compile that names a writer" (edit off.line "\"writer\":null" s!"\"writer\":{(toJson writer).compress}")
   refused failures "a keep whose writer's build is an empty text" (edit keep.line "\"build\":\"b0\"" "\"build\":\"\"")
-  -- the keep of an entry of version 7, which an older Lake wrote, names `olderLakeBuild` as the build
+  -- a keep that a Lake of entry version 8 wrote of an entry of version 7 names, as the build, that Lake's text for
+  -- none: this Lake reads such a line of a decision file back, although it keeps no entry of version 7 itself
   let older := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
-    (some (.here, {writer with build := some olderLakeBuild}))
-  roundTrip failures "a keep of an entry of version 7" older
+    (some (.here, {writer with build := some "none: an entry of version 7, written by a Lake that named no build"}))
+  roundTrip failures "a keep of an entry of version 7, of an older Lake" older
   -- a line of version 2, which an older Lake wrote, has no `store` and no `writer`: the parser reads it, a keep too,
   -- and prints it back as version 2; the same keys under version 3 are refused
   let old2 := {keep with v := 2, store := none, writer := none}

@@ -82,8 +82,13 @@ public def ReadCheck.canonical (checks : Array ReadCheck) : Array ReadCheck :=
   (checks.qsort ReadCheck.lt).foldl (init := #[]) fun acc c => if acc.back? == some c then acc else acc.push c
 
 /-- The format version of a module's read record (`ModuleReads`); Lake reads a record of another version as unknown. A Lake
-that wrote version 3 could keep outputs under a key whose `needs` files their compile never read (`ReadVerdict.checks`). -/
-public def moduleReadsVersion : Nat := 4
+that wrote version 3 could keep outputs under a key whose `needs` files their compile never read (`ReadVerdict.checks`).
+A Lake that wrote version 4 recorded a program the compile started as a file of the library's `needs` without the
+`exec` check, so a later Lake's refusal of a started program (`ReadCheck.keyedStart`) had nothing to refuse in it: a
+module whose compile started a `needs` program is read as unknown across the step to version 5, and from then on its
+compile gets no key, so it compiles in every build. Every other module's record of version 4 reads as unknown too, so
+its module goes to the decision once, which uses no entry of an older version (`Usage.entryVersion`). -/
+public def moduleReadsVersion : Nat := 5
 
 /--
 Whether a module's last compile observed only what its key determines (`known`). A record that is not `known` comes
@@ -179,20 +184,62 @@ public def ModuleReads.fromJson? (j : Json) : Except String ModuleReads := do
   return {known := known && recorded && staged.isEmpty, first?, staged, checks, loads?}
 
 /--
+The modules of this build whose last build an older Lake made, so that this build cannot reuse it as it was: an older
+Lake wrote the module's read record (of a version below `moduleReadsVersion`, `ModuleReads.load`), or the module had no
+record here and the newest store entry of its compile is an older Lake's (below `Usage.entryVersion`,
+`noteOlderEntry`). After an update of Lake the build says how many such modules it found and why (`olderLakeNotice?`),
+so that a user does not take the compiles for a fault. Such a module compiles once, or is fetched once, and after that
+is reused as any other; a module that starts a program compiles in every build (`ReadCheck.keyedStart`), which the
+notice does not count again, since its record is then this Lake's.
+-/
+initialize olderLakeModules : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+
+/-- The modules whose own read record this build found in the build directory (`ModuleReads.load`), of any version. -/
+initialize modulesWithRecord : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+
+/-- Notes `module` in `olderLakeModules`: an older Lake made its last build. -/
+public def noteOlderLake (module : String) : BaseIO Unit :=
+  olderLakeModules.modify (·.insert module)
+
+/-- Notes `module` in `olderLakeModules` for an older Lake's entry that is the newest of its compile, unless the module
+has a read record here: a module with a record was built here, by this Lake (its later entries are refused when its
+key changes) or by an older one (`ModuleReads.load` notes that). -/
+public def noteOlderEntry (module : String) : BaseIO Unit := do
+  unless (← modulesWithRecord.get).contains module do noteOlderLake module
+
+/-- The line a build prints at its end when it found modules whose last build an older Lake made (`olderLakeModules`):
+how many, and why; `none` when it found none. Empties the set, so that a second build in the same process says only
+what it found itself. -/
+public def olderLakeNotice? : BaseIO (Option String) := do
+  let n ← olderLakeModules.modifyGet fun s => (s.size, {})
+  if n == 0 then return none
+  let what := if n == 1 then "1 module was not reused from its last build: an older Lake wrote its read record or store entry"
+    else s!"{n} modules were not reused from their last build: an older Lake wrote their read records or store entries"
+  return some s!"lake: {what}, which this Lake does not read. This happens once after an update of Lake."
+
+/--
 Reads the module's record at `file`. A record that cannot be read or is of another version is unknown, and so is a
 missing one, unless `fresh`: the module has never been built in this tree (it has no trace), and a missing record
 then is the record of a compile that observed only what its key determines, the key under which a cache entry of such
 a compile is found (its restore brings the record back). A module that has outputs and no record compiles: the record
-is written with every compile's outputs, so a missing one never stands for a known one.
+is written with every compile's outputs, so a missing one never stands for a known one. With `module?`, the module's
+own record: its presence notes the module in `modulesWithRecord`, and one of an older version notes it in
+`olderLakeModules` (`noteOlderLake`) unless not `noteOlder` (`--old`, which reuses such a module by its time).
 -/
-public def ModuleReads.load (file : FilePath) (fresh : Bool) : BaseIO ModuleReads := do
+public def ModuleReads.load (file : FilePath) (fresh : Bool) (module? : Option String := none) (noteOlder := true) :
+    BaseIO ModuleReads := do
   match ← (IO.FS.readFile file).toBaseIO with
   | .error (.noFileOrDirectory ..) => return if fresh then {} else .unknown
   | .error _ => return .unknown
   | .ok text =>
+    if let some module := module? then modulesWithRecord.modify (·.insert module)
     match Json.parse text >>= ModuleReads.fromJson? with
     | .ok r => return r
-    | .error _ => return .unknown
+    | .error _ =>
+      if let (some module, true) := (module?, noteOlder) then
+        if let .ok (v : Nat) := Json.parse text >>= (·.getObjValAs? Nat "version") then
+          if v < moduleReadsVersion then noteOlderLake module
+      return .unknown
 
 /--
 Writes the record to `file`. A file already there goes first: it can be a link to the Lake cache's copy of an earlier
@@ -435,13 +482,41 @@ public def ReadCheck.ofLoader (c : ReadCheck) : Bool :=
   c.op == "dlsearch" || c.op == "loaded"
 
 /--
+The programs that a compile may start and keep its key, by their paths under the toolchain's root. The record holds a
+started program as an `exec` of the program alone: not its arguments, nor what it reads, nor what the programs it starts
+in turn read. So a key holds no more of a started program than its bytes, and a program that reads what the key does not
+hold (`lean --run` of a file that imports a module the compile imports, a script that reads an import's artifact) gives
+the compile an output the key does not determine. Only `bin/cadical`, the SAT solver that `bv_decide` starts, is kept:
+`bv_decide` names only the two temporary files the compile wrote (the problem and the proof) and fixed options, and the
+solver's environment is the compile's, which the key holds (`Lake.keyedEnvNames`). A compile whose own code starts
+`bin/cadical` on a file that the key does not hold reads that file unseen, as any program that a compile starts on a data
+file does, whatever Lake builds it. Any other started program, of the toolchain or not (a file of the library's `needs`, a
+scratch file, a program on `PATH`), leaves the compile with no key (`ModuleReads.classify`), and a check of one that a
+Lake before this rule stored does not hold (`ReadCheck.byPlace?`).
+-/
+public def keyedPrograms : Array String :=
+  #[s!"bin/cadical{if System.Platform.isWindows then ".exe" else ""}"]
+
+/-- Whether `c`, a check of a program the compile started (`exec`), is of one of `keyedPrograms`: under `roots`' toolchain
+(`ReadCheck.rooted`), or, for a check of the build service's image, whose path is the service's, at a path that ends with
+one. -/
+public def ReadCheck.keyedStart (roots : ReadRoots) (c : ReadCheck) : Bool :=
+  let p := (c.rooted roots).path
+  keyedPrograms.any fun t => p == s!"tc:{t}" || (c.expect.startsWith "image:" && p.endsWith s!"/{t}")
+
+/--
 What the place of `c` says by itself: whether it holds (`some none`), or why it does not (`some why`); `none` when the
-object at its path decides. A check of a toolchain file is of the toolchain the compile ran on, so it holds only where a
+object at its path decides. A check of a program that the compile started holds only for one of `keyedPrograms`
+(`ReadCheck.keyedStart`), whatever the file is now: the check of another, which a Lake before that rule stored in a record
+or an entry, holds none of what the program read. A start that found no program (`absent`) started nothing, and its file
+decides. A check of a toolchain file is of the toolchain the compile ran on, so it holds only where a
 compile would run on that one now: with the build service on (`ReadRoots.image?`), only a check of its image; with it
 off, no check of an image. With the service on, no check of this machine's loader holds either (`ReadCheck.ofLoader`):
 the image has libraries of its own.
 -/
 def ReadCheck.byPlace? (roots : ReadRoots) (c : ReadCheck) : BaseIO (Option (Option String)) := do
+  if c.op == "exec" && c.expect != "absent" && !c.keyedStart roots then
+    return some (some "is a program the compile started, whose own reads no key holds")
   if let some image := roots.image? then
     if ← c.ofToolchain roots then
       return some <| if !image.isEmpty && c.expect == s!"image:{image}" then none
@@ -555,10 +630,13 @@ public def ReadCheck.check (files : Usage.FileMemo) (roots : ReadRoots) (c : Rea
     return if now == hex then none else some "has other bytes"
   | _ => return (← ReadObject.read file false (c.expect.startsWith "names:")).differs c.expect
 
-/-- The format version of a set of checks as an entry stores it (`ReadCheck.toJsonSet`); a reader refuses another. -/
-public def readChecksVersion : Nat := 1
+/-- The format version of a set of checks as an entry stores it (`ReadCheck.toJsonSet`); a reader refuses another. A set
+of version 1 was written by a Lake that left the start of a file that the compile wrote itself out of it, so
+`lake cache usage-record` would make an entry of such a set that the refusal of a started program
+(`ReadCheck.keyedStart`) cannot refuse: version 2 is the one that `Usage.entryVersion` 9 names. -/
+public def readChecksVersion : Nat := 2
 
-/-- `checks` as an entry stores them: `{"v": 1, "checks": [[path, op, expect], …]}`, in the canonical order, each once,
+/-- `checks` as an entry stores them: `{"v": 2, "checks": [[path, op, expect], …]}`, in the canonical order, each once,
 so that equal sets give equal bytes. -/
 public def ReadCheck.toJsonSet (checks : Array ReadCheck) : Json :=
   Json.mkObj [("v", Lean.toJson readChecksVersion),
@@ -671,7 +749,7 @@ The verdict on a compile's record: its record (`ModuleReads`); the first keyed f
 the one its key holds, if any (an import artifact other than the object Lake took its hash from, or a raw file other
 than the one at its name after the compile), which leaves the compile with no key; and the keyed files whose bytes it
 read (the files of `ReadInputs.raw`), each with the digest of the bytes its reads handed back (the entry's `read`,
-empty for a `dlopen` or an `exec`), which the caller checks against the file's bytes after the compile and their hash
+empty for a `dlopen`), which the caller checks against the file's bytes after the compile and their hash
 before it (`ReadVerdict.check`).
 -/
 public structure ReadVerdict where
@@ -841,7 +919,7 @@ toolchain's manifest lists (`listed`, by its real path, `Lean.ReadRecord.filterE
 (`identity` false), where the service's writer left out every such load and the paths name no file here, for any load
 by the import loader; `some (some c)`, keyed with the check `c`, where the observation tells what the compile saw: that
 a lookup found nothing, the kind an existence check found, the bytes an open or a digest read, or the bytes of a file it
-mapped, ran or loaded (`bytesCheck`). On the build service the paths name files of its image, so the check of each of
+mapped, ran or loaded (`bytesCheck`); `classify` hands it a program the compile ran only if it is one of `keyedPrograms`. On the build service the paths name files of its image, so the check of each of
 these observations is of the image (`image?`), whose digest holds every byte of it; with no digest known there is no key.
 `none`, no key, for anything else. The verdict takes the lexical name `p`; a check names `cp`, the file as the compile
 spelled it (`spelledPath`).
@@ -882,7 +960,7 @@ observation is, in this order:
 * keyed, only when the key determines its result or a check of the file can tell it again (`ReadVerdict.checks`):
   under the toolchain, a load by the import loader alone of a file the toolchain's manifest lists (by its identity),
   and any other observation the record tells the result of (`toolchainVerdict`, with a check); an `exists` of a handed
-  raw file, or the header's of a handed import artifact; an `open`, `mmap`, `digest`, `dlopen` or `exec` of a handed
+  raw file, or the header's of a handed import artifact; an `open`, `mmap`, `digest` or `dlopen` of a handed
   raw file, or the header's load of a handed import
   artifact (the key holds the import's answers to the compile's questions, not its bytes); a failed lookup of
   a file the key holds was absent; locally, an object the loader mapped after startup (a `dlopen` with all its bytes,
@@ -908,7 +986,9 @@ observation is, in this order:
   The source is never keyed here: a compile-time read of it as bytes sees line endings, which Lake's source hash leaves
   out.
 * else, it leaves the compile with no key; `first?` names the first such observation. So does any operation this rule
-  does not name, which is never skipped: among them a `create` that allocated nothing (a write, an append or a save of
+  does not name, which is never skipped: among them a program the compile started (`exec`) other than one of
+  `keyedPrograms` under the toolchain, whatever it is (a toolchain program, a handed file, a scratch file), since the
+  record holds neither its arguments nor what it read, and a `create` that allocated nothing (a write, an append or a save of
   module data over a name that holds an object) of an object the compile did not allocate, a `chmod` or a `chdir`
   outside the compile's own objects, every `system` entry, a query of the machine's state with no object, every `tcp`
   and `udp` entry, an operation on a socket, every `mapping` entry, an object the loader mapped that matched no file at
@@ -971,9 +1051,13 @@ public def ModuleReads.classify (j : Json) (inp : ReadInputs) : IO ReadVerdict :
       foreign? := foreign? <|> some (d?.getD k)
   let underRoot (p : String) : Bool := roots.any (isUnder · p)
   -- The files the manifest of the toolchain the record names lists, where it is the toolchain of the compile
-  let listed ← match (← accepted "sysroot").bind (·.back?) with
+  let sysroots := (← accepted "sysroot").getD #[]
+  let listed ← match sysroots.back? with
     | some root => listedFilesCached root
     | none => pure {}
+  -- The paths of `keyedPrograms` under the toolchain the record names, where it is the toolchain of the compile
+  let keyedStart (p : String) : Bool := sysroots.any fun r =>
+    keyedPrograms.any fun t => p == (if r == "/" then "/" ++ t else r ++ "/" ++ t)
   let dirs ← IO.mkRef ({} : Std.HashMap String (Option String))
   -- The scratch objects (by device and inode) and directories (by name), and the names the compile created in each
   -- directory: creates in the order of their names, so that a directory comes before what is created in it
@@ -1021,6 +1105,12 @@ public def ModuleReads.classify (j : Json) (inp : ReadInputs) : IO ReadVerdict :
       continue
     let p? := normalizePath spelling
     let id := (dev, ino)
+    -- A started program other than one of `keyedPrograms`: the record holds the program, not its arguments or what it
+    -- read, so it leaves the compile with no key, whether it is of the toolchain, a file Lake handed, a scratch file or
+    -- any other. A start that found no program started nothing, and is judged below as any lookup
+    if op == "exec" && dev != "" && !(p?.any keyedStart) then
+      unkeyed := unkeyed.push (spelling, op)
+      continue
     let inScratchDir := (p?.map fun p => scratchDirs.contains (parentOf p) &&
       (!inp.outputDirs.contains (parentOf p) || inp.outputs.contains p)).getD false
     -- A removal, rename or hard link frees or moves its object, whose inode a later allocation of the compile can

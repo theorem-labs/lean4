@@ -774,28 +774,30 @@ def main : IO UInt32 := do
     let name2 ← w.store.putBytes old.toUTF8
     IO.FS.writeFile (w.store.idxPath (compileIdentity w.spec)) (canonicalJson (toJson #[name2]))
     return w
-  -- An entry of version 7, which a Lake before version 8 wrote: the keys of version 8 without `build`. This Lake keeps
-  -- it where the older Lake keeps it, and the keep says that an older Lake wrote it (`olderLakeBuild`). Version 6 and
-  -- older are refused as before.
+  -- An entry of an earlier version is refused (rule `version`), and the module compiles: version 8 has this version's
+  -- keys, version 7 the same without `build`, and version 6 is older still. A Lake of version 8 or 7 stored no check of
+  -- a program that the compile started from a file that it had written itself (`Contracts.entryVersion`).
   let olderEntry (v : Nat) (dir : FilePath) : IO World := do
     let w ← mkWorld dir
     let name ← w.addEntry w.trace
     let some e := (← w.store.readEntry name).toOption | throw <| IO.userError "entry"
-    let old := canonicalJson {e with format := v}.toJson
-    if (old.splitOn "\"build\"").length > 1 || (old.splitOn s!"\"v\":{v}").length < 2 then
+    let now := canonicalJson e.toJson
+    let old := now.replace s!"\"v\":{entryVersion}" s!"\"v\":{v}"
+    let old := if v < 8 then old.replace s!"\"build\":{(optJson e.build).compress}," "" else old
+    if old == now || (old.splitOn "\"build\"").length > 1 && v < 8 then
       throw <| IO.userError s!"not the keys of version {v}: {old}"
     let name2 ← w.store.putBytes old.toUTF8
     IO.FS.writeFile (w.store.idxPath (compileIdentity w.spec)) (canonicalJson (toJson #[name2]))
     return w
-  expectRule failures "an entry of version 7" "keep" (olderEntry 7)
+  expectRule failures "an entry of version 8" "version" (olderEntry 8)
+  expectRule failures "an entry of version 7" "version" (olderEntry 7)
   expectRule failures "an entry of version 6" "version" (olderEntry 6)
-  IO.FS.withTempDir fun dir => do
-    let w ← olderEntry 7 dir
-    let adm := Admission.ofStart (← Lean.Toolchain.admitPinned w.spec.toolchainRoot (dir / "verified") IO.Process.output)
-    let (_, d) ← decide adm w.spec w.store
-    check failures (d.store == some .here && (d.writer.bind (·.build)) == some olderLakeBuild &&
-        (match Json.parse d.line >>= DecisionRecord.fromJson? with | .ok r => r.writer == d.writer | .error _ => false))
-      s!"an entry of version 7: the keep names the local store and, as its build, olderLakeBuild: {d.line}"
+  -- A set of checks of version 1, which a Lake before entry version 9 wrote, is refused (`readChecksVersion`), so
+  -- `lake cache usage-record` makes no entry of it; one of this version is read
+  check failures
+    (((ReadCheck.fromJsonSet? (Json.mkObj [("v", toJson (1 : Nat)), ("checks", Json.arr #[])])) matches .error _) &&
+      ((ReadCheck.fromJsonSet? (ReadCheck.toJsonSet #[])) matches .ok _))
+    "a set of checks of version 1 is refused, and one of this version is read"
   expectRule failures "a key record that names another compile" "binding" fun dir => do
     let w ← mkWorld dir
     discard <| w.addEntry {w.trace with identity := bytesOfHex (sha256Bytes "other".toUTF8).hex}
@@ -934,9 +936,10 @@ def main : IO UInt32 := do
     let w ← mkWorld dir
     discard <| w.addEntry w.trace (reads := some (sha256Bytes "never stored".toUTF8))
     return w
+  -- version 1 is the one that a Lake before entry version 9 wrote (`readChecksVersion`)
   expectRule failures "an entry whose read checks are of another version" "store-unreadable" fun dir => do
     let w ← mkWorld dir
-    discard <| w.addEntry w.trace (reads := some (← w.store.putBytes "{\"checks\":[],\"v\":2}".toUTF8))
+    discard <| w.addEntry w.trace (reads := some (← w.store.putBytes "{\"checks\":[],\"v\":1}".toUTF8))
     return w
   expectOneRead failures
   expectImage failures

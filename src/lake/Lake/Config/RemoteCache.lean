@@ -85,10 +85,18 @@ remote is back costs more than all the probes of such a build (about 1,200, 7 CP
 public def remoteReadProbeSecs : Nat := 2
 
 /-- The namespace of a package's input-hash mappings in the shared remote cache, for the compiler that `stamp`
-identifies (`Env.toolchainStamp`). `v2` is the namespace that only a build's commit writes (PC14 r11): the mappings and
-claims under `v1`, which a Lake before it wrote, are never read. -/
+identifies (`Env.toolchainStamp`). `v3` is the namespace of the Lakes whose module read record is of version 5
+(`moduleReadsVersion`). An archive under `v2`, which a Lake before them wrote, holds a record of version 4 that this Lake
+refuses (`Module.cachedReadsRefusal?`), and an upload never replaces an object that is there already, so each fresh
+checkout would fetch such a mapping and refuse it again until the module's key changed. `v2` was the namespace that only
+a build's commit writes (PC14 r11), and `v1` the one before it. A build of this Lake looks up and queues mappings only
+under `v3`, so a Lake before the step keeps reading and writing `v2` beside this one. It can still download an artifact
+from `v2`: when a mapping that an older Lake left in the local cache names that scope and the artifact is not in the
+local cache (the download is checked against the mapping's SHA-256, and a module's record of version 4 is refused).
+`lake cache push`, which a build that takes claims starts itself, uploads the lines that an older Lake left in the push
+queue to the scope that each line names (`RemotePushEntry.remoteScope`), with the claim under that scope. -/
 public def remoteCacheScope (stamp packageScope : String) : String :=
-  s!"v2/{stamp}/{System.Platform.target}/{packageScope}"
+  s!"v3/{stamp}/{System.Platform.target}/{packageScope}"
 
 /--
 What a keep of the usage decision stamps on the outputs it restored (C4, `usageKeep`): the identity of the store whose

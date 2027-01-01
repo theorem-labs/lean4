@@ -999,7 +999,7 @@ public def auditIngestCli (sel : StoreSelection) (args : CliArgs) (commit? : Opt
     let entry ← match ← store.readEntry name with
       | .ok e => pure e
       | .error (.version v) =>
-        return ← notComparable s!"its entry {name} has version {v}, not one of {usableEntryVersions}: a Lake of another entry format \
+        return ← notComparable s!"its entry {name} has version {v}, not {entryVersion}: a Lake of another entry format \
           wrote it"
       | .error (.unreadable why) => return ← notComparable s!"its entry {name} cannot be read: {why}"
     unless entry.module == n && entry.identity == identity do

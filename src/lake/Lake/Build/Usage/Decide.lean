@@ -667,12 +667,15 @@ def readTrace (spec : CompileSpec) (store : Store) (identity : Sha256) (name : E
     refuse {rule := .binding, detail := s!"the trace of entry {name} names another compile"}
   return trace
 
-/-- Reads and binds candidate `name` (C5 step 5), with its question trace if `full`. -/
-def readCandidate (spec : CompileSpec) (store : Store) (identity : Sha256) (name : EntryName) (full : Bool) :
-    DecideM Candidate := do
+/-- Reads and binds candidate `name` (C5 step 5), with its question trace if `full`. An older entry that is the
+identity's `newest` notes the module for the build's notice (`noteOlderEntry`). -/
+def readCandidate (spec : CompileSpec) (store : Store) (identity : Sha256) (name : EntryName) (full : Bool)
+    (newest := false) : DecideM Candidate := do
   let entry ← match ← store.readEntry name with
     | .ok e => pure e
-    | .error (.version v) => refuse {rule := .version, detail := s!"entry {name}: version {v}"}
+    | .error (.version v) =>
+      if newest && v < entryVersion then noteOlderEntry spec.module.toString
+      refuse {rule := .version, detail := s!"entry {name}: version {v}"}
     | .error (.unreadable e) => refuse {rule := .storeUnreadable, detail := e}
   unless entry.identity == identity && entry.module == spec.module do
     refuse {rule := .binding, detail := s!"entry {name} is not of this compile's identity"}
@@ -875,7 +878,8 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   let mut answerNs := (← IO.monoNanosNow) - t0
   let roots := store.readRoots spec
   let read (name : EntryName) : IO (Except Reason Candidate) :=
-    return (← (readCandidate spec store identity name (opts.off || opts.check || plant.isSome)).run).map fun cand =>
+    return (← (readCandidate spec store identity name (opts.off || opts.check || plant.isSome)
+      (newest := names[0]? == some name)).run).map fun cand =>
       match plant, cand.trace? with
       | some plant, some trace =>
         let judged := plant trace

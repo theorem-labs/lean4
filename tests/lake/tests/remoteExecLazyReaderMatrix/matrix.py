@@ -805,7 +805,7 @@ def indexed_service_entry(store, module, name, producer):
 def held_entry(store, module, name):
     """What the usage entry NAME of MODULE says. Its name covers when it was written and how long its compile took, so
     two starts never give an entry the same one; a name with no entry stays. The build that wrote it (`build`, in an
-    entry of version 8) is the random name of a build of that side's own start, as `without_ids` says of
+    entry of version 8 or later) is the random name of a build of that side's own start, as `without_ids` says of
     `commit.build`: it becomes `<id>`. An entry without it, or with `null` (no build ran), keeps what it has."""
     try:
         raw = (store / 'cas' / name).read_bytes()

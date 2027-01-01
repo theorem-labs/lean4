@@ -824,7 +824,7 @@ public def Store.readEntry (s : Store) (name : EntryName) : IO (Except EntryErro
     let some text := String.fromUTF8? bytes | return .error (.unreadable s!"entry {name} is not UTF-8")
     let some j := (Json.parse text).toOption | return .error (.unreadable s!"entry {name} is not JSON")
     if let .ok v := j.getObjValAs? Nat "v" then
-      unless usableEntryVersions.contains v do return .error (.version v)
+      unless v == entryVersion do return .error (.version v)
     match Entry.fromJson? j with
     | .ok e => return .ok e
     | .error e => return .error (.unreadable s!"entry {name}: {e}")

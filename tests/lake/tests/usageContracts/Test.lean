@@ -77,22 +77,22 @@ def main : IO UInt32 := do
   refused failures "COMPILE.json with a source size spelled with a leading zero" (edit compile ":120\"" ":0120\"")
     (CompileSpec.fromJson? · *> pure ())
   refused failures "ENTRY.json of version 4, which names no key record"
-    (edit entry "\"v\":8," "\"v\":4,") (Entry.fromJson? · *> pure ())
-  -- the version before the build's id, which an older Lake wrote: read with its own keys, as an entry of no build that
-  -- says so (`olderLakeBuild`), and printed back to the same bytes, so the name it has in the store stays its name; the
-  -- same keys under version 8, and version 8's keys under version 7, are refused
+    (edit entry "\"v\":9," "\"v\":4,") (Entry.fromJson? · *> pure ())
+  -- the versions before this one, which an older Lake wrote, are refused: version 8 with this version's keys, version 7
+  -- without the build's id. A Lake that wrote them stored no check of a program that the compile started from a file
+  -- it had written itself (`entryVersion`). A collection still reads each, for the blobs it names (`RetainedEntry`)
   let buildKey := "\"build\":\"0123456789abcdef0123456789abcdef\","
-  let version7 := edit (edit entry buildKey "") "\"v\":8," "\"v\":7,"
-  roundTrip failures "ENTRY.json of version 7, which names no build" version7
-    fun j => return canonicalJson (← Entry.fromJson? j).toJson
-  check failures (match Json.parse version7 >>= Entry.fromJson? with
-    | .ok e => e.format == 7 && e.build.isNone && e.name == sha256Bytes version7.toUTF8 &&
-        e.writtenBy.build == some olderLakeBuild
-    | .error _ => false) "ENTRY.json of version 7 keeps its name, and its writer names olderLakeBuild as the build"
+  let version8 := edit entry "\"v\":9," "\"v\":8,"
+  let version7 := edit (edit entry buildKey "") "\"v\":9," "\"v\":7,"
+  refused failures "ENTRY.json of version 8" version8 (Entry.fromJson? · *> pure ())
+  refused failures "ENTRY.json of version 7, which names no build" version7 (Entry.fromJson? · *> pure ())
+  check failures (RetainedEntry.ofBytes? (sha256Bytes version8.toUTF8) version8.toUTF8 matches .ok _)
+    "a collection still reads an entry of version 8"
   check failures (RetainedEntry.ofBytes? (sha256Bytes version7.toUTF8) version7.toUTF8 matches .ok _)
     "a collection still reads an entry of version 7"
-  refused failures "ENTRY.json of version 7 with a build" (edit entry "\"v\":8," "\"v\":7,")
-    (Entry.fromJson? · *> pure ())
+  check failures (RetainedEntry.ofBytes? (sha256Bytes (edit entry "\"v\":9," "\"v\":10,").toUTF8)
+      (edit entry "\"v\":9," "\"v\":10,").toUTF8 matches .error _)
+    "a collection stops at an entry of a newer version"
   refused failures "ENTRY.json of version 6" (edit version7 "\"v\":7," "\"v\":6,") (Entry.fromJson? · *> pure ())
   refused failures "ENTRY.json without its build" (edit entry buildKey "") (Entry.fromJson? · *> pure ())
   roundTrip failures "ENTRY.json that `lake cache usage-record` wrote, of no build"
@@ -126,7 +126,7 @@ def main : IO UInt32 := do
   -- A compile with no launcher (a local compile) has the identity it had before `launcher?` existed, apart from the
   -- format values, which are part of it (`identityJson`'s `formats`): `identity.golden` holds the golden COMPILE.json's identity
   -- without the field, for key record version 1, contribution record version 9 and entry format 7
-  -- (`identityEntryFormat`, which stays at 7 while `entryVersion` is 8). A change of any `formats` value moves it.
+  -- (`identityEntryFormat`, which stays at 7 while `entryVersion` is 9). A change of any `formats` value moves it.
   IO.println s!"identity of the golden COMPILE.json: {id0.hex}"
   match (← (IO.FS.readFile "identity.golden").toBaseIO) with
   | .ok g =>

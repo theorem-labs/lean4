@@ -153,9 +153,9 @@ func usagePortRecords(t *testing.T, stem string) map[string][]byte {
 func usagePortReadCheck(t *testing.T, stem string, known bool) {
 	t.Helper()
 	r := usagePortRead[usageReadRecord](t, stem+".reads.json")
-	if r.Version != 4 || !r.Recorded || r.Known != known || r.Checks == nil || r.Staged == nil ||
+	if r.Version != 5 || !r.Recorded || r.Known != known || r.Checks == nil || r.Staged == nil ||
 		(known && (len(r.First) != 0 || len(r.Staged) != 0)) || (len(r.First) != 0 && len(r.First) != 2) {
-		t.Fatalf("%s normalized read record = %+v, want known=%t, recorded version 4", stem, r, known)
+		t.Fatalf("%s normalized read record = %+v, want known=%t, recorded version 5", stem, r, known)
 	}
 	integrityAbsent(t, stem+".service-reads.json")
 }
@@ -418,7 +418,7 @@ revisionEndpoint = %q
 	defer mu.Unlock()
 	count = 0
 	for path, blob := range objects {
-		if strings.HasPrefix(path, "/a/v2/") && strings.HasSuffix(path, "/"+usagePortPackage+"/in/"+after.DepHash+".json") {
+		if strings.HasPrefix(path, "/a/v3/") && strings.HasSuffix(path, "/"+usagePortPackage+"/in/"+after.DepHash+".json") {
 			count++
 			var pushed struct {
 				InputHash string

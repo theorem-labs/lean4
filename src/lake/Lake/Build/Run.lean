@@ -23,6 +23,7 @@ import Lake.Build.InputLock
 import Lake.Build.RemoteExec
 import Lake.Build.Presence
 import Lake.Build.Common
+import Lake.Build.ModuleReads
 import Lake.Build.Package
 import Lake.Build.ToolchainTrace
 import Lean.Util.ToolchainDigest
@@ -885,8 +886,13 @@ def finalizeBuild
   if logOk || (result.out matches .error _) then reportResult cfg mctx.out result
   writeStamps
   closeHeldQueue bctx.presence
+  -- Why modules that an older Lake built are not reused (`olderLakeNotice?`), taken in every build so that a later one
+  -- in this process does not say it again
+  let older? ← olderLakeNotice?
   if cfg.verbosity != .quiet then
     if let some line ← bctx.usage.store.sharedSummary? (noStore := cfg.verbosity == .verbose) then
+      print! mctx.out s!"{line}\n"
+    if let some line := older? then
       print! mctx.out s!"{line}\n"
   -- The stats of the cache entries the build saved, read at rest now that their tick has passed
   storePendingEntryStats

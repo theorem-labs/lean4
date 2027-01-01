@@ -103,12 +103,15 @@ with no warning (KEPT), else NO KEY:
                   changes
   scratchdir-keep makes a directory and a file in a directory of `IO.FS.withTempDir`, reads the file, lists both
                   directories: KEPT; `data/other.txt` changes
-  tc-exists, tc-open, tc-mmap, tc-dlopen, tc-exec, tc-apppath   one observation of each operation by compile-time code,
-                  of a path under the toolchain (`lean`'s own `lib/lean/Init.olean`, its `libLake_shared.so`, its
-                  `bin/lean --version`, and `IO.appPath`, an `exists` of `bin/lean`), which Lake keys with a check of
+  tc-exists, tc-open, tc-mmap, tc-dlopen, tc-apppath   one observation of each operation by compile-time code,
+                  of a path under the toolchain (`lean`'s own `lib/lean/Init.olean`, its `libLake_shared.so`, and
+                  `IO.appPath`, an `exists` of `bin/lean`), which Lake keys with a check of
                   what the compile saw of the file (`Lake.ReadCheck`): KEPT, and the record that `lean --reads` writes
                   keeps the observation (only the import loader's own loads of listed files are left out,
                   `Lean.ReadRecord.filterEntries`), else RECORD; `data/other.txt` changes
+  tc-exec         runs `bin/lean --version`, a program of the toolchain other than `bin/cadical`: the record holds the
+                  program, not its arguments or what it read, so NO KEY (`Lake.keyedPrograms`), naming `bin/lean`
+                  (exec), and the record keeps the observation, else RECORD; nothing changes
   tc-bvdecide     a theorem of `T.N` proved by `bv_decide`, which finds its solver, `cadical`, beside `IO.appPath` and
                   runs it: KEPT, and its `exists` of `bin/lean` is recorded and kept as `tc-apppath`'s is, else RECORD;
                   `data/other.txt` changes
@@ -666,12 +669,12 @@ TC_REAL = ("tc-apppath", "tc-bvdecide")
 # The toolchain rows whose observation the record keeps: all, as compile-time code makes each
 TC_KEEP = tuple(TC_OBS)
 KEYED_RULES = ("keyed-control", "scratch-keep", "scratchdir-keep", "tc-exists", "tc-open", "tc-mmap", "tc-dlopen",
-               "tc-exec", "tc-symlink", "tc-apppath", "tc-bvdecide", "tc-readlean", "tc-readlakever", "existskind")
+               "tc-symlink", "tc-apppath", "tc-bvdecide", "tc-readlean", "tc-readlakever", "existskind")
 # The part of the observed path that a no-key row's warning must name
 RULE_PATH = {"nokey-read": "data/other.txt", "nokey-tmp": "/tmp", "nokey-metadata": "data/other.txt",
              "nokey-realpath": "data/link", "nokey-listing": "/data'", "nokey-create": "data/made.txt",
              "nokey-rewind": "data/sel.txt", "tc-metadata": "lib/lean/Init.olean", "tc-realpath": "/lib/lean'",
-             "tc-listing": "/lib/lean'", "tc-dotdot": "data/other.txt", "nokey-remove": "data/flag'",
+             "tc-listing": "/lib/lean'", "tc-exec": "bin/lean' (exec)", "tc-dotdot": "data/other.txt", "nokey-remove": "data/flag'",
              "nokey-rename": "data/flag'", "nokey-link": "data/flag'", "nokey-rmdir": "data/d'",
              "nokey-remove-reuse": "data/flag'", "save-new": "data/snap.olean' (create)",
              "save-existing": "data/snap.olean' (create)", "nokey-write-existing": "data/out.txt' (create)",

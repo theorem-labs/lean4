@@ -1368,7 +1368,8 @@ def Module.recFetchPreSetup (mod : Module) : FetchM (Job ModulePreSetup) := ensu
     -- A module never built in this tree (no trace) and with no record has the record of a compile that observed only
     -- that, the key under which a cache entry of such a compile is found; a built one with no record is unknown
     let fresh := !(← mod.traceFile.pathExists) && !(← mod.readsFile.pathExists)
-    let reads ← ModuleReads.load mod.readsFile fresh
+    let reads ← ModuleReads.load mod.readsFile fresh (module? := some mod.name.toString)
+      (noteOlder := !(← getIsOldMode))
     let loadsHold ← if fresh then pure true else do
       let handed ← mod.handedLoads dynlibs.size libFiles
       -- Only the trace of a `platformIndependent` module leaves the libraries out, and only there a keep differs
