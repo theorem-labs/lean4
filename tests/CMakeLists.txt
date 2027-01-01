@@ -314,15 +314,30 @@ foreach(T ${LEANLAKETESTS})
                # 'Skipping test: ...' or '...; skipping test'. A test that passed but for such rows ends with 77, so
                # that ctest reports it as skipped and not as passed. A test that failed stays failed. The output ends
                # with those lines again, each after LEFT OUT; CTEST_FULL_OUTPUT tells ctest to cut nothing from it, as
-               # its JUnit file is the only place where it keeps what a skipped test printed. The output goes to a file
-               # and is printed from it after the test: a tool in a pipe could fail a test that passed (uutils `tee`
-               # panicked after it had copied everything), and tests/lake/tests/ctestWrapper runs this text
+               # its JUnit file is the only place where it keeps what a skipped test printed. The output goes to a file,
+               # not through a pipe where a tool could fail a test that passed (uutils `tee` panicked after it had
+               # copied everything). At a test's TIMEOUT ctest kills this command and the test with SIGKILL, so GNU
+               # `tail` prints the file while the test runs (checking every 0.1 s whether the test still runs); a `tail`
+               # without --pid (macOS) cannot, and there the file is printed after the test. The test runs as a
+               # background job, whose commands bash starts with SIGINT and SIGQUIT ignored; `trap - INT QUIT` gives them
+               # back (bash 5.3 keeps them ignored through `exec`; bash 5.2 and older reset them there).
+               # tests/lake/tests/ctestWrapper runs this text
                log=$(mktemp)
                set +e
-               LAKE=lake ./test.sh > \"$log\" 2>&1
-               rc=$?
-               cat \"$log\"
-               shown=$?
+               (trap - INT QUIT; export LAKE=lake; exec ./test.sh > \"$log\" 2>&1) &
+               pid=$!
+               if tail -n 0 -s 0.1 --pid=$pid /dev/null 2> /dev/null
+               then
+                 tail -n +1 -s 0.1 -f --pid=$pid \"$log\"
+                 shown=$?
+                 wait $pid
+                 rc=$?
+               else
+                 wait $pid
+                 rc=$?
+                 cat \"$log\"
+                 shown=$?
+               fi
                left=$(LC_ALL=C grep -aE '^(SKIPPED|SKIP:|Skipping test:|(REFERENCE )?NOT RUN)|; skipping test$' \"$log\")
                found=$?
                set -e
