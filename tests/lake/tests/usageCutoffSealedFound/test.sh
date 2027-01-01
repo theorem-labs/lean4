@@ -3,7 +3,7 @@
 # reading its declaration, is no sealed read; one the compile runs is, whatever path runs it, as the IR interpreter
 # records every declaration it resolves (`recordUsedName`, `src/library/ir_interpreter.cpp`).
 #
-# keep     a module B runs machcsl's axiom-route walk (AxiomRouteGate.lean.in, copied unchanged) from a `MetaM` root
+# keep     a module B runs machcsl's axiom-route walk (AxiomRouteGate.lean.in, copied with the two changes its header names) from a `MetaM` root
 #          at compile time, which looks up the declarations of toolchain readers by name. An edit of B's import A that
 #          changes nothing B read keeps B, whose `.olean` is byte-equal to a fresh build's.
 # keepcopy B prints a list of strings with a specialization that a reader of the toolchain made: kept, as in `keep`.

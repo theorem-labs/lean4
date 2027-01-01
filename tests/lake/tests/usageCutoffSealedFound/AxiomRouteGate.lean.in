@@ -1,8 +1,8 @@
--- Copied unchanged from theorem-labs/machcsl-riscv 3f34d26ec9b4, Linux/UnitTest/NonVacuity/AxiomRouteGate.lean, for
--- usageCutoffSealedFound.
+-- Copied from theorem-labs/machcsl-riscv 3f34d26ec9b4, Linux/UnitTest/NonVacuity/AxiomRouteGate.lean, for
+-- usageCutoffSealedFound. Changes: no issue key in the l1399 line; line 117 has getModuleHandle?, not getModuleIdx?.
 -- owner: DS-trap-signals
 -- tier: draft-proof
--- l1399: LINUX-1399 P7 shared axiom-route checker; docs/l1399/SPEC-CHANGES.md
+-- l1399: P7 shared axiom-route checker; docs/l1399/SPEC-CHANGES.md
 import Lean
 
 namespace LinuxMmu.UnitTest.AxiomRouteGate
