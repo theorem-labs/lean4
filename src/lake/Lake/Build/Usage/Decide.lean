@@ -12,6 +12,7 @@ import Lean.Util.ToolchainDigest
 public import Lake.Build.Usage.Delta
 import Lean.ConstTrie
 public import Lake.Build.Usage.ByName
+import Lake.Util.BuildSlots
 
 /-!
 # The decision (C5)
@@ -303,6 +304,63 @@ def internalsSealed (c : Closure) (m : Name) : Bool :=
   | some target => target.loaded.head.sealedInternals
   | none => Lean.sealedDataModules.contains m
 
+/-- How many helpers of `startPartHelpers` run now, in this process: at most `buildSlotCount` for the whole build. A
+plain `initialize`, as `closureChecks` is: code that `lean --run` interprets, as the tests of decisions do, loads no
+native Lake, and there a `builtin_initialize` ref has no value. -/
+initialize partHelpers : IO.Ref Nat ← IO.mkRef 0
+
+/-- How many closure checks that read files (`checkClosure` with `bindFiles`) run now, in this process: the decisions in
+progress, each on a thread of its own, that `startPartHelpers` weighs against the build's threads. -/
+initialize closureChecks : IO.Ref Nat ← IO.mkRef 0
+
+/--
+Starts helpers that compute, into the build's memo (`Memo.sha256File`), the SHA-256 of each file that `checkClosure`
+reads for a workspace module's parts (each part that the compile is not handed by service digest), from the last file
+back, while the decision's own loop reads them from the first on, as before: where the loop comes to a file that a helper
+has read, the memo answers; to one that a helper reads now, it waits on the file's lock in the memo
+(`FileMemo.reading`), a lock and not a task, so no worker is lent to the thread pool for it, and to one that no helper
+has taken, it reads it itself. Nothing waits for the helpers: a helper that starts once the loop has passed its files
+finds each in the memo, at the cost of a `stat`, and ends. They are tasks of the thread pool at the highest priority, so
+they start before the queued module jobs and hold no worker for long, and at most `buildSlotCount` of them run in the
+build at once (`partHelpers`), however many decisions start them. They start only while processors are free: while
+the other closure checks in progress (`closureChecks`) are fewer than half of the build's threads, and a helper stops
+at its next file once they are not. With more, each processor has a decision to run, and a helper's lookups, `stat`s and
+locks for files that the loops read anyway take their time from those decisions. A file that the memo already holds
+gets no helper. Each streams a file in 256 KiB blocks (`Lean.ModuleUsage.fileSha256Stamped`), so a helper holds at most
+one block of file bytes. A file whose read fails is not held, and the loop reads it again and refuses with the error
+that it gives.
+-/
+def startPartHelpers (files : DecideFiles) (memo : Memo) (among : Array ClosureModule) : BaseIO Unit := do
+  let slots ← Lake.buildSlotCount
+  -- `closureChecks` counts this decision's check too
+  let free : BaseIO Bool := do return (← closureChecks.get) ≤ slots / 2
+  unless ← free do return
+  -- A file the memo holds already is left out (a map lookup, no `stat`): the loop's own lookup checks its stamp
+  let held ← memo.files.digests.get
+  let mut paths : Array FilePath := #[]
+  for cm in among do
+    if cm.origin == .workspace then
+      for (part, path) in importParts cm.arts do
+        if (files.held cm.name part).isNone && !held.contains path.toString then
+          paths := paths.push path
+  if paths.size ≤ 1 then return
+  let want := min (paths.size - 1) slots
+  let helpers ← partHelpers.modifyGet fun live =>
+    let k := min want (slots - min slots live)
+    (k, live + k)
+  if helpers == 0 then return
+  let next ← IO.mkRef 0
+  let helper : BaseIO Unit := do
+    repeat
+      unless ← free do break
+      let i ← next.modifyGet fun i => (i, i + 1)
+      if i ≥ paths.size then break
+      let some path := paths[paths.size - 1 - i]? | break
+      discard <| (files.partSha256 memo path).toBaseIO
+    partHelpers.modify (· - 1)
+  for _ in [0:helpers] do
+    discard <| BaseIO.asTask helper (prio := .max)
+
 /--
 C5 steps 3 and 4 over a closure: each module's record binds the parts the compile loads and is the record its
 producer wrote, and no module read past the seal or recorded incompletely. An `import all` of a module with sealed
@@ -346,7 +404,7 @@ is held to that digest there too: it takes no file. Then the check goes over the
 names them (`Closure.telling?`): what it would ask of another module of the closure is answered, and that module is the
 toolchain's.
 -/
-public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (c : Closure)
+def checkClosureCore (spec : CompileSpec) (store : Store) (adm : Admission) (c : Closure)
     (files : DecideFiles := .disk) (consumerStrict : Bool := true) (bindFiles := true)
     (among? : Option (Array ClosureModule) := none) : DecideM Unit := do
   let among := if bindFiles then c.modules else among?.getD c.modules
@@ -372,6 +430,7 @@ public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (
       return real / name
     | _ => files.realPath path
   let checked ← (store.memo.toolchainChecked.get : BaseIO _)
+  if bindFiles then (startPartHelpers files store.memo among : BaseIO Unit)
   let mut places := #[]
   for cm in among do
     if let some p := cm.place? then
@@ -472,6 +531,16 @@ public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (
         if internalsSealed c i.module then
           refuse {rule := .sealBreach, provider? := importer,
                   detail := s!"{importer} opens {i.module} with `import all`, and {i.module}'s internals are sealed"}
+
+/-- `checkClosureCore`, counted in `closureChecks` while it runs where it reads files (`bindFiles`), so that
+`startPartHelpers` knows how many decisions are in progress. -/
+public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (c : Closure)
+    (files : DecideFiles := .disk) (consumerStrict : Bool := true) (bindFiles := true)
+    (among? : Option (Array ClosureModule) := none) : DecideM Unit := do
+  unless bindFiles do return ← checkClosureCore spec store adm c files consumerStrict bindFiles among?
+  (closureChecks.modify (· + 1) : BaseIO Unit)
+  try checkClosureCore spec store adm c files consumerStrict bindFiles among?
+  finally (closureChecks.modify (· - 1) : BaseIO Unit)
 
 /--
 Step 4 over the workspace modules below `imports`, whether or not the compile loads them: none has read past the seal,
