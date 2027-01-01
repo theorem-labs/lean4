@@ -423,7 +423,9 @@ audit sample
            comparable, D differ)`, which then names the modules to look at:
            those with a difference not confirmed, those confirmed on their
            messages alone, the nondeterministic ones, and those whose messages
-           could not be compared. Each module that was compared and is not the
+           could not be compared (their files alone were compared, and a
+           sample that would pass is UNKNOWN). Each module that was compared
+           and is not the
            same, or whose difference is not confirmed, also gets a JSON line (the
            module, its keep's DECISION.json record, each part's kept and fresh
            digests), and so does each build's summary, on stdout (--json: only
@@ -431,7 +433,8 @@ audit sample
            the sample ran to its end on the file it names by SHA-256 and size.
            Exits 0 (pass), 1 (confirmed; the cutoff is off), 2 (`UNKNOWN`: no
            kept module, fewer than the full count compared, a difference not
-           confirmed, a line that cannot be read, or the audit failed), 3
+           confirmed, a keep whose messages were not compared, a line that
+           cannot be read, or the audit failed), 3
            (interrupted), 5 (confirmed, but the disable was not written), 6
            (nondeterministic) or 7 (confirmed on messages alone). Every audit
            that fails exits 2, never 1.

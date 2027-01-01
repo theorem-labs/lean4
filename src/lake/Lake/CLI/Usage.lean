@@ -528,7 +528,8 @@ When a sampled module's fresh compile differs from the keep's entry, two more fr
   module takes this one's place, and its line and the JSON keep the difference.
 
 A compile that failed is a result only when Lean rejected the source. A keep whose messages cannot be read is compared on its
-files alone, and named (`messagesNotCompared`). A module that prints a clock or the path it runs in is nondeterministic.
+files alone, and named (`messagesNotCompared`); a sample that would pass is `UNKNOWN` then, since a keep whose messages
+are wrong would pass it. A module that prints a clock or the path it runs in is nondeterministic.
 
 Prints one line per audited module (`audit: <M>: same | confirmed: <parts>[; nondeterministic: <parts>] | confirmed on messages alone; <why> |
 nondeterministic: <parts>; <why> | difference found, not confirmed: <parts>; <why> | not comparable: <why> | stale: <why> | interrupted: <why>`) and `usage audit: <N> kept
@@ -538,9 +539,9 @@ modules (<S> stale, <X> not comparable, <D> differ)` (`usage audit: UNKNOWN: <wh
 the module, its keep's DECISION.json record and each part's kept and fresh digests; a confirmed one with the control after
 the disable), on stdout and appended to the report, and so does each build's summary (`SampleCounts.toJson`, with `target`,
 the full count, and `complete`, `SampleRun.finish`). Exits 0 (pass), 1 (confirmed; the cutoff is off now), 2 (`UNKNOWN`: no
-kept module, a line that cannot be read, a difference that is not confirmed, or fewer than the full count compared: never a
-pass), 3 (interrupted), 5 (confirmed, but the disable was not written), 6 (nondeterministic) or 7 (confirmed on messages
-alone); for a file of several builds, the gravest of theirs (`gravest`).
+kept module, a line that cannot be read, a difference that is not confirmed, a keep whose messages were not compared, or
+fewer than the full count compared: never a pass), 3 (interrupted), 5 (confirmed, but the disable was not written), 6
+(nondeterministic) or 7 (confirmed on messages alone); for a file of several builds, the gravest of theirs (`gravest`).
 
 The fresh compiles of a keep of the build service run there (`BoundPick.onService`), each as the request that a build would send:
 past the service's cache, stored nowhere, and compared by the digests in the answers. The audit promotes no input, makes no lost
