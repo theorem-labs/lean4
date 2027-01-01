@@ -2214,6 +2214,9 @@ def Module.computeArtifacts
   (oleanObj? : Option FileObj := none)
   (remote? : Option RemoteExec.Record := none) (held : Std.TreeMap String Hash := {})
   (checked : Std.TreeMap String Hash := {})
+  -- Each part's hash and object that `Module.outputsAtRest` found at rest, with its `.hash` file giving that hash, so
+  -- that a replay neither reads the `.hash` file again nor takes the file's identity anew (`Module.replayTrusted`)
+  (trusted : Std.TreeMap String (Hash × FileObj) := {})
 : FetchM ModuleOutputArtifacts := do
   let parts := computedParts isModule skipIR
   return {
@@ -2244,6 +2247,9 @@ where
       }
     if let some hash := checked.get? ext then
       return ← computeArtifactOfHash file hash ext
+    if let some (hash, obj) := trusted.get? ext then
+      let mtime := (← getMTime file |>.toBaseIO).toOption.getD 0
+      return {descr := artifactWithExt hash ext, name := file.toString, path := file, mtime, id? := some obj.1}
     -- Note: Lean produces LF-only line endings for `.c` and `.ilean`, so no normalization.
     computeArtifact file ext (text := false)
   computeIf c file ext := do
@@ -8228,6 +8234,23 @@ def Module.outputsAtRest (mod : Module) (savedTrace : SavedTrace) : JobM (Option
   return some objs
 
 /--
+Each output's hash and object that `Module.outputsAtRest` returned for the replay of `savedTrace`, by its part's
+extension, for `Module.computeArtifacts` (`trusted`): the trace's hash of each output that `objs` holds, which
+`outputsAtRest` found at rest with that hash and whose `.hash` file it found to give it (`hashFilesHold`). Nothing with
+`--rehash`, which takes each output's own hash, or where the build writes nothing to the build directory
+(`getNoRestore`).
+-/
+def Module.replayTrusted (mod : Module) (savedTrace : SavedTrace) (objs : Array (FilePath × FileObj)) :
+    JobM (Std.TreeMap String (Hash × FileObj)) := do
+  unless (← getTrustHash) && !(← getNoRestore) do return {}
+  let some descrs := savedTrace.moduleOutputDescrs? | return {}
+  let mut trusted : Std.TreeMap String (Hash × FileObj) := {}
+  for (descr, path) in (mod.outputArtifacts {descrs with ltar? := none} fun _ => 0).2 do
+    if let some (_, obj) := objs.find? (·.1 == path) then
+      trusted := trusted.insert descr.ext (descr.hash, obj)
+  return trusted
+
+/--
 Recursively build a Lean module.
 Fetch its dependencies and then elaborate the Lean source file, producing
 all possible artifacts (e.g., `.olean`, `.ilean`, `.c`, `.bc`).
@@ -8754,6 +8777,7 @@ where
           if let some objs ← mod.outputsAtRest savedTrace then
             ModuleLine.noteReplay line? savedTrace.remote?
             let arts ← mod.computeArtifacts presetup.isModule presetup.postponeCompile
+              (trusted := ← mod.replayTrusted savedTrace objs)
             return (arts.withObjs objs).cacheIfMade savedTrace.moduleOutputDescrs?
         -- As above: restore on a hash match and rebuild on a mtime match.
         let unpacked? ← if status == .hashUpToDate then unpackLocalLtar presetup depTrace.hash else pure none
