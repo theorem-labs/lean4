@@ -9,13 +9,20 @@
 #                     below)
 #   precondition CASE FILE  (optional) whether the fresh reference build in FILE ran as the case needs; a case that
 #                     fails it is INVALID
+#   samples CASE      (optional) how many more fresh builds of each state to make (default 0), for a case whose value
+#                     can vary between compiles of one source: a kept N that replays the value state 0's compile
+#                     printed is then KEPT also where it differs from the reference, if a fresh value of state 0
+#                     (the extra builds, the first fresh build, state 0 in the tree) is one of state 1 (the extra
+#                     builds, the first fresh build, the reference), and GAP where none is
 # Per case: fresh builds of states 0 and 1, a fresh build of state 1 through the route under test (the reference), then
 # state 0, the edit and state 1 through that route in one tree, where Lake decides N against the store state 0 wrote.
 # Each fresh build is in a tree of its own, whose store is empty. The value is read from the job block of T.N in the
 # `lake build -v` output only, so that another module's output (M's own compile prints the same markers) cannot stand
 # in for it. A case prints `RESULT[CASE]: <outcome>: ...`, the observed value quoted first and the fresh reference
 # second, with N's decision (DECISION.json). Outcomes: GAP (state 1 kept N, whose replayed value differs from the
-# reference), NO GAP (state 1 recompiled N, which printed the reference), KEPT (kept, and the reference prints the same),
+# reference, and with `samples`, is not state 0's or no fresh value of state 0 is one of state 1), NO GAP (state 1
+# recompiled N, which printed the reference), KEPT (kept, and the reference prints the same, or with `samples`, the
+# replay is state 0's value and the two states share a fresh value),
 # INVALID (a fresh build failed or has no job for N, a build printed no value for N, the edit changes nothing a fresh
 # build prints where the case requires NO GAP, or a build through the route failed), UNKNOWN (anything else). A value
 # case (`VALUE <v>`) builds state 0 once and prints `RESULT[CASE]: VALUE <value>`. The test fails unless every case
@@ -112,7 +119,7 @@ run_value_case() {
 }
 
 run_case() {
-  local c=$1 want rcf0=0 rcf1=0 rcr=0 rc=0
+  local c=$1 want rcf0=0 rcf1=0 rcr=0 rc=0 fs0=() fs1=() more=0 i st sv src
   want=$(required "$c")
   case "$want" in VALUE*) run_value_case "$c"; return ;; esac
   fixture "$c-f0" "$c" 0; build "$c-f0" false "$c-f0.out" || rcf0=$?
@@ -148,6 +155,19 @@ run_case() {
     echo "RESULT[$c]: INVALID: the edit changes nothing N prints ('$f0' in both fresh builds)"
     return
   fi
+  if declare -F samples > /dev/null; then more=$(samples "$c"); fi
+  for ((i = 1; i <= more; i++)); do
+    for st in 0 1; do
+      src=0; fixture "$c-f$st-$i" "$c" "$st"; build "$c-f$st-$i" false "$c-f$st-$i.out" || src=$?
+      sv=$(value "$c-f$st-$i.out" "$c")
+      if [ "$src" -ne 0 ] || [ "$sv" = "(none)" ]; then
+        cat "$c-f$st-$i.out"
+        echo "RESULT[$c]: INVALID: fresh sample $i of state $st failed or printed no value for N (exit $src, '$sv')"
+        return
+      fi
+      if [ "$st" = 0 ]; then fs0+=("$sv"); else fs1+=("$sv"); fi
+    done
+  done
   fixture "$c" "$c" 0
   build "$c" true "$c-s0.out" || rc=$?
   if [ "$rc" -ne 0 ]; then cat "$c-s0.out"; echo "RESULT[$c]: INVALID: state 0 through the route failed (exit $rc)"; return; fi
@@ -159,10 +179,19 @@ run_case() {
   edit "$c" "$c"; modulize "$c"
   build "$c" true "$c-s1.out" || rc=$?
   echo "--- $c: state 1 through the route, after state 0 in the same tree"; cat "$c-s1.out"
-  local s1 v why
-  s1=$(value "$c-s1.out" "$c"); v=$(verb "$c-s1.out")
+  local s1 v why s0 shared=""
+  s1=$(value "$c-s1.out" "$c"); v=$(verb "$c-s1.out"); s0=$(value "$c-s0.out" "$c")
   why=$(grep -F "\"module\":\"$MOD\"" "$c-s1.out.dec.jsonl" 2> /dev/null | tail -n 1 | sed "s/'/\"/g")
   local tail="fresh: '$f0' then '$f1'; N's job: ${v:-none}; ${why:-no decision record}"
+  if [ "$more" -gt 0 ]; then
+    local x y
+    for x in "$f0" "$s0" "${fs0[@]}"; do
+      for y in "$f1" "$r1" "${fs1[@]}"; do
+        if [ "$x" = "$y" ]; then shared=$x; break 2; fi
+      done
+    done
+    tail="state 0 in the tree '$s0'; more fresh builds: state 0$(printf " '%s'" "${fs0[@]}"), state 1$(printf " '%s'" "${fs1[@]}"); $tail"
+  fi
   if [ "$rc" -ne 0 ]; then
     echo "RESULT[$c]: INVALID: state 1 through the route failed (exit $rc)"
   elif [ "$s1" = "(none)" ]; then
@@ -173,6 +202,8 @@ run_case() {
     echo "RESULT[$c]: NO GAP: state 1 recompiled N, which printed '$s1' as the fresh reference build of state 1 does; $tail"
   elif [ "$v" = Replayed ] && [ "$s1" = "$r1" ]; then
     echo "RESULT[$c]: KEPT: state 1 kept N ('$s1'), and the fresh reference build of state 1 prints '$r1'; $tail"
+  elif [ "$v" = Replayed ] && [ -n "$shared" ] && [ "$s1" = "$s0" ]; then
+    echo "RESULT[$c]: KEPT: state 1 kept N ('$s1'), the value state 0's compile printed; the fresh reference build of state 1 prints '$r1', and fresh builds of states 0 and 1 both print '$shared': the value varies between compiles, not with the edit; $tail"
   elif [ "$v" = Replayed ]; then
     echo "RESULT[$c]: GAP: state 1 kept N, which printed '$s1', while the fresh reference build of state 1 prints '$r1'; $tail"
   else
