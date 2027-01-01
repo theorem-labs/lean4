@@ -78,6 +78,14 @@ def cleanGaveKept : CleanOutcome := confirmMismatch kept2 #["ilean"]
   among2
 #guard audited cleanGaveKept == (#["usage audit: nondeterministic: B: olean, ilean",
   "usage audit: 1 kept modules recompiled, 0 differ"], 6)
+-- the clean compile gave the kept olean beside another ilean, and the two more agree on that other ilean and on another
+-- olean: no fresh compile gave the kept ilean, so it is a wrong keep, and the olean beside it, which the clean compile
+-- gave as kept, hides it not. Confirmed on the ilean, with the olean named beside it, exit 1
+def wrongBesideGave : CleanOutcome := confirmMismatch kept2 #["ilean"]
+  {identity := id0, parts := #[("olean", h 2), ("ilean", h 7)]} {identity := id0, parts := #[("olean", h 2), ("ilean", h 7)]}
+  among2
+#guard audited wrongBesideGave == (#["usage audit: differs: B: ilean (confirmed); nondeterministic: olean",
+  "usage audit: 1 kept modules recompiled, 1 differ"], 1)
 -- a clean compile that made no file (Lean rejected the source) differs on every part, so it gave none as kept: the olean
 -- the two more agree on is confirmed
 def noFiles : CompileParts := {identity := id0, parts := #[("olean", none), ("ilean", none)]}

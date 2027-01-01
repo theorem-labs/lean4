@@ -206,6 +206,19 @@ def firstThird := ofThree3 (made3 "q" "i1" "670") (made3 "p" "i2" "670") (made3 
 #guard (firstThird.verdict, firstThird.detail) == ("confirmed", toJson #["olean"])
 #guard ((SampledModule.toJson {module := `M, outcome := firstThird, keep? := none, digests := #[]}).getObjVal?
   "unstable").toOption == some (toJson #["ilean"])
+-- the first gives the kept olean beside another ilean, and the two more agree on that ilean and on another olean: no
+-- fresh compile gave the kept ilean, so it is a wrong keep, and the olean beside it, which the first gave as kept,
+-- hides it not. Confirmed on the ilean, with the olean named beside it
+def wrongBesideGave := ofThree3 (made3 "o" "i1" "670") (made3 "p" "i1" "670") (made3 "p" "i1" "670")
+#guard (wrongBesideGave.verdict, wrongBesideGave.detail) == ("confirmed", toJson #["ilean"])
+#guard ((SampledModule.toJson {module := `M, outcome := wrongBesideGave, keep? := none, digests := #[]}).getObjVal?
+  "unstable").toOption == some (toJson #["olean"])
+-- the same where the first gives a third ilean: the two more agree on an ilean that differs from the keep's and from
+-- the first's. Still no fresh compile gave the kept ilean: confirmed on it, with the olean named beside it
+def wrongBesideGaveThird := ofThree3 (made3 "o" "i1" "670") (made3 "p" "i2" "670") (made3 "p" "i2" "670")
+#guard (wrongBesideGaveThird.verdict, wrongBesideGaveThird.detail) == ("confirmed", toJson #["ilean"])
+#guard ((SampledModule.toJson {module := `M, outcome := wrongBesideGaveThird, keep? := none, digests := #[]}).getObjVal?
+  "unstable").toOption == some (toJson #["olean"])
 -- one of the two more rejects the source and the other makes a wrong olean: they agree on no file
 #guard three (made "p" "670") (made "p" "670") (rejected "x") == ("nondeterministic", #["exit"])
 
@@ -233,6 +246,8 @@ def leftOpen := counts [.same, .unconfirmed #["olean"] "why" false]
 #guard ((counts [wrongBesideUnstable]).verdict, (counts [wrongBesideUnstable]).exitCode) == ("confirmed", 1)
 -- the kept olean that the first gave is no wrong keep: nondeterministic, exit 6, the cutoff stays on
 #guard ((counts [firstGaveKept]).verdict, (counts [firstGaveKept]).exitCode) == ("nondeterministic", 6)
+-- the wrong ilean beside an olean that the first gave as kept is a confirmed wrong keep: exit 1
+#guard ((counts [wrongBesideGave]).verdict, (counts [wrongBesideGave]).exitCode) == ("confirmed", 1)
 -- the two more reject the source alike where the first gave the keep's files: exit 6, the cutoff stays on
 #guard ((counts [SampleOutcome.ofThree #["olean", "messages"] (made "o" "670") (made "o" "1") (rejected "x")
   (rejected "x")]).exitCode) == 6
