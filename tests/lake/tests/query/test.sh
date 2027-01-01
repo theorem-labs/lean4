@@ -25,9 +25,11 @@ test_eq '"foo"' query foo --json
 test_eq "B" query +A:imports
 test_eq '["C","B"]' query +A:transImports --json
 
-# Test querying a module's setup JSON
+# Test querying a module's setup JSON: the value of the file that Lake writes (compactly, so that a request holds the
+# same text), both as `pretty.lean` prints them
+$LAKE env lean --run pretty.lean < .lake/build/ir/A.setup.json > produced.setup.json
 $LAKE query +A:setup --json | $LAKE env lean --run pretty.lean |
-  diff -u --strip-trailing-cr .lake/build/ir/A.setup.json -
+  diff -u --strip-trailing-cr produced.setup.json -
 
 # Test querying a module's dependency hash
 match_text $($LAKE query +A:depHash) .lake/build/lib/lean/A.trace
