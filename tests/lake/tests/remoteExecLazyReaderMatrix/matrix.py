@@ -804,14 +804,43 @@ def indexed_service_entry(store, module, name, producer):
 
 def held_entry(store, module, name):
     """What the usage entry NAME of MODULE says. Its name covers when it was written and how long its compile took, so
-    two starts never give an entry the same one; a name with no entry stays."""
+    two starts never give an entry the same one; a name with no entry stays. The build that wrote it (`build`, in an
+    entry of version 8) is the random name of a build of that side's own start, as `without_ids` says of
+    `commit.build`: it becomes `<id>`. An entry without it, or with `null` (no build ran), keeps what it has."""
     try:
         raw = (store / 'cas' / name).read_bytes()
     except FileNotFoundError:
         return name
     entry = json.loads(raw)
     assert sha(raw) == name and entry['module'] == module, (module, name, entry)
-    return {k: v for k, v in entry.items() if k not in ('createdAt', 'times')}
+    entry = {k: v for k, v in entry.items() if k not in ('createdAt', 'times')}
+    if entry.get('build') is not None:
+        assert re.fullmatch(r'[0-9a-f]{32}', entry['build']), entry
+        entry['build'] = '<id>'
+    return entry
+
+
+def held_entry_selftest():
+    with tempfile.TemporaryDirectory(dir=W) as temp:
+        store = Path(temp)
+        (store / 'cas').mkdir()
+
+        def put(entry):
+            raw = json.dumps(entry, sort_keys=True).encode()
+            (store / 'cas' / sha(raw)).write_bytes(raw)
+            return held_entry(store, 'T.B', sha(raw))
+        base = {'v': 8, 'module': 'T.B', 'build': 'a' * 32, 'closure': 'c' * 64, 'createdAt': 'x', 'times': [1]}
+        assert put(base) == put(dict(base, build='b' * 32, createdAt='y', times=[2])), 'another build id was counted'
+        for problem, other in (('another closure', dict(base, closure='d' * 64)), ('no build', dict(base, build=None)),
+                               ('an entry of version 7', {k: v for k, v in base.items() if k != 'build'})):
+            assert put(base) != put(other), f'{problem} was ignored'
+        try:
+            put(dict(base, build='not a build id'))
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError('a malformed build id was accepted')
+    print('held entry control: another build id matches; another closure, no build, no build field, a malformed id differ')
 
 
 def cmd_kept_service(before, after, entry, decisions, store=None):
@@ -2069,6 +2098,7 @@ def cmd_baseline_selftest():
     not; nor does the entry of another module's output, an entry that the run's traces do not name where the record names
     it, one mapping write more or fewer, or one of another scope or kind."""
     final_sidecar_selftest()
+    held_entry_selftest()
     scratch_selftest()
     writes_selftest()
     f15_selftest()
