@@ -403,7 +403,9 @@ jobs:
                 // * async_* are flakey at the moment, re-enable in the future
                 // * elab/sealedDataCensus, elab/sealedDataCensusTwice and elab/usageHeartbeatExact take 532, 525 and
                 //   470 s without the sanitizer, and go past ctest's limit of 1500 s with it; the other test jobs run them
-                "CTEST_OPTIONS": "-E 'StackOverflow|interactive|async_select_channel|9366|elab/grind|pkg/|lake/|kernelMaxRecDepth|bench/|elab/try_|treeMap2|docparse/|async_|elab/sealedDataCensus|elab/usageHeartbeatExact'"
+                // * elab/moduleUsageReadSites and elab/moduleUsageReads take 424 and 963 s without the sanitizer (the
+                //   release job's runner), and went past ctest's limit of 1500 s with it; the other test jobs run them
+                "CTEST_OPTIONS": "-E 'StackOverflow|interactive|async_select_channel|9366|elab/grind|pkg/|lake/|kernelMaxRecDepth|bench/|elab/try_|treeMap2|docparse/|async_|elab/sealedDataCensus|elab/usageHeartbeatExact|elab/moduleUsageReadSites|elab/moduleUsageReads'"
               },
               {
                 "name": "Linux tsanitize",
