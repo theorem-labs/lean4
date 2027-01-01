@@ -160,8 +160,12 @@ def three (r1 r2 r3 : CompileResult) (parts := #["olean", "messages"]) : String 
 #guard three (made "o" "1") (made "p" "2") (made "p" "3") == ("nondeterministic", #["olean", "messages"])
 -- a first compile that rejects the source gave no file, so the olean the two more agree on is confirmed
 #guard three (rejected "x") (made "p" "670") (made "p" "670") == ("confirmed", #["olean"])
--- `exit` keeps its rule: the first makes its parts and the two more reject the source alike
-#guard three (made "o" "1") (rejected "x") (rejected "x") == ("confirmed", #["exit"])
+-- the same rule for a rejection: the first gave every file of the keep and printed other messages, and the two more
+-- reject the source alike. A fresh compile gave the keep's files, so this is no wrong keep (before: confirmed on exit,
+-- which turned the cutoff off)
+#guard three (made "o" "1") (rejected "x") (rejected "x") == ("nondeterministic", #["exit"])
+-- the control: the first gave another olean, so no fresh compile gave the keep's file, and the rejection is confirmed
+#guard three (made "p" "1") (rejected "x") (rejected "x") == ("confirmed", #["exit"])
 -- and the messages theirs: beside an olean that no fresh compile gave as kept, the messages the two more agree on are
 -- confirmed too, whatever the first printed
 #guard three (made "p" "670") (made "p" "671") (made "p" "671") == ("confirmed", #["olean", "messages"])
@@ -229,6 +233,9 @@ def leftOpen := counts [.same, .unconfirmed #["olean"] "why" false]
 #guard ((counts [wrongBesideUnstable]).verdict, (counts [wrongBesideUnstable]).exitCode) == ("confirmed", 1)
 -- the kept olean that the first gave is no wrong keep: nondeterministic, exit 6, the cutoff stays on
 #guard ((counts [firstGaveKept]).verdict, (counts [firstGaveKept]).exitCode) == ("nondeterministic", 6)
+-- the two more reject the source alike where the first gave the keep's files: exit 6, the cutoff stays on
+#guard ((counts [SampleOutcome.ofThree #["olean", "messages"] (made "o" "670") (made "o" "1") (rejected "x")
+  (rejected "x")]).exitCode) == 6
 -- a keep whose messages could not be compared had its files alone compared: the sample is UNKNOWN (exit 2), never a
 -- pass, and names it
 def withUnread (os : List SampleOutcome) (unread : Nat) : SampleCounts :=

@@ -524,8 +524,9 @@ When a sampled module's fresh compile differs from the keep's entry, two more fr
   the cutoff stays on, and the module is named, since a module that prints a date or a time looks the same as a wrong keep. No
   sample passes with one;
 - they differ from each other and confirm no file, or agree on a file that the first gave as the entry holds it (a result
-  that a fresh compile gives is no wrong keep): nondeterministic, the cutoff stays on, and the module is named: its result
-  depends on where it is compiled or on something its record does not name;
+  that a fresh compile gives is no wrong keep), or both reject the source alike where the first gave every file of the
+  entry: nondeterministic, the cutoff stays on, and the module is named: its result depends on where it is compiled or on
+  something its record does not name;
 - one gives no result, a build starts, or an input changed: the difference is not confirmed. The sample is `UNKNOWN`, no other
   module takes this one's place, and its line and the JSON keep the difference.
 

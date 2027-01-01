@@ -401,18 +401,20 @@ audit sample
            store's cutoff is disabled (one generation later, so every module
            kept before compiles again); the parts on which fresh compiles differ
            are named beside it, and hide no wrong file. When they differ from
-           each other and confirm no file, or the first gave the entry's file,
-           it is nondeterministic and the cutoff stays on. A keep whose files
-           are right and whose messages differ is confirmed in the same way: the
-           cutoff stays on, since a module that prints a date or a time looks
-           the same, but no sample passes with one. When one gives no result, a
-           build starts, or an input changed, the difference is not confirmed:
-           the sample is UNKNOWN, and no other module takes this one's place. On
-           the build service all three compiles are one request, and another
-           node than the keep's may run them. A compile that failed over
-           anything but its source, or that the service did not run, a kept
-           entry of another runtime, or a keep whose route or evidence is not
-           proved, is not comparable. Prints `audit: <module>: same |
+           each other and confirm no file, or the first gave the entry's file
+           (also where the two reject the source alike and the first gave every
+           file of the entry), it is nondeterministic and the cutoff stays on.
+           A keep whose files are right and whose messages differ is confirmed
+           in the same way: the cutoff stays on, since a module that prints a
+           date or a time looks the same, but no sample passes with one. When
+           one gives no result, a build starts, or an input changed, the
+           difference is not confirmed: the sample is UNKNOWN, and no other
+           module takes this one's place. On the build service all three
+           compiles are one request, and another node than the keep's may run
+           them. A compile that failed over anything but its source, or that
+           the service did not run, a kept entry of another runtime, or a keep
+           whose route or evidence is not proved, is not comparable. Prints
+           `audit: <module>: same |
            confirmed: <parts>[; nondeterministic: <parts>] | confirmed on
            messages alone; <why> |
            nondeterministic: <parts>; <why> | difference found, not confirmed:

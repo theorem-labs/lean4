@@ -412,9 +412,10 @@ The rule by which the sampled audit (`SampleOutcome.ofThree`) and the clean audi
 keep only when no fresh compile gave it as the keep holds it: the first compile (the sample's first, the clean audit's
 clean one) differs there from the keep too (`first`, the parts on which it does), or gave no file (`exit` in `first`: it
 or the keep's side rejected the source). A file that the first gave as the keep holds is a result that a fresh compile
-does give, so it is no wrong keep: the fresh compiles differ on it. `exit` and the messages keep their own rules and are
-never set aside here. Gives the wrong parts, and the parts on which fresh compiles differ: those of `between` (the two
-more), with the files set aside, in the order of `parts`.
+does give, so it is no wrong keep: the fresh compiles differ on it. `exit` and the messages are never set aside here:
+the messages keep their own rule, and a rejection of the source that the two more agree on, where the first gave every
+file of the keep, `ofThree` sets aside itself (`exit` is no part of `parts`). Gives the wrong parts, and the parts on
+which fresh compiles differ: those of `between` (the two more), with the files set aside, in the order of `parts`.
 -/
 public def confirmAgainstFirst (parts agreed between first : Array String) : Array String × Array String :=
   let (wrong, gave) := agreed.partition fun q =>
@@ -979,10 +980,12 @@ wrong file:
 - the two agree with each other on a file and differ there from the keep, and the first did not give the keep's file
   either (it differs there too, or it rejected the source): confirmed, on each part where that holds, with the parts on
   which fresh compiles differ named beside it (`confirmAgainstFirst`). When one of the two rejects the source and the
-  other does not, or both reject it and end or print otherwise, they agree on no file;
+  other does not, or both reject it and end or print otherwise, they agree on no file. When both reject it alike, the
+  rejection (`exit`) is confirmed in the same way: only when the first did not give every file of the keep;
 - else they differ from each other on a file, agree on one that the first gave as the keep holds it (a result that a
-  fresh compile gives is no wrong keep), or give the files of the keep where the first did not: nondeterministic, on
-  each part where fresh compiles differ;
+  fresh compile gives is no wrong keep), reject the source alike where the first gave every file of the keep (the same
+  rule, on `exit`), or give the files of the keep where the first did not: nondeterministic, on each part where fresh
+  compiles differ;
 - all three give the keep's files. The messages alone differ, and they are confirmed in the same way.
 -/
 public def SampleOutcome.ofThree (parts : Array String) (kept r1 r2 r3 : CompileResult) : SampleOutcome :=
@@ -992,7 +995,11 @@ public def SampleOutcome.ofThree (parts : Array String) (kept r1 r2 r3 : Compile
   let again := kept.differ parts r2
   let agreed := if between.contains "exit" then #[] else again.filter (!between.contains ·)
   let (wrong, varied) := confirmAgainstFirst parts agreed between found
-  if !(files wrong).isEmpty then .confirmed wrong varied
+  -- the two more reject the source alike, and the first gave every file of the keep: no wrong keep, as for a file. This
+  -- is decided here: `exit` is no part of `parts`, so setting it aside in `confirmAgainstFirst` would give
+  -- `messagesConfirmed`
+  if again.contains "exit" && !between.contains "exit" && (files found).isEmpty then .nondeterministic #["exit"]
+  else if !(files wrong).isEmpty then .confirmed wrong varied
   else if !(files varied).isEmpty then .nondeterministic varied
   else if !(files found).isEmpty || !between.isEmpty || again.isEmpty then .nondeterministic found
   else .messagesConfirmed
