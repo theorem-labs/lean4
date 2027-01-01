@@ -394,7 +394,9 @@ of the observations, are left out before entries are built for them (`takeMarked
 `LEAN_READ_RECORD_CHECK=1`, for tests, the entries of every observation are built and filtered too, and a `lean` whose
 two results differ says so and exits with status 97. `setup` is the SHA-256 of the setup
 the compile read (`setupSha?`), if it read one. The observations are those up to the last `mark`, which the caller sets
-first: the writer's own lookups (`getBuildDir` takes the real path of `lean`'s directory) must not be among them.
+first: the writer's own lookups (`getBuildDir` takes the real path of `lean`'s directory) must not be among them. A
+write that fails fails the call, also one of the last bytes, which the handle holds until its flush: the caller then
+removes the file (`lean` says that it wrote no record), so no cut record stays.
 -/
 def write (file : System.FilePath) (imports : Array System.FilePath := #[]) (handed := false)
     (setupSha? : Option String := none) : IO Unit := do
@@ -439,9 +441,13 @@ def write (file : System.FilePath) (imports : Array System.FilePath := #[]) (han
           for e in r.1.filter (!expected.1.contains ·) do IO.eprintln s!"  not left out: {e}"
           IO.Process.exit 97
       pure r
-  IO.FS.writeFile file <| Json.compress <| Json.mkObj <|
+  let text := Json.compress <| Json.mkObj <|
     [("version", toJson version), ("cwd", toJson cwd.toString), ("sysroot", toJson sysroot.toString),
      ("libDir", toJson libDir.toString), ("filtered", toJson filtered), ("reads", toJson reads)] ++
     (setupSha?.map fun s => [("setup", toJson s)]).getD []
+  -- `putStr` is buffered, and the handle's finalizer drops the error of its close: the flush shows a failed write
+  IO.FS.withFile file .write fun h => do
+    h.putStr text
+    h.flush
 
 end Lean.ReadRecord

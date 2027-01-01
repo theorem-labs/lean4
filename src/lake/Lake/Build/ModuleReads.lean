@@ -197,13 +197,21 @@ public def ModuleReads.load (file : FilePath) (fresh : Bool) : BaseIO ModuleRead
 
 /--
 Writes the record to `file`. A file already there goes first: it can be a link to the Lake cache's copy of an earlier
-record (a restore links outputs), which writing in place would change.
+record (a restore links outputs), which writing in place would change. A write that fails, also one of the last bytes,
+which the handle holds until its flush, removes the file and fails the call, so no cut record stays.
 -/
 public def ModuleReads.save (self : ModuleReads) (file : FilePath) : IO Unit := do
   match ← (IO.FS.removeFile file).toBaseIO with
   | .ok _ | .error (.noFileOrDirectory ..) => pure ()
   | .error e => throw e
-  IO.FS.writeFile file self.toJson.compress
+  try
+    -- `putStr` is buffered, and the handle's finalizer drops the error of its close: the flush shows a failed write
+    IO.FS.withFile file .write fun h => do
+      h.putStr self.toJson.compress
+      h.flush
+  catch e =>
+    discard <| (IO.FS.removeFile file).toBaseIO
+    throw e
 
 /--
 `path` (absolute) lexically normalized: `.` and empty components dropped, and each `..` cancelled against the
