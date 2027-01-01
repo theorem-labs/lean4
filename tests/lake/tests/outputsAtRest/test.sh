@@ -10,7 +10,8 @@ source ../common.sh
 #   churn      that file is linked and unlinked all through a build that finds each stat changed: no
 #              module compiles
 #   changing   an output whose modification time changes all through the build is not taken: its module
-#              compiles, alone, and the build's log names the output
+#              compiles, alone, and the build's log names the output; or, where one of Lake's reads of it
+#              fell in a pause of both changes, it is taken after that read, which the log names
 #   linklimit  `link` fails with EMLINK for a file of 3 links, as a file system does at its limit
 #              (65,000 on ext4): the build, a restore from the cache and the build after them succeed,
 #              the restored outputs are the first build's, and neither later build compiles
@@ -50,7 +51,7 @@ compiled() {
   want=$(printf '%s\n' "$@" | sort -u | paste -sd' ')
   echo "$name: compiled [$got], wanted [$want]"
   [ "$got" = "$want" ] && return 0
-  grep -hE '^trace: Compiling|at rest|as they are' "$W/$name.out" | cut -c1-300 | sort | uniq -c | head -n 12
+  { grep -hE '^trace: Compiling|at rest|as they are' "$W/$name.out" | cut -c1-300 | sort | uniq -c | head -n 12; } || true
   fail "$name"
 }
 inodes() { stat -L -c '%d %i' "$@" | sort -u | wc -l; }
@@ -114,9 +115,22 @@ echo "# TEST: changing"
 build rest false
 compiled rest
 disturbed touch $OUT/A3.ilean build changing false
-compiled changing T.A3
-grep -qE '^trace: T\.A3: its output .*A3\.ilean. changed around each of Lake.s [0-9]+ reads of it' "$W/changing.out" ||
-  { grep 'T.A3' "$W/changing.out"; fail "changing: the log gives no reason for the compile"; }
+# Lake reads such an output again, more than once (`Module.outputAtRest`). The two processes that change its time can
+# both pause during one read: measured with this disturb.py and a read loop on a 16-CPU machine, the file was at rest
+# for 20 ms in 7 of 2,219 reads when idle and in 109 of 1,138 beside 24 busy loops. That read gives the trace's bytes
+# between two like stats, so Lake takes the output, which holds those bytes, and logs the read. The row also takes that
+# case, and only with that log line for this output and no compile.
+again='^trace: T\.A3: its output .*A3\.ilean. has another stat than its stamp.s, so Lake read it again: '
+again+='its bytes are the ones its trace records'
+if grep -qE '^trace: T\.A3: its output .*A3\.ilean. changed around each of Lake.s [0-9]+ reads of it' "$W/changing.out"; then
+  compiled changing T.A3
+elif grep -qE "$again" "$W/changing.out"; then
+  compiled changing
+  echo "changing: Lake read the output at rest once and took it: $(grep -E "$again" "$W/changing.out" | tail -n 1 | cut -c1-300)"
+else
+  { grep 'T\.A3' "$W/changing.out" || true; } | cut -c1-300
+  fail "changing: the log gives no reason for a compile and no read of the output at rest"
+fi
 # The key is unchanged, so without the artifact cache no decision comes before the compile; one that does names the output
 python3 - "$W/changing.jsonl" << 'EOF' || fail "changing: the decision's record does not name the output"
 import json, sys
