@@ -1,8 +1,9 @@
 import Lake.Build.Usage.Audit
 /-! The clean audit's confirmation rule (`Lake.Usage.confirmMismatch`), on records: a mismatch two fresh compiles agree
-on is confirmed, one they disagree on is nondeterministic, and one only on parts the fresh compiles do not make (the IR
-record of a module that postpones code generation, in Lake mode) is not comparable, never confirmed. A part on which they
-disagree hides no wrong part on which they agree.
+on, where the clean compile differs too, is confirmed; one they disagree on, or one where the clean compile gave the kept
+part, is nondeterministic; and one only on parts the fresh compiles do not make (the IR record of a module that
+postpones code generation, in Lake mode) is not comparable, never confirmed. A part on which they disagree hides no wrong
+part on which they agree.
 -/
 open Lean Lake Lake.Usage
 
@@ -70,3 +71,21 @@ def unstableAlone : CleanOutcome := confirmMismatch kept2 #["ilean"]
   among2
 #guard audited unstableAlone == (#["usage audit: nondeterministic: B: ilean",
   "usage audit: 1 kept modules recompiled, 0 differ"], 6)
+-- the clean compile gave the kept olean beside another ilean, and the two more agree on another olean: a result that a
+-- fresh compile gives is no wrong keep. Nondeterministic on the olean and the ilean, exit 6, never a disable
+def cleanGaveKept : CleanOutcome := confirmMismatch kept2 #["ilean"]
+  {identity := id0, parts := #[("olean", h 2), ("ilean", h 7)]} {identity := id0, parts := #[("olean", h 2), ("ilean", h 8)]}
+  among2
+#guard audited cleanGaveKept == (#["usage audit: nondeterministic: B: olean, ilean",
+  "usage audit: 1 kept modules recompiled, 0 differ"], 6)
+-- a clean compile that made no file (Lean rejected the source) differs on every part, so it gave none as kept: the olean
+-- the two more agree on is confirmed
+def noFiles : CompileParts := {identity := id0, parts := #[("olean", none), ("ilean", none)]}
+def differsOf (c : CompileParts) : Array String := match compareClean kept2 (some c) among2 "m" with
+  | .ok ps => ps
+  | .error _ => #[]
+#guard differsOf noFiles == #["olean", "ilean"]
+#guard audited (confirmMismatch kept2 (differsOf noFiles)
+  {identity := id0, parts := #[("olean", h 2), ("ilean", h 7)]} {identity := id0, parts := #[("olean", h 2), ("ilean", h 8)]}
+  among2) == (#["usage audit: differs: B: olean (confirmed); nondeterministic: ilean",
+  "usage audit: 1 kept modules recompiled, 1 differ"], 1)

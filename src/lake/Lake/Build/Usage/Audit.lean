@@ -365,12 +365,13 @@ public inductive CleanOutcome where
   | notComparable (why : String)
   /-- Its clean compile differs on `parts`; no fresh compiles were given to confirm it. -/
   | needsConfirmation (parts : Array String)
-  /-- Two more fresh compiles agree with each other and differ from the kept outputs on `parts`: a wrong keep. They differ
-  from each other on `unstable`, which hides none of `parts`. -/
+  /-- Two more fresh compiles agree with each other and differ from the kept outputs on `parts`, where the clean compile
+  differs from them too (`confirmAgainstFirst`): a wrong keep. Fresh compiles differ from each other on `unstable`, which
+  hides none of `parts`. -/
   | confirmed (parts : Array String) (unstable : Array String := #[])
   /-- Fresh compiles of it differ from each other on `parts` (or agree with the kept outputs where the clean one did
-  not), and agree with each other and with the kept outputs on every other part: the compile is not deterministic, so its
-  keep is neither confirmed nor cleared. -/
+  not, or the clean one gave the kept part where the two more agree on another), and agree with each other and with the
+  kept outputs on every other part: the compile is not deterministic, so its keep is neither confirmed nor cleared. -/
   | nondeterministic (parts : Array String)
 
 /-- One kept module of a cutoff build (`source` names its manifest) and what the audit found. -/
@@ -406,12 +407,29 @@ public def confirmOnStable (kept f1 f2 : Array (String × Option Sha256)) (made 
   (partsDiffering (made.filter (!unstable.contains ·)) kept f1, unstable)
 
 /--
+The rule by which the sampled audit (`SampleOutcome.ofThree`) and the clean audit (`confirmMismatch`) confirm a file. Of
+`agreed`, the parts on which two more fresh compiles agree with each other and differ from the keep, a file is a wrong
+keep only when no fresh compile gave it as the keep holds it: the first compile (the sample's first, the clean audit's
+clean one) differs there from the keep too (`first`, the parts on which it does), or gave no file (`exit` in `first`: it
+or the keep's side rejected the source). A file that the first gave as the keep holds is a result that a fresh compile
+does give, so it is no wrong keep: the fresh compiles differ on it. `exit` and the messages keep their own rules and are
+never set aside here. Gives the wrong parts, and the parts on which fresh compiles differ: those of `between` (the two
+more), with the files set aside, in the order of `parts`.
+-/
+public def confirmAgainstFirst (parts agreed between first : Array String) : Array String × Array String :=
+  let (wrong, gave) := agreed.partition fun q =>
+    q == "exit" || q == "messages" || first.contains "exit" || first.contains q
+  (wrong, if gave.isEmpty then between else parts.filter fun q => between.contains q || gave.contains q)
+
+/--
 The outcome of a kept module whose clean compile differs on `differs`, given two more fresh compiles of it. Only the
 parts of `among` that a fresh compile made (a digest, not `none` and not left out) are compared: a part that the fresh
 path does not make (in Lake mode, the code-generation outputs of a module that postpones code generation, its IR record
 `ir.qcontrib` included, which its code-generation job writes, not its compile) can be neither confirmed nor cleared, so
 a mismatch on such parts alone is not comparable, never a disable. The parts on which the two agree decide first
-(`confirmOnStable`): a wrong `.olean` beside an `.ilean` that is another one in every compile is confirmed.
+(`confirmOnStable`): a wrong `.olean` beside an `.ilean` that is another one in every compile is confirmed. A part is
+confirmed only where the clean compile differs too (`confirmAgainstFirst`): one that the clean compile gave as the kept
+outputs hold it is a result that a fresh compile gives, and the module is nondeterministic on it.
 -/
 public def confirmMismatch (kept : CompileParts) (differs : Array String) (f1 f2 : CompileParts) (among : Array String) :
     CleanOutcome :=
@@ -422,9 +440,10 @@ public def confirmMismatch (kept : CompileParts) (differs : Array String) (f1 f2
     if !differs.any made.contains then
       .notComparable s!"its fresh compiles do not make {", ".intercalate differs.toList}"
     else
-      let (wrong, unstable) := confirmOnStable kept.parts f1.parts f2.parts made
-      if !wrong.isEmpty then .confirmed wrong unstable
-      else if !unstable.isEmpty then .nondeterministic unstable
+      let (agreed, unstable) := confirmOnStable kept.parts f1.parts f2.parts made
+      let (wrong, varied) := confirmAgainstFirst made agreed unstable differs
+      if !wrong.isEmpty then .confirmed wrong varied
+      else if !varied.isEmpty then .nondeterministic varied
       else .nondeterministic differs
 
 /--
@@ -812,8 +831,8 @@ public inductive SampleOutcome where
   /-- Its fresh compile made what its keep's entry holds. -/
   | same
   /-- Two more fresh compiles, one from copies of its inputs and one in its own place, agree with each other and differ
-  from its keep's entry on `parts`: a wrong keep. They differ from each other on `unstable`, which hides none of
-  `parts`. -/
+  from its keep's entry on `parts`, where the first fresh compile differs from it too (`confirmAgainstFirst`): a wrong
+  keep. Fresh compiles differ from each other on `unstable`, which hides none of `parts`. -/
   | confirmed (parts : Array String) (unstable : Array String := #[])
   /-- The same, on its messages alone: its files are right, and it replays what no compile of its inputs prints today. A wrong
   keep, or a module that prints a date or a time (`messagesWrong`). -/
@@ -957,10 +976,13 @@ public def CompileResult.differ (parts : Array String) (x y : CompileResult) : A
 What three fresh compiles say of the keep `kept`, whose first, `r1`, differs from it on `parts` (R6). The two more decide. The
 files on which they agree come first, so that a part that is another one in every compile (a message, or a file) hides no
 wrong file:
-- the two agree with each other on a file and differ there from the keep: confirmed, on each part where they agree and
-  differ from the keep, with the parts on which they differ from each other named beside it. When one of the two rejects
-  the source and the other does not, or both reject it and end or print otherwise, they agree on no file;
-- else they differ from each other on a file, or give the files of the keep where the first did not: nondeterministic;
+- the two agree with each other on a file and differ there from the keep, and the first did not give the keep's file
+  either (it differs there too, or it rejected the source): confirmed, on each part where that holds, with the parts on
+  which fresh compiles differ named beside it (`confirmAgainstFirst`). When one of the two rejects the source and the
+  other does not, or both reject it and end or print otherwise, they agree on no file;
+- else they differ from each other on a file, agree on one that the first gave as the keep holds it (a result that a
+  fresh compile gives is no wrong keep), or give the files of the keep where the first did not: nondeterministic, on
+  each part where fresh compiles differ;
 - all three give the keep's files. The messages alone differ, and they are confirmed in the same way.
 -/
 public def SampleOutcome.ofThree (parts : Array String) (kept r1 r2 r3 : CompileResult) : SampleOutcome :=
@@ -968,9 +990,10 @@ public def SampleOutcome.ofThree (parts : Array String) (kept r1 r2 r3 : Compile
   let found := kept.differ parts r1
   let between := r2.differ parts r3
   let again := kept.differ parts r2
-  let stableWrong := if between.contains "exit" then #[] else (files again).filter (!between.contains ·)
-  if !stableWrong.isEmpty then .confirmed (again.filter (!between.contains ·)) between
-  else if !(files between).isEmpty then .nondeterministic between
+  let agreed := if between.contains "exit" then #[] else again.filter (!between.contains ·)
+  let (wrong, varied) := confirmAgainstFirst parts agreed between found
+  if !(files wrong).isEmpty then .confirmed wrong varied
+  else if !(files varied).isEmpty then .nondeterministic varied
   else if !(files found).isEmpty || !between.isEmpty || again.isEmpty then .nondeterministic found
   else .messagesConfirmed
 

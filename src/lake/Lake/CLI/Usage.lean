@@ -516,13 +516,15 @@ reported, and the next in that order takes its place. A sample that cannot compa
   one starts, it stops its compile and reports `interrupted`, never a pass.
 When a sampled module's fresh compile differs from the keep's entry, two more fresh compiles say what the difference is
 (`auditBound`), one from the same copies and one in the module's own place, with its inputs checked before and after:
-- they agree with each other on a file and differ there from the entry: confirmed, which disables the store's cutoff
-  (`disableControl`: one generation later, so every keep before it compiles again). The parts on which they differ from
-  each other are named beside it (`SampleOutcome.ofThree`): a part that is another one in every compile hides no wrong file;
+- they agree with each other on a file and differ there from the entry, and the first did not give the entry's file either
+  (`confirmAgainstFirst`): confirmed, which disables the store's cutoff (`disableControl`: one generation later, so every
+  keep before it compiles again). The parts on which fresh compiles differ are named beside it (`SampleOutcome.ofThree`):
+  a part that is another one in every compile hides no wrong file;
 - the same, where the messages alone differ (what the keep replays, and what the compiles printed): confirmed on messages alone,
   the cutoff stays on, and the module is named, since a module that prints a date or a time looks the same as a wrong keep. No
   sample passes with one;
-- they differ from each other and confirm no file: nondeterministic, the cutoff stays on, and the module is named: its result
+- they differ from each other and confirm no file, or agree on a file that the first gave as the entry holds it (a result
+  that a fresh compile gives is no wrong keep): nondeterministic, the cutoff stays on, and the module is named: its result
   depends on where it is compiled or on something its record does not name;
 - one gives no result, a build starts, or an input changed: the difference is not confirmed. The sample is `UNKNOWN`, no other
   module takes this one's place, and its line and the JSON keep the difference.
@@ -745,9 +747,10 @@ def gitHead (root : FilePath) : IO String := do
 /--
 `lake usage audit clean --commit SHA --manifest M… [--json] [--store URL|DIR]`: the modules some cutoff build of `SHA`
 kept, each compared with a clean compile of the same identity (`auditKept`); a mismatch is compiled twice more, and only
-one whose two fresh compiles agree with each other and differ from the kept outputs is confirmed, which disables the
-store's cutoff (`disableControl`, conditional on the store identity read before the audit, not on its generation: a
-confirmed wrong keep turns the cutoff off whatever else changed meanwhile).
+one whose two fresh compiles agree with each other and differ from the kept outputs, on a part where the clean compile
+differs too (`confirmAgainstFirst`), is confirmed, which disables the store's cutoff (`disableControl`, conditional on the
+store identity read before the audit, not on its generation: a confirmed wrong keep turns the cutoff off whatever else
+changed meanwhile).
 - Lake mode (`lake`): a clean build of the workspace, which must be at `SHA` (`cleanBuild`); the clean side is each
   kept module's entry in that build's store (the parts its compile made), the fresh compiles are
   `Module.recompileInto`, and the parts compared are `lakeAuditedParts` (the contribution record included). A module's

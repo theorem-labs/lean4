@@ -148,13 +148,23 @@ def three (r1 r2 r3 : CompileResult) (parts := #["olean", "messages"]) : String 
   | .nondeterministic ps => ("nondeterministic", ps)
   | o => (o.verdict, #[])
 
--- the two more agree on a file and differ there from the keep, whatever the first gave
+-- the two more agree on a file and differ there from the keep, and no fresh compile gave the keep's file: the first gave
+-- the same as they, or a third one
 #guard three (made "p" "670") (made "p" "670") (made "p" "670") == ("confirmed", #["olean"])
 #guard three (made "q" "670") (made "p" "670") (made "p" "670") == ("confirmed", #["olean"])
 #guard three (made "p" "671") (made "p" "671") (made "p" "671") == ("confirmed", #["olean", "messages"])
 -- a message that is another one in every compile hides no wrong file
 #guard three (made "p" "1") (made "p" "2") (made "p" "3") == ("confirmed", #["olean"])
-#guard three (made "o" "1") (made "p" "2") (made "p" "3") == ("confirmed", #["olean"])
+-- the first gives the kept olean, and the two more agree on another: a result that a fresh compile gives is no wrong
+-- keep. Nondeterministic, named on the olean and on the messages, which vary too (before: confirmed on the olean)
+#guard three (made "o" "1") (made "p" "2") (made "p" "3") == ("nondeterministic", #["olean", "messages"])
+-- a first compile that rejects the source gave no file, so the olean the two more agree on is confirmed
+#guard three (rejected "x") (made "p" "670") (made "p" "670") == ("confirmed", #["olean"])
+-- `exit` keeps its rule: the first makes its parts and the two more reject the source alike
+#guard three (made "o" "1") (rejected "x") (rejected "x") == ("confirmed", #["exit"])
+-- and the messages theirs: beside an olean that no fresh compile gave as kept, the messages the two more agree on are
+-- confirmed too, whatever the first printed
+#guard three (made "p" "670") (made "p" "671") (made "p" "671") == ("confirmed", #["olean", "messages"])
 -- they differ from each other on a file, also when one gives what the keep holds; or both do, and the first did not
 #guard three (made "p" "670") (made "p" "670") (made "o" "670") == ("nondeterministic", #["olean"])
 #guard three (made "p" "670") (made "o" "670") (made "p" "670") == ("nondeterministic", #["olean"])
@@ -183,6 +193,15 @@ def wrongBesideUnstable := ofThree3 (made3 "p" "i1" "670") (made3 "p" "i2" "670"
 -- the control: the olean is the kept one and the ilean alone varies: nondeterministic on the ilean
 def unstableAlone := ofThree3 (made3 "o" "i1" "670") (made3 "o" "i2" "670") (made3 "o" "i3" "670")
 #guard (unstableAlone.verdict, unstableAlone.detail) == ("nondeterministic", toJson #["ilean"])
+-- the first gives the kept olean beside an ilean that varies, and the two more agree on another olean: no wrong keep,
+-- since a fresh compile gave the kept olean. Nondeterministic on the olean and the ilean, and never a disable
+def firstGaveKept := ofThree3 (made3 "o" "i1" "670") (made3 "p" "i2" "670") (made3 "p" "i3" "670")
+#guard (firstGaveKept.verdict, firstGaveKept.detail) == ("nondeterministic", toJson #["olean", "ilean"])
+-- the first gives a third olean: no fresh compile gave the kept one, so it stays confirmed, with the ilean named
+def firstThird := ofThree3 (made3 "q" "i1" "670") (made3 "p" "i2" "670") (made3 "p" "i3" "670")
+#guard (firstThird.verdict, firstThird.detail) == ("confirmed", toJson #["olean"])
+#guard ((SampledModule.toJson {module := `M, outcome := firstThird, keep? := none, digests := #[]}).getObjVal?
+  "unstable").toOption == some (toJson #["ilean"])
 -- one of the two more rejects the source and the other makes a wrong olean: they agree on no file
 #guard three (made "p" "670") (made "p" "670") (rejected "x") == ("nondeterministic", #["exit"])
 
@@ -208,6 +227,8 @@ def leftOpen := counts [.same, .unconfirmed #["olean"] "why" false]
 #guard (counts [.stale "why", .same]).verdict == "UNKNOWN"
 -- the wrong olean beside an ilean that varies is a confirmed wrong keep: exit 1
 #guard ((counts [wrongBesideUnstable]).verdict, (counts [wrongBesideUnstable]).exitCode) == ("confirmed", 1)
+-- the kept olean that the first gave is no wrong keep: nondeterministic, exit 6, the cutoff stays on
+#guard ((counts [firstGaveKept]).verdict, (counts [firstGaveKept]).exitCode) == ("nondeterministic", 6)
 -- a keep whose messages could not be compared had its files alone compared: the sample is UNKNOWN (exit 2), never a
 -- pass, and names it
 def withUnread (os : List SampleOutcome) (unread : Nat) : SampleCounts :=

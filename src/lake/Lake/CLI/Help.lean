@@ -396,20 +396,21 @@ audit sample
            output paths; a source that Lean rejects differs too) is compiled
            twice more, once from the same copies and once in its own place, its
            inputs checked before and after. When these two agree with each
-           other on a file and differ there from the entry, the wrong keep is
-           confirmed and the store's cutoff is disabled (one generation later,
-           so every module kept before compiles again); the parts on which they
-           differ from each other are named beside it, and hide no wrong file.
-           When they differ from each other and confirm no file, it is
-           nondeterministic and the cutoff stays on. A keep whose files are
-           right and whose messages differ is confirmed in the same way: the
+           other on a file and differ there from the entry, and the first did
+           not give the entry's file either, the wrong keep is confirmed and the
+           store's cutoff is disabled (one generation later, so every module
+           kept before compiles again); the parts on which fresh compiles differ
+           are named beside it, and hide no wrong file. When they differ from
+           each other and confirm no file, or the first gave the entry's file,
+           it is nondeterministic and the cutoff stays on. A keep whose files
+           are right and whose messages differ is confirmed in the same way: the
            cutoff stays on, since a module that prints a date or a time looks
-           the same, but no sample passes with one. When one gives no result,
-           a build starts, or an input changed, the difference is not
-           confirmed: the sample is UNKNOWN, and no other module takes this
-           one's place. On the build service all three compiles are one request,
-           and another node than the keep's may run them. A compile that failed
-           over anything but its source, or that the service did not run, a kept
+           the same, but no sample passes with one. When one gives no result, a
+           build starts, or an input changed, the difference is not confirmed:
+           the sample is UNKNOWN, and no other module takes this one's place. On
+           the build service all three compiles are one request, and another
+           node than the keep's may run them. A compile that failed over
+           anything but its source, or that the service did not run, a kept
            entry of another runtime, or a keep whose route or evidence is not
            proved, is not comparable. Prints `audit: <module>: same |
            confirmed: <parts>[; nondeterministic: <parts>] | confirmed on
@@ -448,13 +449,14 @@ audit clean
            manifest must be of <SHA>). A mismatch is compiled twice more (in
            Lake mode by Lake; else the two --confirm-manifest files), and only
            the parts those compiles made are compared: when the two agree with
-           each other and differ from the kept outputs, it is confirmed and the
-           cutoff is disabled (with the kept entry's toolchain, else
-           --toolchain, else this Lake's). The parts on which the two agree
-           decide first: one on which they differ from each other is named
-           beside a confirmed mismatch (`; nondeterministic: <parts>`) and
-           hides no wrong part. When they differ from each other and confirm
-           nothing, the module is nondeterministic. Prints one line per
+           each other and differ from the kept outputs, on a part where the
+           clean compile differs too, it is confirmed and the cutoff is disabled
+           (with the kept entry's toolchain, else --toolchain, else this
+           Lake's). The parts on which the two agree decide first: one on which
+           fresh compiles differ is named beside a confirmed mismatch
+           (`; nondeterministic: <parts>`) and hides no wrong part. When they
+           differ from each other and confirm nothing, or the clean compile gave
+           the kept part, the module is nondeterministic. Prints one line per
            mismatch, nondeterministic or not comparable module, then `usage
            audit: <N> kept modules recompiled, <D> differ`. With --audit-run,
            each --manifest is the builder whose manifest of <SHA> the --staging

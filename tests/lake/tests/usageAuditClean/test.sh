@@ -118,6 +118,19 @@ if [ $rc = 1 ] && has m9 "usage audit: differs: B: olean (confirmed); nondetermi
 then ok "m9: a wrong .olean beside an .ilean that varies: confirmed on the .olean, the .ilean named, the cutoff goes off"
 else fail "m9: exit $rc: $(cat "$work/m9.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
 
+# The clean compile gave the kept .olean (C's bytes, as cut-b keeps) beside another .ilean, and the two more fresh
+# compiles agree on B's own .olean: a result that a fresh compile gives is no wrong keep. Nondeterministic on both, exit
+# 6, the cutoff stays on. m9 is its control: there the clean compile gave B's own .olean too, and the .olean is confirmed.
+act edit "$work/clean-il.json" "$work/clean-keptil.json" 'm["modules"]["B"]["parts"]["olean"] = m["modules"]["C"]["parts"]["olean"]'
+st=$(fresh_store m10)
+before=$(digest "$st/ctl/cutoff")
+run m10 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-b.json" --clean-manifest "$work/clean-keptil.json" \
+  --confirm-manifest "$work/fresh-il1.json" --confirm-manifest "$work/fresh-il2.json" --store "$st"
+if [ $rc = 6 ] && has m10 "usage audit: nondeterministic: B: olean, ilean" && has m10 "3 kept modules recompiled, 0 differ" &&
+    [ "$(digest "$st/ctl/cutoff")" = "$before" ]
+then ok "m10: the clean compile gave the kept .olean: nondeterministic on the .olean and the .ilean, exit 6, the cutoff stays on"
+else fail "m10: exit $rc: $(cat "$work/m10.out"); ctl/cutoff: $(cat "$st/ctl/cutoff")"; fi
+
 st=$(fresh_store m5)
 run m5 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-none.json" --clean-manifest "$work/clean.json" --store "$st"
 [ $rc = 2 ] && has m5 "usage audit: UNKNOWN: no kept module could be compared (0 kept" &&
