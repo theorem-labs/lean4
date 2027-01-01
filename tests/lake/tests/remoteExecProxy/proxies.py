@@ -94,6 +94,21 @@ def names(log, base, *wanted):
         print(*(n for n in wanted if n in e['names']))
 
 
+def go_starts(log, base):
+    """The settings of Go's runtime that each start had."""
+    for e in below(log, base):
+        if e['call'] == 'start':
+            print(*(f'{k}={v}' for k, v in sorted(e['go'].items())))
+
+
+def go_calls(requests):
+    """The same of the calls of a build, each set once, and how many of their actions got one of the settings."""
+    calls = [e['params'] for e in entries(requests) if e.get('method') == 'run']
+    print(*sorted({' '.join(f'{k}={v}' for k, v in sorted(c['clientGo'].items())) for c in calls} or ['UNKNOWN: no call']), sep='\n')
+    print(sum(any(k.startswith('GO') for k in c['env']) or any('GOGC=' in a or 'GOMAXPROCS=' in a or 'GOMEMLIMIT=' in a
+                                                              for a in c['argv']) for c in calls), 'actions')
+
+
 def end(base):
     for directory in directories(base):
         if process := alive(directory):

@@ -22,6 +22,8 @@ source ../remoteExec/lazy.sh
 #   lock: the proxy holds no descriptor of the build's caller.
 #   other-configuration: another endpoint or HOME has a proxy of its own; another label, log directory or login session
 #     has not. The proxy gets no variable that its configuration does not hold.
+#   go-runtime: Lake tells `rewrapper` and the proxy, which are written in Go, how to collect garbage and `rewrapper` how
+#     many processors to use, each only where the build's environment says nothing. No action gets these settings.
 #   edited: the proxy never looks at a path again; an edited source still goes out with its new text.
 #   logs: with a log directory, the same or another one, each build has the logs of its own calls, and the shared proxy
 #     keeps its own.
@@ -290,6 +292,26 @@ other_configuration() {
   )
   test_cmd_eq '3 started, 0 shut down, 3 alive' count
   test_cmd_eq $'HOME PATH\nHOME PATH\nHOME PATH' proxies names "$STARTS" "$P" HOME PATH LAKE_CACHE_DIR FAKE_CAS TMPDIR
+}
+
+go_runtime() {
+  unset GOGC GOMEMLIMIT GOMAXPROCS
+  build go-1 go
+  test_cmd_eq 'GOGC=200' proxies go_starts "$STARTS" "$P"
+  test_cmd_eq $'GOGC=off GOMAXPROCS=2 GOMEMLIMIT=512MiB\n0 actions' proxies go_calls "$W/go-1.requests"
+  edit go 1
+  build go-2 go GOGC=50 GOMAXPROCS=3
+  test_cmd_eq $'GOGC=50 GOMAXPROCS=3\n0 actions' proxies go_calls "$W/go-2.requests"
+  # It is a setting of the proxy, so this build has another one
+  test_cmd_eq $'GOGC=200\nGOGC=50' proxies go_starts "$STARTS" "$P"
+  edit go 2
+  build go-3 go GOMEMLIMIT=1GiB
+  test_cmd_eq $'GOMAXPROCS=2 GOMEMLIMIT=1GiB\n0 actions' proxies go_calls "$W/go-3.requests"
+  test_cmd_eq '2 started, 0 shut down, 2 alive' count
+  edit go 3
+  # The proxy outlives the command and serves others, so a collector that is off, whose limit it would not get, is not its
+  build go-4 go GOGC=off GOMEMLIMIT=1GiB
+  test_cmd_eq $'GOGC=200\nGOGC=50' proxies go_starts "$STARTS" "$P"
 }
 
 edited() {
@@ -663,6 +685,7 @@ row interrupt interrupt
 row terminate terminate
 row lock lock
 row other-configuration other_configuration
+row go-runtime go_runtime
 row edited edited
 row logs logs
 row experiment experiment

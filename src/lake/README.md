@@ -724,6 +724,12 @@ new commands start a new proxy. A proxy that ends during an action costs a secon
 So does a token that ends, if the credentials helper gave it without its expiry time (`expires`): the
 proxy renews only a token whose expiry time it knows.
 
+Both programs are written in Go, and each `rewrapper` lives for one call. Lake starts it with `GOGC=off`,
+`GOMEMLIMIT=512MiB` and `GOMAXPROCS=2`, and the proxy with `GOGC=200`. A value of these variables in the
+environment of the command replaces Lake's: `GOGC` for both (for the proxy only a number, since the proxy lives on
+after the command and does not get `GOMEMLIMIT`), `GOMEMLIMIT` and `GOMAXPROCS` for `rewrapper`. If
+`GOGC` or `GOMEMLIMIT` is set, Lake sets neither of the two for `rewrapper`. No action gets them.
+
 A new proxy starts beside an old one that still runs in three cases: the old one is frozen, its token
 ended and the credentials helper had given no expiry time, or it is 24 hours old. No new command uses the
 old one, and it ends after 3 hours without a call. A frozen one stays until someone kills it.

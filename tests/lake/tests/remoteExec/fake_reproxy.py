@@ -92,6 +92,11 @@ def record(tools, **entry):
         log.write(json.dumps({**entry, "t": time.time(), "pid": os.getpid()}) + "\n")
 
 
+def go_runtime():
+    """The settings of Go's runtime that this process has, which the real programs, written in Go, would follow."""
+    return {name: os.environ[name] for name in ("GOGC", "GOMAXPROCS", "GOMEMLIMIT") if name in os.environ}
+
+
 def socket_path(flags):
     return Path(flags["server_address"].removeprefix("unix://"))
 
@@ -107,7 +112,7 @@ def bootstrap(tools, flags):
         time.sleep(float(flags.get("shutdown_seconds") or 60))
         return 0
     record(tools, call="start", socket=str(path), flags=flags,
-           env={k: v for k, v in os.environ.items() if k.startswith(("RBE_", "FLAG_"))}, names=names,
+           env={k: v for k, v in os.environ.items() if k.startswith(("RBE_", "FLAG_"))}, names=names, go=go_runtime(),
            session=os.getsid(0), cwd=os.getcwd(), fds=sorted(int(fd) for fd in os.listdir("/proc/self/fd")))
     if os.environ.get("FAKE_PROXY_START_FAIL") == "1":
         print("F1228 Error bootstrapping the remote execution proxy: the fixture starts none", file=sys.stderr)

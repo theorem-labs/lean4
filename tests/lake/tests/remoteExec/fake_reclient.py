@@ -135,6 +135,7 @@ def request(flags, argv, file_digest):
         # The flags that decide what the service may store, download or run locally, as Lake passed them
         "rewrapperFlags": {k: flags.get(k) for k in ("exec_strategy", "remote_accept_cache", "remote_update_cache",
                                                      "download_outputs", "download_regex", "env_var_allowlist")},
+        "clientGo": fake_reproxy.go_runtime(),
     }, {"root": str(root), "inputs": staged}
 
 

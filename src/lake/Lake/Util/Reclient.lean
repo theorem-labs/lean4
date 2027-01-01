@@ -83,6 +83,23 @@ answers at its limit at the latest, so a call that takes longer has a proxy that
 def callMarginSecs : BaseIO Nat := do
   return ((← IO.getEnv "LAKE_TEST_CALL_MARGIN").bind (·.toNat?)).getD 600
 
+/-- What Lake sets of Go's runtime for each `rewrapper`, where this command's environment sets nothing. It lives for one
+call and holds one request and one log, so it collects no garbage below a limit that no request comes near, and runs on
+two processors. By default it starts threads for each processor of the machine and collects several times, about a third
+of its CPU time. -/
+def wrapperRuntime : BaseIO (Array (String × Option String)) := do
+  let collector := if (← IO.getEnv "GOGC").isSome || (← IO.getEnv "GOMEMLIMIT").isSome then #[] else
+    #[("GOGC", some "off"), ("GOMEMLIMIT", some "512MiB")]
+  let processors := if (← IO.getEnv "GOMAXPROCS").isSome then #[] else #[("GOMAXPROCS", some "2")]
+  return collector ++ processors
+
+/-- What Lake sets of Go's runtime for a proxy: it collects garbage once the heap is this many percent larger than what
+is in use, or the number of percent that this command's environment says, and not at Go's 100. Each call makes the
+action's whole tree and drops it. A `GOGC=off` of the environment is not for the proxy: it lives on after the command, and
+does not get a `GOMEMLIMIT` (`isProxyVariable`), so it would never collect. -/
+def proxyRuntime : BaseIO (Array (String × String)) :=
+  return #[("GOGC", ((← IO.getEnv "GOGC").filter (·.toNat?.isSome)).getD "200")]
+
 def proxySocket (proxy : FilePath) : String := s!"unix://{proxy / "r"}"
 
 /-- The entries `NAME=VALUE` of the environment of a process, from its file in `/proc`, but those that are no UTF-8. -/
@@ -522,7 +539,7 @@ public def Reclient.start (cfg : ReclientConfig) : IO Reclient := do
       ("RBE_service_no_security", toString insecure), ("RBE_enable_deps_cache", "false"),
       ("RBE_remote_disabled", "false"),
       ("RBE_proxy_idle_timeout", (← IO.getEnv "RBE_proxy_idle_timeout").getD proxyIdleTimeout)] ++
-    auth.map fun flag =>
+    (← proxyRuntime) ++ auth.map fun flag =>
       match (flag.drop 2).toString.splitOn "=" with
       | name :: value :: rest => ("RBE_" ++ name, "=".intercalate (value :: rest))
       | parts => ("RBE_" ++ parts.headD "", "true")
@@ -876,7 +893,8 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
     eprintInfoProcess line
   let output ← r.runChild {
     cmd := r.rewrapper.toString, args, cwd := some (root / wdLabel)
-    env := (a.env.map fun (name, value) => (name, some value)) ++ #[("RBE_cfg", none), ("FLAG_cfg", none)]
+    env := (a.env.map fun (name, value) => (name, some value)) ++ #[("RBE_cfg", none), ("FLAG_cfg", none)] ++
+      (← wrapperRuntime)
   } (limit? := some (a.timeoutSecs + a.waitSecs + (← callMarginSecs)))
   let (actionLog, answered) ← match ← (IO.FS.readFile log).toBaseIO with
     | .ok contents => pure (parseReclientLog contents, true)
