@@ -350,31 +350,42 @@ drop_local() {
 
 save_orig() { cp "$T/$1" "$d/orig/${1##*/}"; }
 
+# lake_identity LAKE: the SHA-256 of the executable LAKE and of each Lake library that the loader binds it to. A shared
+# build's bin/lake is a small launcher, the same in each release with one compiler; the Lake is its libLake_shared.so.
+lake_identity() {
+  local lib
+  sha256sum < "$1" | cut -c1-64
+  for lib in $(ldd "$1" 2> /dev/null | awk '$1 ~ /^libLake/ && $3 ~ /^\// { print $3 }'); do
+    sha256sum < "$lib" | cut -c1-64
+  done
+}
+
 # reference_lake: the Lake without this change that builds F16's `rel` start: C_SOURCE_REFERENCE_LAKE, else the Job
-# toolchain's own release Lake, `$BUILD_DIR/bin/lake`. It must be an executable other than the tested Lake; the harness
-# runs no `rel` cell where neither names one (`no_reference_lake`), so a failure here is a named reference's.
+# toolchain's own release Lake, `$BUILD_DIR/bin/lake`. It must be an executable other than the tested Lake, by its own
+# bytes or by the Lake library it loads (`lake_identity`); the harness runs no `rel` cell where neither names one
+# (`no_reference_lake`), so a failure here is a named reference's.
 reference_lake() {
   local ref=${C_SOURCE_REFERENCE_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}} tested
   tested=$(command -v "$LAKE")
-  echo "reference Lake ${ref:-none} sha256 $(sha256sum < "${ref:-/dev/null}" | cut -c1-64);" \
-    "tested Lake $tested sha256 $(sha256sum < "$tested" | cut -c1-64)" | tee "$G/reference-lake" >&2
   setup_check 'F16 needs a reference Lake: C_SOURCE_REFERENCE_LAKE or $BUILD_DIR/bin/lake' test -x "${ref:-/nonexistent}"
-  setup_check 'the reference Lake is the tested Lake' test "$(sha256sum < "$ref")" != "$(sha256sum < "$tested")"
+  echo "reference Lake $ref: $(lake_identity "$ref" | paste -sd ' ');" \
+    "tested Lake $tested: $(lake_identity "$tested" | paste -sd ' ')" | tee "$G/reference-lake" >&2
+  setup_check 'the reference Lake is the tested Lake' test "$(lake_identity "$ref")" != "$(lake_identity "$tested")"
   echo "$ref"
 }
 
 # no_reference_lake: succeeds, printing why, when no Lake other than the tested one can build F16's `rel` start: none is
-# named (C_SOURCE_REFERENCE_LAKE) and the toolchain's `$BUILD_DIR/bin/lake` is missing or is the tested Lake, as in the
-# repository's CI
+# named (C_SOURCE_REFERENCE_LAKE) and the toolchain's `$BUILD_DIR/bin/lake` is missing or is the tested Lake
+# (`lake_identity`), as in the repository's CI
 no_reference_lake() {
   local ref=${BUILD_DIR:+$BUILD_DIR/bin/lake} tested
   [ -z "${C_SOURCE_REFERENCE_LAKE:-}" ] || return 1
   tested=$(command -v "$LAKE")
   if [ -z "$ref" ] || [ ! -x "$ref" ]; then
     echo "C_SOURCE_REFERENCE_LAKE is unset and no \$BUILD_DIR/bin/lake is an executable (BUILD_DIR ${BUILD_DIR:-unset})"
-  elif [ "$(sha256sum < "$ref")" = "$(sha256sum < "$tested")" ]; then
-    echo "C_SOURCE_REFERENCE_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested," \
-      "sha256 $(sha256sum < "$tested" | cut -c1-64)"
+  elif [ "$(lake_identity "$ref")" = "$(lake_identity "$tested")" ]; then
+    echo "C_SOURCE_REFERENCE_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested:" \
+      "$(lake_identity "$tested" | paste -sd ' ')"
   else
     return 1
   fi
