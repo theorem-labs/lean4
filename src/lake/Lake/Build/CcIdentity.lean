@@ -475,11 +475,13 @@ def isElfDynamicProgram (b : ByteArray) : Bool := Id.run do
 The shared libraries the program `file` loads, as the dynamic loader resolves them with a native action's environment
 (`nativeSpawnArgs`): the loader's own listing (`LD_TRACE_LOADED_OBJECTS=1`, which runs no `main`), each as the path it
 resolves to, or what the listing says of one it cannot find (`not found`). The listing of a dynamic program
-(`isElfDynamicProgram`) names its loader at least. So for one, a listing that cannot run, fails or names no library is
-no listing, as a loader that does not read the variable gives (it runs the program): Lake cannot identify the program,
-and fails. For any other file, such a listing gives no library: a static program, a shared library, a script (whose
-listing is its interpreter's), and every program of macOS and Windows, whose loaders read no such variable, so that the
-listing runs the program. With `timeLimited`, a listing that reaches `ccLookupTimeLimitMs` fails (`outputWithin`).
+(`isElfDynamicProgram`) names its loader at least, or, for one that needs no library (a Go program built with
+`CGO_ENABLED=0 -buildmode=pie`), is the one line `statically linked`, glibc's answer that names no library. So for a
+dynamic program, a listing that cannot run, fails, or names no library and is not that line is no listing, as a loader
+that does not read the variable gives (it runs the program): Lake cannot identify the program, and fails. For any other
+file, such a listing gives no library: a static program, a shared library, a script (whose listing is its
+interpreter's), and every program of macOS and Windows, whose loaders read no such variable, so that the listing runs
+the program. With `timeLimited`, a listing that reaches `ccLookupTimeLimitMs` fails (`outputWithin`).
 -/
 def loadedLibraries (file : FilePath) (timeLimited : Bool) : ExceptT String BaseIO (Array String) := do
   let var := "LD_TRACE_LOADED_OBJECTS"
@@ -517,7 +519,9 @@ def loadedLibraries (file : FilePath) (timeLimited : Bool) : ExceptT String Base
     match l.splitOn " => " with
     | [_, rest] => libs := libs.push ((rest.splitOn " (").headD rest)
     | _ => if l.startsWith "/" then libs := libs.push ((l.splitOn " (").headD l)
-  if libs.isEmpty then
+  -- glibc's answer for a dynamic program that needs no library: the whole listing is that one line
+  let lines := (out.stdout.splitOn "\n").map (·.trimAscii.copy) |>.filter (!·.isEmpty)
+  if libs.isEmpty && lines != ["statically linked"] then
     return (← unlisted s!"the listing ({var}=1) named no library, as from a loader that does not read the variable")
   return libs
 
