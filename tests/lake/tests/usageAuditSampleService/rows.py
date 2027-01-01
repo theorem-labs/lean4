@@ -173,6 +173,17 @@ def wrong_messages():
     judged(r, 7, "audit: T.B: confirmed on messages alone", [B] * 3)
 
 
+def unread_messages():
+    """A keep whose messages cannot be read (its entry's log is not a log): its files are compared, they are right, and
+    the module is named. The sample does not pass: UNKNOWN, exit 2, the module in the summary line and in the report's
+    `messagesNotCompared`. Before the repair of the sample's verdict it passed, exit 0."""
+    r = audit("unread_messages", planted(B, log=blob(b"not a log"))).end()
+    judged(r, 2, "audit: T.B: same; its messages were not compared: ", [B])
+    check(r.line(r"usage audit: UNKNOWN: compared 1 of 1 kept modules \(0 stale, 0 not comparable, 0 differ\); "
+                 r"messages not compared: 1 \(T\.B\)"), "unread_messages: the summary line names T.B", r.said)
+    check(report(r).get("messagesNotCompared") == [B], "unread_messages: the report names T.B", report(r))
+
+
 def needs_mode():
     """A `needs` file with the executable bit, which the compile does not read: the request has it as a build's request does."""
     r = audit("needs_mode", planted(M, olean=WRONG)).end()
@@ -453,6 +464,56 @@ lean_lib R where
     r = audit("plugin_no_record", keep_of("Q", "plugin3"), **env).end()
     judged(r, 2, "audit: Q: stale: its compile cannot be gathered without building: an input is not up to date$", [])
     check([open(p, "rb").read() for p in (trace, libs[0])] == before, "plugin_no_record: the library and its trace are as they were")
+
+
+def in_xv(act):
+    """`act` in the tree `xv`, whose module `X` has a constant that holds the clock at its compile (`stamp`): its
+    `.olean` is another one in every compile, its `.ilean` is not. Two builds, the second after an edit of `X.A` that `X`
+    does not use, so that the second keeps `X`."""
+    global TREE
+    was, TREE = TREE, f"{W}/xv"
+    try:
+        if "xv" not in BV_BUILT:
+            BV_BUILT["xv"] = False
+            if os.path.exists(CONTROL):  # as in `bv_tree`
+                os.remove(CONTROL)
+            write("lakefile.toml", 'name = "xv"\n[[lean_lib]]\nname = "X"\n')
+            write("X/A.lean", "def xa : Nat := 1\n")
+            write("X.lean", """import X.A
+import Lean
+open Lean Elab Command
+
+elab "stamp" : command => do
+  let n ← IO.monoNanosNow
+  elabCommand (← `(def stamped : Nat := $(quote n)))
+
+stamp
+
+def x : Nat := xa + 1
+""")
+            one = Run("xv1", "build", "X", LAKE_USAGE_DECISIONS=f"{W}/xv1.dec").end()
+            write("X/A.lean", "\ndef unused : Nat := 0\n", "a")
+            two = Run("xv2", "build", "X", LAKE_USAGE_DECISIONS=f"{W}/xv2.dec").end()
+            BV_BUILT["xv"] = check(one.rc == 0 and two.rc == 0 and keep_of("X", "xv2"), "xv: the second build keeps X",
+                                   [one.said, two.said])
+        if BV_BUILT["xv"]:
+            act()
+    finally:
+        TREE = was
+
+
+def vary_right():
+    """The control of `vary_wrong`: a right keep of X, whose `.olean` is another one in every compile, is neither
+    confirmed nor cleared: nondeterministic, exit 6, the cutoff on."""
+    in_xv(lambda: judged(audit("vary_right", keep_of("X", "xv2")).end(), 6, "audit: X: nondeterministic: ", ["X"] * 3))
+
+
+def vary_wrong():
+    """A keep of X with another `.ilean` in its entry: its fresh compiles agree on X's own `.ilean`, and the `.olean` that
+    varies hides no wrong file: confirmed on the `.ilean`, with the `.olean` named beside it, exit 1, the cutoff off.
+    Before the repair the varying `.olean` made the module nondeterministic, exit 6, with the cutoff on."""
+    in_xv(lambda: judged(audit("vary_wrong", wrong_of(keep_of("X", "xv2"), ilean=WRONG)).end(), 1,
+                         "audit: X: confirmed: ilean; nondeterministic: .*olean", ["X"] * 3, off=True))
 
 
 BV_BUILT = {}
@@ -779,9 +840,10 @@ if not second or not check(all(map(keep_of, (B, K, M))), "premise: the second bu
     sys.exit("UNKNOWN: a premise fails, so no row says anything")
 BUILT = [a["action"] for r in (first, second) for a in r.answers if a.get("outputs")]
 
-ALL = (right, wrong_c, wrong_messages, needs_mode, cached_wrong, clock, down_first, down_third, source_edited, need_edited, exec_bit,
-       runtime_gone, runtime_again, import_lost, import_no_record, import_edited, build_starts, plugin_no_record,
-       image_path, image_other, outside_path, wrong_image, real_same, real_changed, wrong_real, real_selector, real_decision)
+ALL = (right, wrong_c, wrong_messages, unread_messages, needs_mode, cached_wrong, clock, down_first, down_third, source_edited,
+       need_edited, exec_bit, runtime_gone, runtime_again, import_lost, import_no_record, import_edited, build_starts,
+       plugin_no_record, vary_right, vary_wrong, image_path, image_other, outside_path, wrong_image, real_same, real_changed,
+       wrong_real, real_selector, real_decision)
 names = os.environ.get("ROWS", "").split() or [f.__name__ for f in ALL]
 unknown = set(names) - {f.__name__ for f in ALL}
 if unknown:
