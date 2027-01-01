@@ -227,6 +227,8 @@ BUILD SERVICE:          compile Lean modules and their native code on a shared s
   LAKE_REMOTE_EXEC_PROXY_DIR         directory of this user's proxies, which outlive the command
                                      (default: lake-re in XDG_RUNTIME_DIR, else /tmp/lake-re-<uid>);
                                      own: each command starts and ends a proxy of its own
+  LAKE_REMOTE_EXEC_STAGING_DIR       existing directory for each session's staged requests and the files
+                                     that came with them (default: TMPDIR)
   LAKE_REMOTE_EXEC_STATIC_LAUNCHER   path to the static lake-launch (default: bin/lake-launch beside lake);
                                      LAKE_REMOTE_EXEC_LAUNCHER is not read
   LAKE_REMOTE_EXEC_LARGE_MODULES     newline-delimited module names for the large worker pool

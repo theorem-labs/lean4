@@ -204,16 +204,22 @@ def spawn(requests):
 
 
 def waiting(directory):
-    """The bytes and the number of the files that wait in the session directories under `directory`."""
+    """The bytes and the number of the files that wait in the session directories under `directory`: those right in
+    each, one for each file that came with a run. The calls in flight stage in directories of their own there
+    (`call*`), which are not counted."""
     total = count = 0
     for entry in Path(directory).glob("lake-re-run-files.*"):
-        if entry.is_dir():
-            for f in entry.rglob("*"):
-                try:
+        try:
+            files = list(entry.iterdir()) if entry.is_dir() else []
+        except OSError:
+            continue
+        for f in files:
+            try:
+                if f.is_file():
                     total += f.stat().st_size
                     count += 1
-                except OSError:
-                    pass
+            except OSError:
+                pass
     return total, count
 
 

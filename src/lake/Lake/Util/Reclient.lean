@@ -426,15 +426,22 @@ def Reclient.stopped (r : Reclient) : BaseIO Bool :=
   r.children.atomically (m := BaseIO) do return (← get).isNone
 
 /-!
-## The files that come with a run
+## The session's directory: input roots and the files that come with a run
 
-`rewrapper` writes the outputs that come with a run (`ReclientAction.fetched`) into the call's input root, which the
-call removes when it returns. Lake may publish them only later, under the target's publication lock and after its old
-trace is gone, so each waits in a directory of this session beside the input roots (in `TMPDIR`), named by this process
-and this session (`lake-re-run-files.<pid>.<n>.<random>.tmp`), with a lock file beside it (the same name and `.lock`)
-that the session holds for its life. The session removes both when it ends (`Reclient.leave`). A session that starts
-removes those of sessions that ended without it, as after a kill: a lock that it can take has no owner
-(`sweepRunFiles`). The files never go through Lake's memory.
+Each call stages its action in an input root of its own (`Reclient.call`), a tree of directories and files that the call
+makes, renames and removes. `rewrapper` writes the outputs that come with a run (`ReclientAction.fetched`) into that
+root, and Lake may publish them only later, under the target's publication lock and after its old trace is gone, so each
+waits in the session's directory. Both live in that one private directory, named by this process and this session
+(`lake-re-run-files.<pid>.<n>.<random>.tmp`), with a lock file beside it (the same name and `.lock`) that the session
+holds for its life. The session removes both when it ends (`Reclient.leave`). A session that starts removes those of
+sessions that ended without it, as after a kill: a lock that it can take has no owner (`sweepRunFiles`). The files never
+go through Lake's memory.
+
+The directory is in `LAKE_REMOTE_EXEC_STAGING_DIR` when it is set, else in `TMPDIR` (`newStagingDir`). Whoever sets up
+the machine knows which disk takes these calls fastest. gVisor reaches a pod's volumes through 9p, where they queue
+behind each other: with a stand-in for the service, 3,421 modules that it had took 96 s on 8 processors with the
+directory on such a volume, and 52 s with it on the sandbox's own root file system. A file that came with a run then
+goes to the build folder by a copy, not a rename (`Reclient.placeFetched`).
 -/
 
 def runFilesPrefix : String := "lake-re-run-files."
@@ -459,11 +466,26 @@ def sweepRunFiles (base : FilePath) : BaseIO Unit := do
     discard <| (removeFileIfExists lock).toBaseIO
     discard <| h.unlock.toBaseIO
 
-/-- This session's directory for the files that come with its runs (named with `suffix`, of `uniqueTmpSuffix`), with
-the lock that it holds while it lives. The lock comes first, so that no sweep takes the new directory for an ended
-session's, and the directory is a new private one under its final name only once it is whole. -/
+/-- A new private directory for a session's directory (see above): in `LAKE_REMOTE_EXEC_STAGING_DIR` when it is set
+(`mktemp -d`; a folder that is not there or does not take the directory is an error that names it), else in `TMPDIR`
+(`IO.FS.createTempDir`). -/
+def newStagingDir : IO FilePath := do
+  let some dir := (← IO.getEnv "LAKE_REMOTE_EXEC_STAGING_DIR").filter (!·.isEmpty)
+    | IO.FS.createTempDir
+  let fail (why : String) : IO FilePath :=
+    throw (IO.userError s!"LAKE_REMOTE_EXEC_STAGING_DIR={dir}: {why}")
+  unless ← (FilePath.mk dir).isDir do return ← fail "no such directory"
+  match ← (runProgram "mktemp" #["-d", (FilePath.mk dir / "lake-re-new.XXXXXXXXXX").toString]).toBaseIO with
+  | .ok out =>
+    if out.exitCode != 0 then return ← fail s!"cannot make a directory in it: {out.stderr.trimAscii.copy}"
+    return FilePath.mk out.stdout.trimAscii.copy
+  | .error e => fail s!"cannot make a directory in it: {e}"
+
+/-- This session's directory (named with `suffix`, of `uniqueTmpSuffix`), with the lock that it holds while it lives.
+The lock comes first, so that no sweep takes the new directory for an ended session's, and the directory is a new private
+one under its final name only once it is whole. -/
 def openRunFiles (suffix : String) : IO (FilePath × IO.FS.Handle) := do
-  let temp ← IO.FS.createTempDir
+  let temp ← newStagingDir
   try
     let base := temp.parent.getD "."
     sweepRunFiles base
@@ -511,7 +533,7 @@ public def Reclient.leave (r : Reclient) : IO Unit := do
   removeDirAllIfExists r.home
 
 /-- A directory for proxies of this command alone. Reclient derives the scanner's socket by substituting `reproxy` in
-the whole address: the path is short and does not depend on the staging directory in `TMPDIR`. -/
+the whole address: the path is short and does not depend on the session's directory (`newStagingDir`). -/
 def ownProxyHome : IO FilePath := do
   let out ← runProgram "mktemp" #["-d", "/tmp/lake-re.XXXXXXXXXX"]
   if out.exitCode != 0 then throw (IO.userError s!"creating reproxy socket directory: {out.stderr}")
@@ -973,7 +995,10 @@ below it the digest of the inputs (`runStaged`).
 * A second call of an action finds nothing that the first one's proxy wrote before it ended.
 -/
 def Reclient.call (r : Reclient) (proxy : FilePath) (a : ReclientAction) : IO ReclientResult := do
-  let temp ← IO.FS.createTempDir
+  -- In the session's private directory: what comes with the run moves out by a rename, and a later session sweeps what
+  -- a killed one leaves (`sweepRunFiles`)
+  let temp := r.runFiles / s!"call{← uniqueTmpSuffix}"
+  IO.FS.createDir temp
   try
     let own := temp / s!"run{← uniqueTmpSuffix}"
     IO.FS.createDir own
