@@ -203,6 +203,20 @@ if want again; then
   write_a "$W/again2" 2
   r=$(STORE="$W/again" build edited "$W/again2")
   row again "$r $(classes edited)" "built std" "an edited module"
+  # A module with an import: the same action in another checkout, and another one over other bytes of the import. Each in a
+  # new tree, since a module's second compile in a tree asks for more records, which is another action by itself
+  new_tree "$W/import"
+  printf 'import T.A\ndef c : Nat := a + 1\n' > "$W/import/T/C.lean"
+  r=$(FAKE_MEMORY_KILL=T.C=std build import "$W/import" T.C)
+  row again "$r $(classes import T.C)" "built std large" "a module with an import"
+  for bytes in same other; do
+    forget "$W/import"; rm -rf "$W/import.cas"
+    new_tree "$W/import-$bytes"
+    cp "$W/import/T/C.lean" "$W/import-$bytes/T/"
+    case $bytes in same) class=large ;; other) class=std; write_a "$W/import-$bytes" 2 ;; esac
+    r=$(STORE="$W/import" build "import-$bytes" "$W/import-$bytes" T.C)
+    row again "$r $(classes "import-$bytes" T.C)" "built $class" "that module in another checkout, $bytes import"
+  done
   # A file that is damaged, says something else or is away costs one more kill, and nothing else
   for damage in empty junk wrong away; do
     new_tree "$W/$damage"

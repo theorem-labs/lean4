@@ -487,6 +487,15 @@ def readPairs (o : JsonObject) (name : String) : Except String (Array (String ×
   let pairs ← o.getAs JsonObject name
   pairs.toArray.mapM fun (k, v) => do return (k, ← v.getStr?)
 
+/-- The form of a block of digest inputs in a `run` request, in its field `digestInputs`. -/
+public def inputBlockJson (b : ReclientInputBlock) : Json :=
+  Json.mkObj [("stem", b.stem), ("lines", b.lines)]
+
+/-- The blocks of digest inputs of a `run` request. -/
+public def inputBlocks (params : JsonObject) : Except String (Array ReclientInputBlock) := do
+  (← params.getD (α := Array JsonObject) "digestInputs" #[]).mapM fun b => do
+    return {stem := ← b.get "stem", lines := ← b.get "lines"}
+
 def makeAction (cfg : ClientConfig) (data : Json) : Except String ReclientAction := do
   let o ← JsonObject.fromJson? data
   let inputs ← (← o.getAs (Array JsonObject) "inputs").mapM fun i => do
@@ -507,6 +516,7 @@ def makeAction (cfg : ClientConfig) (data : Json) : Except String ReclientAction
     platform := String.intercalate "," (platform.toList.map fun (k, v) => s!"{k}={v}")
     timeoutSecs := ← o.get "timeoutSecs"
     inputs := inputs ++ files
+    blocks := ← inputBlocks o
     inputAliases := ← o.getD "inputAliases" #[]
     inputDirs
     outputs := ← o.get "outputs"
@@ -592,7 +602,7 @@ def askWorkers (cfg : ClientConfig) (memory : String) (request : Json) : BaseIO 
       let action ← IO.ofExcept (makeAction cfg request)
       run (← start cfg) {action with
         argv := #[cfg.lean.toString, "--githash"], env := #[]
-        inputs := #[], inputAliases := #[], inputDirs := #[], outputs := #[], fetched := #[]
+        inputs := #[], blocks := #[], inputAliases := #[], inputDirs := #[], outputs := #[], fetched := #[]
         timeoutSecs := 15, waitSecs := cfg.workerWaitSecs, skipCache := true
         target := s!"find a worker of class {memory}"
       }

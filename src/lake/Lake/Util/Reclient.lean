@@ -574,27 +574,6 @@ public def Reclient.start (cfg : ReclientConfig) : IO Reclient := do
     if base?.isNone then removeDirAllIfExists home
     throw err
 
-/-- Whether each component of `bytes` from `i` on (between `/`) is a name, not empty, `.` or `..`, and none of them has a
-character that ends a path in the client's lists. `part` is what the component before `i` holds: that many dots and nothing
-else, or, as 3, a name. A call checks each of its inputs, so this is one pass over the bytes. -/
-def isRemoteName (bytes : ByteArray) (i : Nat := 0) (part : UInt8 := 0) : Bool :=
-  if h : i < bytes.size then
-    let b := bytes[i]
-    if b == '/'.toUInt8 then
-      part == 3 && isRemoteName bytes (i + 1)
-    else if b == ','.toUInt8 || b == ';'.toUInt8 || b == '\n'.toUInt8 || b == '\r'.toUInt8 then
-      false
-    else
-      isRemoteName bytes (i + 1) (if b == '.'.toUInt8 && part < 3 then part + 1 else 3)
-  else
-    part == 3
-
-def remoteName (name : String) : IO FilePath := do
-  let path := FilePath.mk name
-  if path.isAbsolute || !isRemoteName name.toUTF8 then
-    throw (IO.userError s!"invalid reclient path: {name}")
-  return path
-
 def writeMode (path : FilePath) (executable : Bool) : IO Unit := do
   let owner : IO.AccessRight := {read := true, write := true, execution := executable}
   let other : IO.AccessRight := {read := true, execution := executable}
@@ -717,6 +696,27 @@ public def Reclient.placeFetched (r : Reclient) (digest : Digest) (source : File
   finally
     unless keep do discard <| (removeFileIfExists source).toBaseIO
 
+/-- Whether each component of `bytes` from `i` on (between `/`) is a name, not empty, `.` or `..`, and none of them has a
+character that ends a path in the client's lists. `part` is what the component before `i` holds: that many dots and nothing
+else, or, as 3, a name. A call checks each of its inputs, so this is one pass over the bytes. -/
+def isRemoteName (bytes : ByteArray) (i : Nat := 0) (part : UInt8 := 0) : Bool :=
+  if h : i < bytes.size then
+    let b := bytes[i]
+    if b == '/'.toUInt8 then
+      part == 3 && isRemoteName bytes (i + 1)
+    else if b == ','.toUInt8 || b == ';'.toUInt8 || b == '\n'.toUInt8 || b == '\r'.toUInt8 then
+      false
+    else
+      isRemoteName bytes (i + 1) (if b == '.'.toUInt8 && part < 3 then part + 1 else 3)
+  else
+    part == 3
+
+def remoteName (name : String) : IO FilePath := do
+  let path := FilePath.mk name
+  if path.isAbsolute || !isRemoteName name.toUTF8 then
+    throw (IO.userError s!"invalid reclient path: {name}")
+  return path
+
 public inductive ReclientInputBody
   | file (path : FilePath) (executable? : Option Bool := none) (expected? : Option Digest := none)
   | text (bytes : ByteArray) (executable : Bool)
@@ -725,6 +725,37 @@ public inductive ReclientInputBody
 public structure ReclientInput where
   rel : String
   body : ReclientInputBody
+
+/-- The name of the action's working directory in the execution root. -/
+def wdLabel : String := "w"
+
+/-- Inputs of an action that the service has by digest, as the lines of the client's list of them
+(`--virtual_inputs_list_paths`): the files `stem.EXT` of one module. Many actions of a build have the same ones, so the
+build makes the text once for all of them (`ReclientInputBlock.of?`), with each name checked. -/
+public structure ReclientInputBlock where
+  stem : String
+  lines : String
+  deriving Inhabited
+
+/-- The block of `files`, by name and digest; `none` if one is not named `stem.EXT`, or its name cannot stand in the
+client's list (`remoteName`). -/
+public def ReclientInputBlock.of? (stem : String) (files : Array (String × Digest)) : Option ReclientInputBlock := do
+  let mut lines := ""
+  for (rel, digest) in files do
+    let ext ← rel.dropPrefix? (stem ++ ".")
+    guard (!ext.toString.contains '/' && !(FilePath.mk rel).isAbsolute && isRemoteName rel.toUTF8)
+    lines := lines ++ s!"path={wdLabel}/{rel},digest={digest}\n"
+  return {stem, lines}
+
+/-- The files of the block, by the names in the working directory. -/
+public def ReclientInputBlock.files (b : ReclientInputBlock) : Array (String × Digest) :=
+  (b.lines.splitOn "\n").toArray.filterMap fun line => do
+    let [path, digest] := line.splitOn ",digest=" | none
+    return ((← path.dropPrefix? s!"path={wdLabel}/").toString, ← Digest.ofString? digest)
+
+/-- Whether one of the block's files has the name `rel`. -/
+def ReclientInputBlock.has (b : ReclientInputBlock) (rel : String) : Bool :=
+  rel.startsWith b.stem && b.files.any (·.1 == rel)
 
 public structure ReclientAction where
   argv : Array String
@@ -735,6 +766,8 @@ public structure ReclientAction where
   transfers. `reproxy` gives up after both. -/
   waitSecs : Nat := 30
   inputs : Array ReclientInput
+  /-- More inputs, which the service has by digest. -/
+  blocks : Array ReclientInputBlock := #[]
   /-- Additional physical names paired with their already staged source paths. -/
   inputAliases : Array (String × String) := #[]
   inputDirs : Array String
@@ -781,6 +814,7 @@ def outputDirs (a : ReclientAction) : Array String := Id.run do
     let dir := parent.toString
     unless dir.isEmpty || dir == "." || dirs.contains dir ||
         a.inputs.any (·.rel.startsWith (dir ++ "/")) ||
+        a.blocks.any (·.stem.startsWith (dir ++ "/")) ||
         a.inputAliases.any (·.1.startsWith (dir ++ "/")) do
       dirs := dirs.push dir
   return dirs
@@ -788,7 +822,6 @@ def outputDirs (a : ReclientAction) : Array String := Id.run do
 /-- One call of the action through the proxy in `proxy` (`Reclient.proxy`), staged in the new directory `temp`. -/
 def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : FilePath) : IO ReclientResult := do
   let pending := temp / "input"
-  let wdLabel := "w"
   let cwd := pending / wdLabel
   IO.FS.createDirAll cwd
   let mut physical := #[]
@@ -801,8 +834,14 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
     IO.FS.createDirAll (cwd / (← remoteName dir))
     physical := physical.push s!"{wdLabel}/{dir}"
     seed := seed ++ s!"directory {dir}\n"
+  let mut stems : Std.HashSet String := {}
+  for b in a.blocks do
+    if stems.contains b.stem then
+      throw (IO.userError s!"duplicate reclient input paths: {b.stem}")
+    stems := stems.insert b.stem
+    virtual.putStr b.lines
   for i in a.inputs do
-    if fileNames.contains i.rel then
+    if fileNames.contains i.rel || a.blocks.any (·.has i.rel) then
       throw (IO.userError s!"duplicate reclient input path: {i.rel}")
     fileNames := fileNames.insert i.rel
     let rel := s!"{wdLabel}/{i.rel}"
@@ -834,7 +873,7 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
         write (← IO.FS.readBinFile file) executable expected?
     unless contents.isEmpty do seed := seed ++ s!"file {rel} {contents}\n"
   for (name, source) in a.inputAliases do
-    if fileNames.contains name then
+    if fileNames.contains name || a.blocks.any (·.has name) then
       throw (IO.userError s!"duplicate reclient input path: {name}")
     unless fileNames.contains source do
       throw (IO.userError s!"no staged source {source} for reclient input alias {name}")
@@ -901,6 +940,8 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
     | .error err =>
       pure (.error s!"{noActionLog} and ended with exit code {output.exitCode}: {err}", false)
   let missing := if output.exitCode == 0 then #[] else Id.run do
+    let virtualDigests := virtualDigests ++
+      a.blocks.flatMap fun b => b.files.map fun (rel, digest) => (s!"{wdLabel}/{rel}", digest)
     let text := output.stderr ++ (actionLog.toOption.map (·.message)).getD ""
     if text.contains "no such file or directory" then
       return virtualDigests.filterMap fun (p, d) => if text.contains p then some d else none

@@ -10,8 +10,11 @@ Tests the import rows of a module's service request. `selectImport` makes the on
 that the import's service record names goes by that output's digest, any other one by its file, unless the build service
 holds the import's outputs, when it has no evidence. A record that gives a part as an executable, two parts at one path
 and parts outside `importArtExts` are conflicts. `rewriteImportArt` turns the selection into the request's row, with each
-part at the import's `remoteLibPath`. Both are functions of the artifacts and the record alone, and the build keeps no
-row, so a request after a promotion or with another record takes the import's new row.
+part at the import's `remoteLibPath`. Both are functions of the artifacts and the record alone.
+
+`HandedImport` is what a build keeps of an import for all its requests. Its texts must be the ones that a request would
+make for itself: `requestSetupText` with `requestSetupEntry` against `Json.compress` of the whole setup, and the block
+of digest inputs against the row's digests. It serves only the artifacts that it was made for.
 -/
 
 def check (cond : Bool) (msg : String) : JobM Unit :=
@@ -65,6 +68,43 @@ def cases : FetchM (Job Unit) := withRegisterJob "import rows" <| Job.async do
   check (evidence (selectImport a twice (some r1) false) == #["conflict", "conflict"]) "two parts at one path"
   let extra : Lean.ImportArtifacts := .ofArrays ((arts "x").toArrays.push #[FilePath.mk "/x/A.more"])
   check ((evidence (selectImport a extra (some r1) false)).all (· == "conflict")) "a part outside the known positions"
+  let full := record "act4" [("olean", String.ofList (.replicate 64 'a')), ("ir", String.ofList (.replicate 64 'b'))]
+  let inSetup : Lean.ImportArtifacts := {arts "x" with contrib? := some "/x/A.qcontrib", origin? := some .workspace}
+  let handed := HandedImport.of a inSetup inSetup (some full) (importArtNames a)
+  let row := rewriteImportArt a inSetup (some full)
+  let digests := row.digests.map fun (_, r, o) => (r, o.digest)
+  check (digests.size == 2 && handed.plain && handed.digestRels == digests.map (·.1) &&
+    handed.digestFiles == row.digests.map (fun (p, _, o) => (o.digest, p)) &&
+    handed.digestNames == row.digests.map (fun (p, r, _) => (r, p))) "the lists of what a request takes by digest"
+  let some block := handed.block? | error "FAIL an import's digest inputs make a block"
+  let .ok #[b] := (JsonObject.fromJson? (.mkObj [("digestInputs", .arr #[block])])).bind RemoteExec.inputBlocks
+    | error "FAIL a request's block is read back"
+  check (b.files == digests) "a block names the row's digests"
+  check (b.lines == String.join (digests.map fun (r, d) => s!"path=w/{r},digest={d}\n").toList) "the client's lines"
+  check ((RemoteExec.ReclientInputBlock.of? "lib/p/A" #[("lib/p/B.olean", digests[0]!.2)]).isNone &&
+    (RemoteExec.ReclientInputBlock.of? "lib/p/A" #[("lib/p/A.x/../y", digests[0]!.2)]).isNone &&
+    (RemoteExec.ReclientInputBlock.of? "lib/p/A,b" #[("lib/p/A,b.olean", digests[0]!.2)]).isNone)
+    "another module's file, a file in another folder and a name that ends the client's path make no block"
+  let memoryKey (inputs blocks : Array Lean.Json) :=
+    neededMemoryKey (.mkObj [("inputs", .arr inputs), ("digestInputs", .arr blocks)])
+  let key ← memoryKey #[] #[block]
+  check (key == (← memoryKey (row.digests.map fun (_, r, o) => remoteInputByDigest r o) #[]))
+    "a block says the same of the action as its files one by one"
+  let edited := record "act5" [("olean", String.ofList (.replicate 64 'c')), ("ir", String.ofList (.replicate 64 'b'))]
+  let some editedBlock := (HandedImport.of a inSetup inSetup (some edited) (importArtNames a)).block?
+    | error "FAIL an edited import's digest inputs make a block"
+  check (key != (← memoryKey #[] #[editedBlock])) "a module over other bytes of its import is another action"
+  check (handed.isFor inSetup && !handed.isFor (arts "x") &&
+    !handed.isFor {inSetup with toArrays := (arts "y").toArrays} && !handed.isFor {inSetup with contrib? := none} &&
+    !handed.isFor {inSetup with origin? := none})
+    "an import is made again for other artifacts"
+  let importArts : Lean.NameMap Lean.ImportArtifacts := ({} : Lean.NameMap _).insert `T.A inSetup
+    |>.insert `T.«a"b» (arts "z") |>.insert `B {arts "b" with origin? := some .toolchain} |>.insert `T.A.B (arts "q")
+  for importArts in [importArts, {}] do
+    let setup : Lean.ModuleSetup := {
+      name := `T.C, importArts, dynlibs := #[FilePath.mk "\"importArts\":{}"], importArtsComplete := true}
+    let entries := importArts.foldl (init := #[]) fun entries n a => entries.push (requestSetupEntry n a)
+    check (requestSetupText setup entries == (Lean.toJson setup).compress) "setup.json from the imports' own texts"
   IO.println "PASS import rows"
 
 public def main (args : List String) : IO UInt32 := do

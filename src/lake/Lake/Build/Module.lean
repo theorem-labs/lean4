@@ -2649,6 +2649,9 @@ structure ModuleService where
   promoted? : Option ModuleOutputArtifacts := none
   /-- The names of the module's files in an action's input root (`importArtNames`), the same in every request. -/
   importNames? : Option (Array (Array String)) := none
+  /-- What the module adds to an importer's request (`HandedImport`), for each set of its files that an importer's setup
+  named so far: a plain import, `import all` and an importer outside the module system take different ones. -/
+  handed? : Option (IO.Ref (Array HandedImport)) := none
 
 structure ModulePublication where
   promoted : NameMap ModuleOutputArtifacts := {}
@@ -3423,6 +3426,18 @@ def ModuleOutputArtifacts.importArtifacts (arts : ModuleOutputArtifacts) (old : 
   {old with toArrays := old.toArrays.mapIdx fun i row => row.mapIdx fun j path =>
     let promoted? := arts.find? importArtExts[i]![j]!
     (promoted?.map (·.path)).getD path}
+
+/-- What the import `n` with the service `service` adds to a request whose setup names the artifacts `setupArts` for it:
+what an earlier request made of the same, else made now. `none` if the workspace has no such module. -/
+def ModuleService.handedAs (service : ModuleService) (n : Name) (setupArts : ImportArtifacts) :
+    JobM (Option HandedImport) := do
+  if let some ref := service.handed? then
+    if let some handed := (← ref.get).find? (·.isFor setupArts) then return some handed
+  let some imp ← findModule? n | return none
+  let a := (service.promoted?.map (·.importArtifacts setupArts)).getD setupArts
+  let handed := HandedImport.of imp setupArts a service.record? (service.importNames?.getD (importArtNames imp))
+  if let some ref := service.handed? then ref.modify (·.push handed)
+  return some handed
 
 /-- Whether a promotion replaced any artifact that this setup takes with different bytes. -/
 def ModuleOutputArtifacts.changedImports (old new : ModuleOutputArtifacts) (imports : ImportArtifacts) : Bool :=
@@ -6368,7 +6383,9 @@ importers (`promoteOnce`), and its promotion enters the set before it ends (`Mod
 partial def Module.serviceFor (mod : Module) (s : RemoteSession) : JobM (Except PromotionError ModuleService) := do
   if (← getBuildConfig).auditGather?.isSome then return ← mod.recordedService
   checkPromotionCanceled
-  let withNames (service : ModuleService) := {service with importNames? := some (importArtNames mod)}
+  let handed ← IO.mkRef #[]
+  let withNames (service : ModuleService) :=
+    {service with importNames? := some (importArtNames mod), handed? := some handed}
   let (result, _) ← promoteOnce (← moduleBuildState).promotions mod.name <| (·.map withNames) <$> do
     let some arts ← (← mod.elabArts.fetch).wait?
       | return .error (.failed s!"{mod.name}: its build failed")
@@ -6771,30 +6788,26 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
     JobM (Except PromotionError (Json × Array (RemoteExec.Digest × FilePath))) := do
   let pin? := req.pin?
   let mut selectedArts := setup.importArts
-  let mut importArts := setup.importArts.filter fun _ a => a.origin? == some .toolchain
+  let mut setupEntries : Array (String × String) := #[]
   let mut importPaths : Array (FilePath × String) := #[]
-  let mut importDigests : Array (FilePath × String × RemoteExec.RecordOutput) := #[]
   let mut importPackages : Std.HashSet String := {}
-  let mut selections : Array ImportSelection := #[]
+  let mut imports : Array HandedImport := #[]
+  let pkgName := remotePackageName mod.pkg
   for (n, a) in setup.importArts do
-    if a.origin? == some .toolchain then continue
-    let some imp ← findModule? n | continue
+    if a.origin? == some .toolchain then
+      setupEntries := setupEntries.push (requestSetupEntry n a)
+      continue
     let some service := services.find? n | continue
-    let a := (service.promoted?.map (·.importArtifacts a)).getD a
-    selectedArts := selectedArts.insert n a
-    let sel := selectImport imp a service.record? false (names := service.importNames?.getD (importArtNames imp))
-    selections := selections.push sel
-    let row := sel.toRow
-    importArts := importArts.insert n {row.arts with origin? := a.origin?}
-    importPaths := importPaths ++ row.files
-    importDigests := importDigests ++ row.digests
-    let pkgName := remotePackageName imp.pkg
-    if pkgName != remotePackageName mod.pkg then importPackages := importPackages.insert pkgName
-  let newSetup : ModuleSetup := {setup with
-    importArts
+    let some imp ← service.handedAs n a | continue
+    if let some promoted := service.promoted? then
+      selectedArts := selectedArts.insert n (promoted.importArtifacts a)
+    imports := imports.push imp
+    setupEntries := setupEntries.push imp.setupEntry
+    importPaths := importPaths ++ imp.row.files
+    if imp.package != pkgName then importPackages := importPackages.insert imp.package
+  let setupJson := requestSetupText (entries := setupEntries) {setup with
     dynlibs := head.dynlibs.map FilePath.mk
     plugins := head.plugins.map fun p => Lean.Plugin.ofFilePath (FilePath.mk p)}
-  let setupJson := (toJson newSetup).compress
   let srcRel := remoteNeutralSrcPath mod
   let some sourceArg := pathBelow? mod.pkg.dir.normalize presetup.srcFile.normalize
     | return .error (.failed s!"{mod.name}: source {presetup.srcFile} is outside its package root")
@@ -6875,21 +6888,28 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
   let inputDirs := presetup.neededListings.filterMap fun (p, names?) =>
     if names?.isNone then none else pathBelow? mod.pkg.dir.normalize p.normalize
   let inputDirs := inputDirs ++ neededDirs.filter (!inputDirs.contains ·)
-  let digestInputs := importDigests ++ head.digestInputs
-  let names := (inputs ++ head.inputFiles).map (·.2) ++ digestInputs.map (·.2.1) ++
+  -- The names of an import's files were looked at when it was made (`HandedImport.plain`)
+  let names := (inputs ++ head.inputFiles).map (·.2) ++
+    (imports.filter (!·.plain)).flatMap (·.digestRels) ++ head.digestInputs.map (·.2.1) ++
     aliases.map (·.1) ++ inputDirs ++ #[setupRel, RemoteExec.launcherRel] ++ outs
   let plain ← match checkInputRootNames mod.name.toString names with
     | .error e => return .error e
     | .ok plain => pure plain
   -- Each import file that goes by path goes with the digest of the bytes that the key holds (`importRequestDigest`)
   let mut importInputs : Array Json := #[]
-  for sel in selections do
+  for imp in imports do
+    if imp.row.files.isEmpty then continue
+    let sel := imp.sel
     let promoted? := (services.find? sel.module).bind (·.promoted?)
     for slot in sel.slots do
       if slot.evidence matches .service _ then continue
       match ← importRequestDigest sel.module slot.ext slot.path promoted? with
       | .ok digest => importInputs := importInputs.push (remoteInputByPath slot.rel slot.path (some digest))
       | .error e => return .error e
+  -- An import's inputs by digest go as the text that the build has of them; each for itself where one goes by path
+  let blockOf (imp : HandedImport) : Option Json := if byPath.isEmpty then imp.block? else none
+  let digestBlocks := imports.filterMap fun imp => if imp.row.digests.isEmpty then none else blockOf imp
+  let digestInputs := (imports.filter (blockOf · |>.isNone)).flatMap (·.row.digests) ++ head.digestInputs
   let inputsJson := #[launcher.inputJson] ++ importInputs ++
     needed.map (fun (path, rel) => remoteInputByPath rel path) ++
     head.inputFiles.map (fun (path, rel) =>
@@ -6908,10 +6928,11 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
     let handed : ServiceHanded := {
       names := (inputs ++ head.inputFiles).map (fun (path, rel) => (rel, path)) ++
         #[(RemoteExec.launcherRel, launcher.path)] ++
-        digestInputs.map (fun (path, rel, _) => (rel, path)) ++ #[(setupRel, mod.setupFile)] ++
+        imports.flatMap (·.digestNames) ++ head.digestInputs.map (fun (path, rel, _) => (rel, path)) ++
+        #[(setupRel, mod.setupFile)] ++
         aliases.map (fun (rel, _) => (rel, presetup.srcFile)) ++
         outputFiles.map (fun (rel, _, path) => (rel, path))
-      imports := importPaths.map (·.2) ++ importDigests.map (·.2.1)
+      imports := importPaths.map (·.2) ++ imports.flatMap (·.digestRels)
       sources := srcRels
       libs := head.plugins ++ head.dynlibs
       outputs := outs
@@ -6923,7 +6944,7 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
     let byPath := {presetup with libFiles := presetup.libFiles.filter (!digestLibs.contains ·.1)}
     ref.set {
       handed, spec?, digestLibs, pathLibs := head.inputFiles.map (·.1), changed? := ← byPath.handedChanged?,
-      imports := selections}
+      imports := imports.map (·.sel)}
   let files := #[
     Json.mkObj [("rel", srcRel), ("contents", source), ("executable", toJson sourceExecutable)],
     Json.mkObj [("rel", setupRel), ("contents", setupJson)]]
@@ -6949,7 +6970,8 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
     ("timeoutSecs", (toJson s.cfg.timeoutSecs : Json)),
     ("mnemonic", "LeanModule"),
     ("target", mod.name.toString)]
-  let params := Json.mkObj (("inputs", Json.arr inputsJson) :: ("files", Json.arr files) :: fields)
+  let params := Json.mkObj (("inputs", Json.arr inputsJson) :: ("digestInputs", Json.arr digestBlocks) ::
+    ("files", Json.arr files) :: fields)
   -- The key of the service's action cache holds the image's name: where that is no digest
   -- (`RemoteExecConfig.imageDigest?`), an action it holds can be another image's, so the service runs this one. So it
   -- does where the module's last compile observed something the key does not hold, such as a file of the image the
@@ -6957,8 +6979,8 @@ partial def Module.remoteRunRequestOf (mod : Module) (presetup : ModulePreSetup)
   let params := if s.cfg.imageDigest?.isSome && !presetup.reads.outsideAction then params else pastActionCache params
   checkPromotionCanceled
   -- An input that `byPath` supplies is not taken by digest: `remakeLost` runs the producer of one that still is
-  let byDigest := digestInputs.filter fun (_, _, o) => !byPath.any (·.1 == o.digest)
-  return .ok (params, byDigest.map fun (file, _, o) => (o.digest, file))
+  let byDigest := imports.flatMap (·.digestFiles) ++ head.digestInputs.map fun (file, _, o) => (o.digest, file)
+  return .ok (params, if byPath.isEmpty then byDigest else byDigest.filter fun d => !byPath.any (·.1 == d.1))
 
 /--
 Runs the action of `record` again to recover the lost blob `digest`, with the runtime requirement `req` of the compile

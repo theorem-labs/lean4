@@ -852,6 +852,92 @@ digest, any other by path (`selectImport`). -/
 public def rewriteImportArt (imp : Module) (a : ImportArtifacts) (record? : Option RemoteExec.Record) : ImportRow :=
   (selectImport imp a record? false).toRow
 
+/-- How a name in an action's input root names a file (`inputRootNameKind`). -/
+public inductive InputRootName where
+  /-- A relative path in normal form: not empty, with no empty, `.` or `..` component. -/
+  | plain
+  /-- Another relative path with no `..` component. -/
+  | relative
+  /-- An absolute path, or one with a `..` component, which could name a file outside the root. -/
+  | outside
+  deriving BEq
+
+/-- How the name `n` in an action's input root names a file, by one pass over its bytes (the separators of
+`FilePath.pathSeparators`). -/
+public def inputRootNameKind (n : String) : InputRootName := Id.run do
+  if (FilePath.mk n).isAbsolute then return .outside
+  let b := n.toUTF8
+  let sep (c : UInt8) : Bool := c == 47 || (System.Platform.isWindows && c == 92)
+  let mut kind : InputRootName := if b.size == 0 then .relative else .plain
+  let mut start := 0
+  for i in [0:b.size + 1] do
+    if i == b.size || sep b[i]! then
+      let len := i - start
+      if len == 2 && b[start]! == 46 && b[start + 1]! == 46 then return .outside
+      if len == 0 || (len == 1 && b[start]! == 46) then kind := .relative
+      start := i + 1
+  return kind
+
+/-- `setup.json` as `(toJson setup).compress` writes it, with `entries` in place of `setup.importArts`: the key and the
+text `"KEY":VALUE` of each, as `requestSetupEntry` gives it. A build has each import's text once, and sorts here. -/
+public def requestSetupText (setup : ModuleSetup) (entries : Array (String × String)) : String :=
+  let mark := "\"importArts\":{}"
+  match (toJson {setup with importArts := {}}).compress.splitOn mark with
+  | before :: rest =>
+    let entries := entries.qsort (·.1 < ·.1)
+    let text := entries.foldl (init := before ++ "\"importArts\":{") fun acc (_, entry) =>
+      (if acc.back == '{' then acc else acc.push ',') ++ entry
+    text.push '}' ++ mark.intercalate rest
+  | [] => (toJson setup).compress
+
+/-- The entry of the import `n` with the artifacts `a` in `setup.json` (`requestSetupText`): its key, and `"KEY":VALUE`. -/
+public def requestSetupEntry (n : Name) (a : ImportArtifacts) : String × String :=
+  let key := n.toString
+  (key, ((((Json.mkObj [(key, toJson a)]).compress.drop 1).dropEnd 1).copy))
+
+/-- What one workspace import adds to the request of each module that takes it. Nearly every request of a build takes the
+same of an import, and an import is in hundreds of them, so the build makes it once (`ModuleService.handed?`). -/
+public structure HandedImport where
+  /-- The artifacts in the setup that the request was made from. -/
+  setupArts : ImportArtifacts
+  package : String
+  sel : ImportSelection
+  row : ImportRow
+  /-- Its entry in the setup that the request hands over (`requestSetupEntry`). -/
+  setupEntry : String × String
+  /-- `row.digests` as the client takes them (`RemoteExec.inputBlockJson`), if they can go so. -/
+  block? : Option Json
+  /-- Of `row.digests`: each name in the input root with its local file, each name, and each digest with its file. -/
+  digestNames : Array (String × FilePath)
+  digestRels : Array String
+  digestFiles : Array (RemoteExec.Digest × FilePath)
+  /-- Whether each name of `row.digests` is a relative path in normal form (`inputRootNameKind`). -/
+  plain : Bool
+
+/-- The import `imp` as a request takes it whose setup names the artifacts `setupArts` for it, which the import's outputs
+of this build replace by `a`; `names` are the names of its files (`importArtNames`). -/
+public def HandedImport.of (imp : Module) (setupArts a : ImportArtifacts) (record? : Option RemoteExec.Record)
+    (names : Array (Array String)) : HandedImport :=
+  let sel := selectImport imp a record? false (names := names)
+  let row := sel.toRow
+  let stem := (Lean.modToFilePath s!"lib/{remotePackageName imp.pkg}" imp.name "").toString
+  let files := row.digests.map fun (_, rel, o) => (rel, o.digest)
+  {
+    setupArts, sel, row
+    package := remotePackageName imp.pkg
+    setupEntry := requestSetupEntry imp.name {row.arts with origin? := a.origin?}
+    block? := (RemoteExec.ReclientInputBlock.of? stem files).map RemoteExec.inputBlockJson
+    digestNames := row.digests.map fun (path, rel, _) => (rel, path)
+    digestRels := row.digests.map (·.2.1)
+    digestFiles := row.digests.map fun (path, _, o) => (o.digest, path)
+    plain := row.digests.all (inputRootNameKind ·.2.1 == .plain)
+  }
+
+/-- Whether this was made for the artifacts `setupArts`. -/
+public def HandedImport.isFor (h : HandedImport) (setupArts : ImportArtifacts) : Bool :=
+  let a := h.setupArts
+  a.toArrays == setupArts.toArrays && a.contrib? == setupArts.contrib? && a.origin? == setupArts.origin?
+
 /-! ## Typed `run` and `materialize` -/
 
 /-- Do not let an outage from an older request overwrite a newer successful probe. -/
@@ -1147,32 +1233,6 @@ public structure BlobReplay where
   cached? : Option ArtifactDescr := none
   /-- A keep can select an earlier compile, so its loss handler retires the entry instead of replaying. -/
   heldEntry? : Option Sha256 := none
-
-/-- How a name in an action's input root names a file (`inputRootNameKind`). -/
-public inductive InputRootName where
-  /-- A relative path in normal form: not empty, with no empty, `.` or `..` component. -/
-  | plain
-  /-- Another relative path with no `..` component. -/
-  | relative
-  /-- An absolute path, or one with a `..` component, which could name a file outside the root. -/
-  | outside
-  deriving BEq
-
-/-- How the name `n` in an action's input root names a file, by one pass over its bytes (the separators of
-`FilePath.pathSeparators`). -/
-public def inputRootNameKind (n : String) : InputRootName := Id.run do
-  if (FilePath.mk n).isAbsolute then return .outside
-  let b := n.toUTF8
-  let sep (c : UInt8) : Bool := c == 47 || (System.Platform.isWindows && c == 92)
-  let mut kind : InputRootName := if b.size == 0 then .relative else .plain
-  let mut start := 0
-  for i in [0:b.size + 1] do
-    if i == b.size || sep b[i]! then
-      let len := i - start
-      if len == 2 && b[start]! == 46 && b[start + 1]! == 46 then return .outside
-      if len == 0 || (len == 1 && b[start]! == 46) then kind := .relative
-      start := i + 1
-  return kind
 
 /-- The error of `target`'s request when one of its `names` in the action's input root is absolute or has a `..`
 component, which could name a file outside the root (`inputRootNameKind`); otherwise whether every name is a relative
@@ -1901,12 +1961,17 @@ request without its class and without what it asks of the action cache. Each inp
 and the SHA-256 of its bytes, by path or by digest, so another checkout's request for the same inputs is the same. -/
 def neededMemoryKey (params : Json) : IO String := do
   let inputs := (params.getObjValAs? (Array Json) "inputs").toOption.getD #[]
+  let blocks := ((JsonObject.fromJson? params).bind RemoteExec.inputBlocks).toOption.getD #[]
   let inputs : Array (String × String) ← inputs.mapM fun input => do
     let rel := (input.getObjValAs? String "rel").toOption.getD ""
     let digest (field : String) : Option RemoteExec.Digest := (input.getObjValAs? RemoteExec.Digest field).toOption
     if let some d := digest "digest" <|> digest "expectedDigest" then return (rel, d.hash)
     let path := (input.getObjValAs? String "path").toOption.getD ""
     return (rel, (← sha256File path).hex)
+  let inputs := inputs ++ blocks.flatMap fun b => b.files.map fun (rel, digest) => (rel, digest.hash)
+  let params := match params with
+    | .obj fields => Json.obj (fields.erase "digestInputs")
+    | params => params
   let mut action := params.setObjVal! "inputs" (toJson (inputs.qsort fun a b => a.1 < b.1))
   for field in ["skipCacheLookup", "doNotCache", "fetchOutputs"] do
     action := action.setObjVal! field .null
