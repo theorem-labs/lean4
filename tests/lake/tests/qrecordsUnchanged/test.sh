@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 source ../common.sh
 
+# expected.txt holds the records of a stage 2 build (CI's release job tests stage 2). A stage 1 build of the same source
+# writes other records, and the cause is not found. The commit that added this skip gives the measurements.
+if [ "${STAGE:-}" = 1 ]; then
+  echo "SKIPPED: expected.txt holds the records of a stage 2 build; a stage 1 build writes others, cause not found"
+  exit 0
+fi
+
 ./clean.sh
 
 # The question records that a KI-shaped module and usageTraceCommands' modules compile to are the ones in

@@ -122,13 +122,15 @@ unset LAKE_CACHE_KEY LAKE_CACHE_TOKEN_CMD LAKE_REMOTE_CACHE
 # that Lake derives for every build (for the package `test`, unless another is named): the
 # toolchain part is the toolchain's stamp, the first 40 hex digits of `lean --compiler-digest`
 # (`Env.toolchainStamp`), under the namespace `v2` that only a build's commit writes (`remoteCacheScope`, PC14 r11).
-# `remote_scope_ns NS [PKG]` gives the scope under namespace NS (a Lake before r11 wrote `v1`).
+# `remote_scope_ns NS [PKG]` gives the scope under namespace NS (a Lake before r11 wrote `v1`). Its Lean file goes
+# into `$WORK_DIR`, which the test's cleanup removes, and not into the current directory: a caller such as the reader
+# matrix's `push_build` runs it in a checked-in test directory.
 remote_scope_ns() {
-  cat > RemoteScope.lean << 'EOF'
+  cat > "$WORK_DIR/RemoteScope.lean" << 'EOF'
 #eval System.Platform.target
 EOF
   local platform digest
-  platform="$("$LAKE" env lean RemoteScope.lean)"
+  platform="$("$LAKE" env lean "$WORK_DIR/RemoteScope.lean")"
   platform="${platform#\"}"
   platform="${platform%\"}"
   digest="$("$LAKE" env lean --compiler-digest)"
