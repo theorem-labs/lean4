@@ -391,8 +391,9 @@ foreach(T ${LEANLAKETESTS})
     if(T_PATH MATCHES "^tests/lake/tests/usageCutoff(Modules)?(Compiled|Reads|Refusals)/")
       set_tests_properties("${T_PATH}" PROPERTIES TIMEOUT 7200)
     endif()
-    # It compares the time of two builds: beside other tests on a 4-core runner the ratio is the load's, not Lake's
-    if(T_PATH MATCHES "^tests/lake/tests/moduleListCost/")
+    # Each compares times within one machine: beside other tests (a 4-core runner for moduleListCost, -j15 on 16 CPUs
+    # for qrecScaling) the ratio and the share are the load's, not Lake's or the record writer's
+    if(T_PATH MATCHES "^tests/lake/tests/(moduleListCost|qrecScaling)/")
       set_tests_properties("${T_PATH}" PROPERTIES RUN_SERIAL TRUE)
     endif()
     # It takes 1000-1500 s or longer on a loaded machine, where ctest's default 1500 s cuts it off.
