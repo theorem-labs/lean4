@@ -360,32 +360,49 @@ lake_identity() {
   done
 }
 
-# reference_lake: the Lake without this change that builds F16's `rel` start: C_SOURCE_REFERENCE_LAKE, else the Job
-# toolchain's own release Lake, `$BUILD_DIR/bin/lake`. It must be an executable other than the tested Lake, by its own
-# bytes or by the Lake library it loads (`lake_identity`); the harness runs no `rel` cell where neither names one
+# has_lazy_reader LAKE: the Lake LAKE has the lazy reader: its executable or a Lake library that the loader binds it to
+# holds the name of its switch, `LAKE_REMOTE_EXEC_LAZY`
+has_lazy_reader() {
+  local f
+  for f in "$1" $(ldd "$1" 2> /dev/null | awk '$1 ~ /^libLake/ && $3 ~ /^\// { print $3 }'); do
+    if grep -qaF LAKE_REMOTE_EXEC_LAZY "$f"; then return 0; fi
+  done
+  return 1
+}
+lacks_lazy_reader() { ! has_lazy_reader "$1"; }
+
+# reference_lake: the Lake without this change, the lazy reader, that builds F16's `rel` start: PRE_LAZY_READER_LAKE,
+# else the Job toolchain's own release Lake, `$BUILD_DIR/bin/lake`. Not C_SOURCE_REFERENCE_LAKE: that one is the
+# release before the tested one, which may have the lazy reader, and then its start leaves T.B's files at the service,
+# not in the Lake cache, as `entry_expected` and the baseline records of the `rel` cells take it. It must be an
+# executable other than the tested Lake, by its own bytes or by the Lake library it loads (`lake_identity`), and without
+# the lazy reader (`has_lazy_reader`); the harness runs no `rel` cell where no such Lake is named
 # (`no_reference_lake`), so a failure here is a named reference's.
 reference_lake() {
-  local ref=${C_SOURCE_REFERENCE_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}} tested
+  local ref=${PRE_LAZY_READER_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}} tested
   tested=$(command -v "$LAKE")
-  setup_check 'F16 needs a reference Lake: C_SOURCE_REFERENCE_LAKE or $BUILD_DIR/bin/lake' test -x "${ref:-/nonexistent}"
+  setup_check 'F16 needs a reference Lake: PRE_LAZY_READER_LAKE or $BUILD_DIR/bin/lake' test -x "${ref:-/nonexistent}"
   echo "reference Lake $ref: $(lake_identity "$ref" | paste -sd ' ');" \
     "tested Lake $tested: $(lake_identity "$tested" | paste -sd ' ')" | tee "$G/reference-lake" >&2
   setup_check 'the reference Lake is the tested Lake' test "$(lake_identity "$ref")" != "$(lake_identity "$tested")"
+  setup_check 'the reference Lake has the lazy reader (it reads LAKE_REMOTE_EXEC_LAZY)' lacks_lazy_reader "$ref"
   echo "$ref"
 }
 
-# no_reference_lake: succeeds, printing why, when no Lake other than the tested one can build F16's `rel` start: none is
-# named (C_SOURCE_REFERENCE_LAKE) and the toolchain's `$BUILD_DIR/bin/lake` is missing or is the tested Lake
-# (`lake_identity`), as in the repository's CI
+# no_reference_lake: succeeds, printing why, when no Lake without the lazy reader other than the tested one can build
+# F16's `rel` start: none is named (PRE_LAZY_READER_LAKE), and the toolchain's `$BUILD_DIR/bin/lake` is missing, is the
+# tested Lake (`lake_identity`), as in the repository's CI, or has the lazy reader (`has_lazy_reader`)
 no_reference_lake() {
   local ref=${BUILD_DIR:+$BUILD_DIR/bin/lake} tested
-  [ -z "${C_SOURCE_REFERENCE_LAKE:-}" ] || return 1
+  [ -z "${PRE_LAZY_READER_LAKE:-}" ] || return 1
   tested=$(command -v "$LAKE")
   if [ -z "$ref" ] || [ ! -x "$ref" ]; then
-    echo "C_SOURCE_REFERENCE_LAKE is unset and no \$BUILD_DIR/bin/lake is an executable (BUILD_DIR ${BUILD_DIR:-unset})"
+    echo "PRE_LAZY_READER_LAKE is unset and no \$BUILD_DIR/bin/lake is an executable (BUILD_DIR ${BUILD_DIR:-unset})"
   elif [ "$(lake_identity "$ref")" = "$(lake_identity "$tested")" ]; then
-    echo "C_SOURCE_REFERENCE_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested:" \
+    echo "PRE_LAZY_READER_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested:" \
       "$(lake_identity "$tested" | paste -sd ' ')"
+  elif has_lazy_reader "$ref"; then
+    echo "PRE_LAZY_READER_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) has the lazy reader"
   else
     return 1
   fi

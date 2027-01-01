@@ -134,11 +134,13 @@ source ./lib.sh
 #      LAKE_RESTORE_ARTIFACTS=true). `present`: success, the files fetched by digest, no run. `lost` (own blob lost):
 #      F5's message, and after (d) the recovery below, whose build without a cache entry sends T.B's action of today,
 #      exits 1, retires the record and names `lake build T.B`, which then compiles T.B on the service.
-#   F16 a trace that a Lake without this change wrote (`rel`: a tree built by C_SOURCE_REFERENCE_LAKE, else the release
-#      Lake `$BUILD_DIR/bin/lake`) or that a restore from the Lake cache wrote (`rst`). Where no Lake other than the
-#      tested one exists, as in the repository's CI (C_SOURCE_REFERENCE_LAKE unset, `$BUILD_DIR/bin/lake` the tested
-#      Lake), the `rel` cells print `REFERENCE NOT RUN` and do not fail; a C_SOURCE_REFERENCE_LAKE that is not an
-#      executable or is the tested Lake fails them. `present`: as F15's. `lost`: F5's message, and after (d) the
+#   F16 a trace that a Lake without this change, the lazy reader, wrote (`rel`: a tree built by PRE_LAZY_READER_LAKE,
+#      else the release Lake `$BUILD_DIR/bin/lake`) or that a restore from the Lake cache wrote (`rst`). Where no such
+#      Lake other than the tested one exists, as in the repository's CI (PRE_LAZY_READER_LAKE unset, `$BUILD_DIR/bin/lake`
+#      the tested Lake or one with the lazy reader), the `rel` cells print `REFERENCE NOT RUN` and do not fail; a
+#      PRE_LAZY_READER_LAKE that is not an executable, is the tested Lake or has the lazy reader fails them. The release
+#      before the tested one (C_SOURCE_REFERENCE_LAKE) is not this Lake where it has the lazy reader: its start leaves
+#      T.B's files at the service, not in the Lake cache. `present`: as F15's. `lost`: F5's message, and after (d) the
 #      recovery below, whose build without a cache entry recovers alone with one run of T.B's action of today, the
 #      record's. The cell
 #      `env:F16:c1:rst.lost.lac-t.pac-u.changedentry` changes one byte of T.B's `.olean` entry, at the same size,
