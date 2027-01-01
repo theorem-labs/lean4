@@ -336,6 +336,9 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    # The default (5) resets connections when Lake writes an entry's 15 or 16 files at once (seen on CI: "Recv failure:
+    # Connection reset by peer" in 3 writes of usage-record); cacheTransfer's server.py sets the same
+    request_queue_size = 128
 
 
 def main():
