@@ -39,12 +39,12 @@ it, in the root package's stamp file `sha256.stamps` (`FileMemo.remember`, `Lake
 from there for a path that it has not read itself, under the same test: a `stat` now gives that stamp
 (`FileMemo.find?`). Only a stamp that can stand for the same bytes in a later process is kept: one with a nonzero
 status-change nanosecond field, on a file system that `Lean.ModuleUsage.stampsFine` names (ext4, XFS, Btrfs, tmpfs,
-whose kernel sets the status-change time at every change). Its status-change time lay more than
-`max 50 ms (4 * tick)` before the read began (`stampSettled`'s rule there), which is stricter than the racily-clean
-window of a build output's stamp (`Lake.racyWindowNs`: 20 ms, from the stat after the read). The three changes above
-can then go unseen between builds too, the clock's for as long as the file keeps its stamp. A copy of the tree, a
-restore, or any rename over the file gives another inode or status-change time, so its file is read again. `--rehash`
-takes nothing from the file and keeps what it reads; `--no-build` and a reader's run keep nothing.
+whose kernel sets the status-change time at every change). Its status-change time lay more than `max 50 ms (4 * tick)`
+before the read began (`stampSettled`'s rule there), the rule that a build output's stamp follows on those file systems
+too (`Lake.racyForAt`). The three changes above can then go unseen between builds too, the clock's for as long as the
+file keeps its stamp. A copy of the tree, a restore, or any rename over the file gives another inode or status-change
+time, so its file is read again. `--rehash` takes nothing from the file and keeps what it reads; `--no-build` and a
+reader's run keep nothing.
 -/
 
 open System Lean Lean.ModuleUsage

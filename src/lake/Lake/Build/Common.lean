@@ -1327,15 +1327,36 @@ public def FileObj.sameIgnoringStatus (a b : FileObj) : Bool :=
 /--
 The racily-clean window of a file whose status-change time is `t`, in nanoseconds (git's term): a file whose status
 changed within it of a stat may change again within the same timestamp tick with no change of its state, so a state
-taken then is not one Lake stores. The tick is the file system's: 20 ms where times have nanoseconds (the kernel keeps
-them in ticks of its clock, up to 10 ms at 100 Hz); where they have none, whole seconds (1 s, 2 s on FAT), or a minute
-where they fall on one.
+taken then is not one Lake stores. Where times have nanoseconds, it is the fine bound of
+`Lean.ModuleUsage.stampSettled`, the rule of the stamps that a build's decisions keep (`Lake.Usage.FileMemo`): 50 ms,
+that rule's `max 50 ms (4 * tick)` with the kernel's timestamp tick at most 10 ms, at 100 Hz. Where they have none, the
+file system's tick with a margin: 1.1 s, 2.1 s where the seconds are even (FAT's 2 s tick), and a minute where they
+fall on one. Like the window before it, it assumes that the clock that stamps the file trails this host's realtime
+clock by less than the window; `stampSettled` does not assume it off the file systems it names, where a build keeps no
+digest for a later one.
 -/
 public def racyWindowNs (t : IO.FS.SystemTime) : Int :=
-  if t.nsec != 0 then 20000000
+  if t.nsec != 0 then 50000000
   else if t.sec % 60 == 0 then 61000000000
   else if t.sec % 2 == 0 then 2100000000
   else 1100000000
+
+/-- The realtime clock, in nanoseconds since the epoch, or `none` where it cannot be read. -/
+public def realtimeNs : BaseIO (Option Int) := do
+  let .ok now ← Std.Time.Timestamp.now.toBaseIO | return none
+  return some now.toNanosecondsSinceUnixEpoch.val
+
+/--
+How much longer a state whose change time is `t` is racily clean (`racyWindowNs`), measured from `start`, the realtime
+clock read before the stat that began the read around which the state was taken (`stampSettled`'s origin: a change
+during the read then shows, whatever the read's length), in nanoseconds: positive while it is. Without a clock, the
+whole window.
+-/
+public def racyForAt (t : IO.FS.SystemTime) (start : Option Int) : Int :=
+  let w := racyWindowNs t
+  match start with
+  | some s => w - (s - (t.sec * 1000000000 + t.nsec.toNat))
+  | none => w
 
 /-- `racyFor` of the time `t` of a change (a status change, or for a cache entry, a modification: `racyForEntry`). -/
 public def racyForTime (t : IO.FS.SystemTime) : BaseIO Int := do
@@ -1358,35 +1379,50 @@ public def racyForEntry (m : IO.FS.Metadata) : BaseIO Int := racyForTime m.modif
 /-- Whether the file `m` describes is racily clean (`racyFor`). -/
 public def isRacy (m : IO.FS.Metadata) : BaseIO Bool := return (← racyFor m) > 0
 
+/-- The realtime clock (`realtimeNs`), then the object at `path` (`fileObj?`): a stat of `withFileObj` and its start. Apart
+from `withFileObj`, which every caller's monad specializes, so that its code is not in each of them. -/
+def clockedObj? (path : FilePath) : BaseIO (Option Int × Option FileObj) := do
+  let start ← realtimeNs
+  return (start, ← fileObj? path)
+
+/-- `obj`, the object that the stats around a read of `path` saw, if the file still has it and it is not racily clean,
+measured from `start` (`racyForAt`); with `churn`, but for its status-change time and link count, and by its
+modification time. The last step of `withFileObj`, apart from it for the same reason as `clockedObj?`. -/
+def restingObj? (path : FilePath) (obj : FileObj) (start : Option Int) (churn : Bool) : BaseIO (Option FileObj) := do
+  let .ok m ← path.metadata.toBaseIO | return none
+  let now : FileObj := ((m.device, m.inode), stateOf m)
+  unless (if churn then now.sameIgnoringStatus obj else now == obj) do return none
+  if racyForAt (if churn then m.modified else m.statusChanged) start > 0 then return none
+  return some obj
+
 /--
 `take`, a read of the bytes of `path`, with the object it read (`FileObj`) where the object was at rest around it: the
-same device, inode and state before and after, and its status not changed within `racyWindowNs` of the second stat
-(racily clean, `isRacy`). Where the two differ, `take` runs again, up to twice more, from the state the last run ended
-at: a hard link to the file or an unlink of another link (another tree restoring from the same cache) moves its
-status-change time and costs one more read, not the object. `none` if no run saw the file at rest, or it is racy.
+same device, inode and state before and after, and its status not changed within `racyWindowNs` of the clock read
+before the first stat (racily clean, `racyForAt`). Where the two differ, `take` runs again, up to twice more, from the
+state the last run ended at: a hard link to the file or an unlink of another link (another tree restoring from the
+same cache) moves its status-change time and costs one more read, not the object. `none` if no run saw the file at
+rest, or it is racy.
 -/
 @[specialize] public def withFileObj [Monad m] [MonadLiftT BaseIO m] (path : FilePath) (take : m α)
     (churn := false) : m (α × Option FileObj) := do
   -- With `churn` (a cache entry), links and unlinks may land during the read: only the status-change time and link
-  -- count may move, and raciness is the modification time's (`racyForEntry`)
+  -- count may move, and raciness is the modification time's (`restingObj?`)
   let same (x y : Option FileObj) : Bool := match x, y with
     | some x, some y => if churn then x.sameIgnoringStatus y else x == y
     | none, none => true
     | _, _ => false
-  let mut before ← fileObj? path
+  -- Each stat with the clock read before it: a run's `before` is the stat after the run before, so its start is that clock
+  let mut before ← (clockedObj? path : BaseIO _)
   let mut a ← take
-  let mut after ← fileObj? path
+  let mut after ← (clockedObj? path : BaseIO _)
   for _ in [0:2] do
-    if same before after then break
+    if same before.2 after.2 then break
     before := after
     a ← take
-    after ← fileObj? path
-  let some obj := after | return (a, none)
-  unless same before after do return (a, none)
-  let .ok m ← (path.metadata.toBaseIO : BaseIO _) | return (a, none)
-  let racy ← (if churn then racyForEntry m else racyFor m : BaseIO Int)
-  if !same (some ((m.device, m.inode), stateOf m)) (some obj) || racy > 0 then return (a, none)
-  return (a, some obj)
+    after ← (clockedObj? path : BaseIO _)
+  let some obj := after.2 | return (a, none)
+  unless same before.2 after.2 do return (a, none)
+  return (a, ← (restingObj? path obj before.1 churn : BaseIO _))
 
 /--
 The object Lake stores with a hash that it took around a read (`read`, from `withFileObj`), after its own steps on the
@@ -1430,7 +1466,7 @@ public def readAtRest (path : FilePath) (hash : Hash) (text := false) (churn := 
     | .error _ => return .unreadable
     if attempt == 1 then break
     let .ok m ← path.metadata.toBaseIO | return .differs
-    let left ← if churn then racyForEntry m else racyFor m
+    let left := racyForAt (if churn then m.modified else m.statusChanged) (← realtimeNs)
     if left > 1200000000 then return .unsettled
     IO.sleep ((max left 0) / 1000000 + 5).toNat.toUInt32
   return .unsettled
@@ -1447,12 +1483,13 @@ A read of the import `path` against `hash`, for the key of an importer's compile
 unlinks of trees that restore from the same cache, which move a file's status-change time and link count): one read
 between two stats, with no wait. The object returned is the one stated before the read, whose bytes are `hash`'s.
 Where the stat moved during the read in its status-change time or link count alone, or the file is racily clean
-(`isRacy`), the state's status-change time is `racy`: it matches no open, so the compile's check reads the file again
-after the compile (`ReadVerdict.checkImports`), and a rewrite that landed during this read is never keyed. `none`
-where the bytes are not `hash`'s or the object changed otherwise.
+(`racyForAt`, from before the first stat), the state's status-change time is `racy`: it matches no open, so the
+compile's check reads the file again after the compile (`ReadVerdict.checkImports`), and a rewrite that landed during
+this read is never keyed. `none` where the bytes are not `hash`'s or the object changed otherwise.
 -/
 public def importAtRest (path : FilePath) (hash : Hash) (reads? : Option (IO.Ref Nat) := none) :
     BaseIO (Option FileObj) := do
+  let start ← realtimeNs
   let .ok mb ← path.metadata.toBaseIO | return none
   let before : FileObj := ((mb.device, mb.inode), stateOf mb)
   if let some reads := reads? then reads.modify (· + 1)
@@ -1460,7 +1497,7 @@ public def importAtRest (path : FilePath) (hash : Hash) (reads? : Option (IO.Ref
   if h != hash then return none
   let some after ← fileObj? path | return none
   unless before.sameIgnoringStatus after do return none
-  if before == after && !(← isRacy mb) then return some before
+  if before == after && racyForAt mb.statusChanged start ≤ 0 then return some before
   return some (before.1, racyStateOf mb)
 
 /-- The stat a cache entry is stored with (`entryStatFile`): its device, inode, kind, size and modification time. -/
