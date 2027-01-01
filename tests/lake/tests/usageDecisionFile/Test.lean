@@ -18,7 +18,9 @@ def route (runtime : String) (probed := true) (memory := "std") : DecisionRoute 
 def line (build : String) (module : Name) (entry? : Option String) (route? : Option DecisionRoute := some .here)
     (question? : Option String := none) : String :=
   let r : DecisionRecord := match entry? with
-    | some e => {module, identity := none, verdict := some "keep", entry := some (h e), compile := some (h "binding")}
+    | some e => {
+        module, identity := none, verdict := some "keep", entry := some (h e), compile := some (h "binding")
+        store := some .here, writer := some {writer := "lake", commit := none, createdAt := "2026-12-29T00:00:00Z"}}
     | none => {module, identity := none, verdict := some "compile", rule := some .noEntry}
   {r with build := some build, route := route?, question := question?}.line
 
@@ -54,7 +56,7 @@ def cut : ByteArray :=
 
 -- another version, another shape and a line of no build are unreadable, each with its reason; neighbours with one
 -- reason are one range for people
-def v1 := a.replace "\"v\":2" "\"v\":1"
+def v1 := a.replace "\"v\":3" "\"v\":1"
 #guard badLines (read [v1, v1, b, a.replace "\"build\":\"1\"" "\"build\":null", a.replace "\"route\"" "\"rout\""]) == [1, 2, 4, 5]
 #guard (read [v1, v1, b]).unreadableText.map (·.takeWhile (· != ':') |>.toString) == #["lines 1 to 2 cannot be read"]
 #guard keepsOf (read [v1, v1, b]) == [("1", [("T.B", 3)])]

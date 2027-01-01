@@ -235,8 +235,7 @@ public def decideCli (args : CliArgs) (sel : StoreSelection) : IO Unit := do
             if a.origin? == some .toolchain then none else a.contrib?
           match ← (checkBelow store adm spec.contribDigests record? (spec.imports.map (·.module))).run with
           | .ok () => pure kept
-          | .error r => pure (.compile r, {kept.2 with
-              verdict := some "compile", rule := some r.rule, provider := r.provider?, entry := none, compile := none})
+          | .error r => pure (.compile r, kept.2.refused r)
         | _, _, _ => pure kept
     if verdict matches .compile _ then IO.eprintln (verdictLine spec.module verdict record)
     IO.FS.writeFile out (record.line ++ "\n")

@@ -89,8 +89,8 @@ def main : IO UInt32 := do
     (Entry.fromJson? · *> pure ())
   refused failures "DECISION.json of an unknown verdict" (edit decision "\"verdict\":\"compile\""
     "\"verdict\":\"maybe\"") (DecisionRecord.fromJson? · *> pure ())
-  refused failures "DECISION.json of version 1" (edit decision "\"v\":2," "\"v\":1,") (DecisionRecord.fromJson? · *> pure ())
-  refused failures "DECISION.json of version 3" (edit decision "\"v\":2," "\"v\":3,") (DecisionRecord.fromJson? · *> pure ())
+  refused failures "DECISION.json of version 2" (edit decision "\"v\":3," "\"v\":2,") (DecisionRecord.fromJson? · *> pure ())
+  refused failures "DECISION.json of version 4" (edit decision "\"v\":3," "\"v\":4,") (DecisionRecord.fromJson? · *> pure ())
   -- the entry's name is the SHA-256 of its canonical bytes
   match Json.parse entry >>= Entry.fromJson? with
   | .ok e => check failures (e.name == sha256Bytes entry.toUTF8) "an entry is named by the SHA-256 of its bytes"

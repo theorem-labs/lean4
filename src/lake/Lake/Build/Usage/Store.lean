@@ -801,12 +801,14 @@ public def Store.lookup (s : Store) (identity : Sha256) : IO (Except String (Arr
         | .error le => s!"{le}; the shared store: {e}")
     return .ok localNames
 
-/--
-Counts a keep of entry `name` toward `Kept <N> from the shared store` (`Memo.keptShared`) when a lookup of this build
-found it in the shared index only.
--/
+/-- The store that held the entry `name`: the shared one if a lookup of this build found it in the shared index only. -/
+public def Store.holds (s : Store) (name : EntryName) : BaseIO EntryStore := do
+  return if (← s.memo.sharedOnly.get).contains name.hex then .shared else .here
+
+/-- Counts a keep of entry `name` toward `Kept <N> from the shared store` (`Memo.keptShared`) when the shared store held
+it (`Store.holds`). -/
 public def Store.noteKept (s : Store) (name : EntryName) : BaseIO Unit := do
-  if (← s.memo.sharedOnly.get).contains name.hex then
+  if (← s.holds name) == .shared then
     s.memo.keptShared.modify (· + 1)
 
 /-- Why an entry cannot be read: its blob is missing or damaged, it does not parse, or it is of another version. -/

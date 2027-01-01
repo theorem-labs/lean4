@@ -45,7 +45,7 @@ try:
     records = [json.loads(l) for l in open(path) if l.strip()]
 except OSError as e:
     print(f"UNKNOWN: {e}"); sys.exit(1)
-records = [r for r in records if r.get("v") == 2 and r.get("record") in ("decision", "selfCheck")]
+records = [r for r in records if r.get("v") == 3 and r.get("record") in ("decision", "selfCheck")]
 mods = {r.get("module") for r in records if r["record"] == "decision" and str(r.get("module", "")).startswith("Par.")}
 # a self-check miss (rule selfCheckMiss); a selfCheck line with a closure rule is the closure check's refusal, no miss
 misses = [r for r in records if r["record"] == "selfCheck" and r.get("rule") == "selfCheckMiss"]

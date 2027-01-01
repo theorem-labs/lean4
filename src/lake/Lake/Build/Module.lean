@@ -4908,11 +4908,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
           | .error reason => some reason
       else pure none
     if let some reason := refused? then
-      return (some spec, .compile reason,
-        {record with
-          verdict := some "compile", rule := some reason.rule, provider := reason.provider?, entry := none,
-          compile := none},
-        {(← out.get) with kept? := none})
+      return (some spec, .compile reason, record.refused reason, {(← out.get) with kept? := none})
   return (some spec, verdict, record, ← out.get)
 
 /--
@@ -4931,7 +4927,7 @@ def Module.decideModule (mod : Module) (presetup : ModulePreSetup) (depTrace : B
   match verdict with
   | .keep name =>
     let refuse (reason : Lake.Usage.Reason) : JobM DecideOutcome := do
-      noteDecision {record with verdict := some "compile", rule := some reason.rule, entry := none, compile := none}
+      noteDecision (record.refused reason)
       logVerbose s!"Compiling {mod.name}: {reason.render}"
       return .compile spec?
     -- A keep is stamped with the store identity and control generation it was decided under (C4): a control that

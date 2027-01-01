@@ -1036,13 +1036,14 @@ every answer comes from the current closure's records.
 the old and new answers, the module that gives the new answer, and a sentence for people, for example
 `resolve Demo.helper: absent → N (def)`.
 
-DECISION.json, version 2, is one JSON line per decision, and one per self-check that found a difference. Every key is
+DECISION.json, version 3, is one JSON line per decision, and one per self-check that found a difference. Every key is
 present, `null` where it does not apply. One parser reads it, `Lake.Usage.DecisionRecord.fromJson?`, which refuses a
-rule outside the set below and any other combination of `record`, `verdict`, `rule` and `flag`:
+rule outside the set below, any other combination of `record`, `verdict`, `rule` and `flag`, and a keep whose `entry`,
+`store` or `writer` is `null`:
 
 | Field | Value |
 | --- | --- |
-| `v` | `2`; version 1 named two shapes, with and without `compile`, and neither has `route` or `build` |
+| `v` | `3`; version 2 has no `store` and no `writer`; version 1 named two shapes, with and without `compile`, and neither has `route` or `build` |
 | `record` | `decision`, or `selfCheck` for a self-check's difference (a diagnostic, never a decision) |
 | `module` | the module name |
 | `identity` | the compile identity, 64 hex digits; `null` for a decision that stops before the compile has one: `toolchain-unverified`, and `binding` when the build can describe no compile |
@@ -1053,7 +1054,9 @@ rule outside the set below and any other combination of `record`, `verdict`, `ru
 | `old` | its recorded answer; for `large-import-change`, `as compiled` |
 | `new` | its current answer; for `large-import-change`, how many modules joined the imports, left and moved |
 | `provider` | the closure module that gives the new answer |
-| `entry` | the kept entry's name |
+| `entry` | the kept entry's name; `null` for any other record, as are the next two |
+| `store` | of a keep, the store that held the entry: `local`, or `shared` when the shared store's index named it and the local one's did not |
+| `writer` | of a keep, the build that wrote the entry, as the entry names it: `{"writer","commit","createdAt"}`, the program (`lake` or `buck`), the commit it recorded the entry for (`null` for a build without one) and the time |
 | `candidates` | the number of entry names the identity's index gave, at most 16, whether the decision read them or not |
 | `questions` | the question count of the kept entry's trace; for a compile, of the trace whose failure the reason reports; 0 when no trace was read |
 | `answerNs` | monotonic-clock nanoseconds the decision spent computing answers |

@@ -57,13 +57,13 @@ def cmd_verdicts(path):
     print(f"lines={len(records)} keep={keep} compile={comp}")
 
 
-def cmd_has_v2(path):
-    """Exits 0 when the file holds a DECISION.json record of version 2, so that "no record for a module" is read from
+def cmd_has_records(path):
+    """Exits 0 when the file holds a DECISION.json record of version 3, so that "no record for a module" is read from
     a file the build wrote in that format, not from one of another format or none."""
     records = read_decisions(path)
-    if not any(r.get("v") == 2 and r.get("record") in ("decision", "selfCheck") for r in records):
-        unknown(f"{path} holds no DECISION.json version 2 record among its {len(records)} records")
-    print(f"{path}: version 2 records")
+    if not any(r.get("v") == 3 and r.get("record") in ("decision", "selfCheck") for r in records):
+        unknown(f"{path} holds no DECISION.json version 3 record among its {len(records)} records")
+    print(f"{path}: version 3 records")
 
 
 def cmd_ctl(store, enabled, generation, at):
@@ -276,10 +276,10 @@ def cmd_misses(path):
     """`misses=N of M records`: the file's `selfCheckMiss` records (each a compile whose recorded answers its closure's
     records do not give) against its decisions, then each miss, and the `selfCheck` records of the self-check's closure
     check (a closure rule: an ordinary refusal, no miss), named."""
-    records = [r for r in read_decisions(path) if r.get("v") == 2 and r.get("record") in ("decision", "selfCheck")]
+    records = [r for r in read_decisions(path) if r.get("v") == 3 and r.get("record") in ("decision", "selfCheck")]
     decisions = [r for r in records if r["record"] == "decision"]
     if not decisions:
-        unknown(f"{path} holds no DECISION.json version 2 decision")
+        unknown(f"{path} holds no DECISION.json version 3 decision")
     checks = [r for r in records if r["record"] == "selfCheck"]
     if any(r.get("verdict") is not None or r.get("rule") not in ("selfCheckMiss",) + CLOSURE_RULES for r in checks):
         unknown(f"{path}: a selfCheck record with a verdict, or with a rule neither selfCheckMiss nor a closure rule")
@@ -320,7 +320,7 @@ def main(argv):
     cmds = {
         "decisions": (cmd_decisions, 1),
         "verdicts": (cmd_verdicts, 1),
-        "has-v2": (cmd_has_v2, 1),
+        "has-records": (cmd_has_records, 1),
         "ctl": (cmd_ctl, 4),
         "entries": (cmd_entries, 2),
         "trunc-keys": (cmd_trunc_keys, 2),

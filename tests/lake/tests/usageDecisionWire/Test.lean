@@ -10,6 +10,8 @@ DECISION.json's one wire form (task 1.18, C5). Each record a producer writes goe
   byte for byte. `rule` never holds a flag; `uncacheable`'s is in `flag`;
 - the self-check's record (`SelfCheck.record?`): a `selfCheck` record with no verdict and rule `selfCheckMiss`, a
   diagnostic that never meets the production bar (`DecisionRecord.meetsProductionBar`), while each decision does;
+- a keep's `entry`, `store` and `writer`: the kept entry, the store that held it and the build that wrote it, without
+  each of which the parser refuses a keep; a keep refused after the decision (`DecisionRecord.refused`) names none;
 - a keep's `compile`, the compile binding it was decided on (`compileBinding`: its identity and the closure's
   contribution digests), which the parser reads back; a compile's record has none;
 - a build's record (`appendDecision`): its `route`, on the build's machine or on a build service, and its `build`; a
@@ -72,8 +74,34 @@ def main : IO UInt32 := do
   check failures (Rule.all.size == (Rule.all.map (·.label)).toList.eraseDups.length) "each rule is in Rule.all once"
   check failures ((Rule.all.filterMap (·.flag?)).size ≥ 8) "uncacheable is in Rule.all with each trace flag"
   -- a keep, and a compile with each rule a decision gives, as the decision's producer writes them
+  let writer : EntryWriter := {writer := "lake", commit := none, createdAt := "2026-12-29T00:00:00Z"}
   let keep := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
+    (some (.here, writer))
   roundTrip failures "a keep" keep
+  -- a keep names its entry, the store that held it and the build that wrote it, and is refused without any of them
+  let held := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
+    (some (.shared, {writer with writer := "buck", commit := some "c0"}))
+  roundTrip failures "a keep from the shared store" held
+  for (what, d) in [("a keep", keep), ("a keep from the shared store", held)] do
+    match parse d.line with
+    | .ok d' =>
+      check failures (d'.entry == some entry && d'.store == d.store && d.store.isSome && d'.writer == d.writer &&
+        d.writer.isSome && d'.questions == 17) s!"{what}: the parser reads its entry, store, writer and questions"
+    | .error e => check failures false s!"{what}: its line parses ({e})"
+  let refusedFor (key line : String) := check failures (match parse line with
+    | .error e => e == s!"DECISION.json: a keep without its {key}"
+    | .ok _ => false) s!"a keep whose {key} is null is refused for it"
+  refusedFor "entry" (edit keep.line s!"\"entry\":\"{entry.hex}\"" "\"entry\":null")
+  refusedFor "store" (edit keep.line "\"store\":\"local\"" "\"store\":null")
+  refusedFor "writer" (edit keep.line s!"\"writer\":{(toJson writer).compress}" "\"writer\":null")
+  refused failures "a keep of an unknown store" (edit keep.line "\"store\":\"local\"" "\"store\":\"mine\"")
+  refused failures "a keep whose writer has no time"
+    (edit keep.line "\"createdAt\":\"2026-12-29T00:00:00Z\"" "\"at\":0")
+  refused failures "a record without the key store" (edit keep.line "\"store\":\"local\"," "")
+  let off := keep.refused {rule := .keepOff}
+  roundTrip failures "a keep refused after the decision" off
+  check failures (off.entry.isNone && off.store.isNone && off.writer.isNone && off.compile.isNone)
+    "a keep refused after the decision names no entry, store or writer"
   check failures keep.meetsProductionBar "a keep meets the production bar"
   -- a keep names the compile binding it was decided on (`compile`), and the parser reads it back; a compile names none
   check failures (keep.compile.isSome && keep.compile == compileBinding spec)
@@ -101,7 +129,8 @@ def main : IO UInt32 := do
   check failures (keep.route.isNone && keep.build.isNone) "a record of no build names no route and no build"
   refused failures "a record without the key route" (edit keep.line "\"route\":null," "")
   refused failures "a record without the key build" (edit keep.line "\"build\":null," "")
-  refused failures "a record of version 1" (edit keep.line "\"v\":2" "\"v\":1")
+  refused failures "a record of version 1" (edit keep.line "\"v\":3" "\"v\":1")
+  refused failures "a record of version 2" (edit keep.line "\"v\":3" "\"v\":2")
   refused failures "a route of an unknown kind" (edit routed.line "\"kind\":\"service\"" "\"kind\":\"cloud\"")
   refused failures "a service route without its selector" (edit routed.line ",\"selector\":{\"memory\":\"std\",\"os\":\"linux\"}" "")
   refused failures "a service route whose selector is no object" (edit routed.line "{\"memory\":\"std\",\"os\":\"linux\"}" "\"std\"")

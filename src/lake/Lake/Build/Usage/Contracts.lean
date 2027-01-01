@@ -51,8 +51,9 @@ closure's list names contribution records of version 9, whose headers say what t
 record does not decode, so nothing could be compared with it. -/
 public def entryVersion : Nat := 7
 /-- The version of a decision's line. Version 1 names two shapes, with and without `compile`; version 2 adds `route` and
-`build`. A reader reports a line of another version by its number and never skips it (`DecisionFile.ofBytes`). -/
-public def decisionVersion : Nat := 2
+`build`; version 3 adds `store` and `writer`, and each keep names both. A reader reports a line of another version by
+its number and never skips it (`DecisionFile.ofBytes`). -/
+public def decisionVersion : Nat := 3
 /-- The store's layout, the directory every backend's paths start with. -/
 public def storeLayout : String := "usage/v1"
 
@@ -757,10 +758,53 @@ public def DecisionRoute.fromJson? (j : Json) : Except String DecisionRoute := d
 
 public instance : FromJson DecisionRoute := ⟨DecisionRoute.fromJson?⟩
 
+/-- The store that held a kept entry (`DecisionRecord.store`, `Store.holds`). -/
+public inductive EntryStore where
+  /-- The local store: its index named the entry. -/
+  | here
+  /-- The shared store: its index named the entry, and the local one did not. -/
+  | shared
+  deriving BEq
+
+public instance : ToJson EntryStore where
+  toJson
+    | .here => "local"
+    | .shared => "shared"
+
+public instance : FromJson EntryStore where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "local" => return .here
+    | "shared" => return .shared
+    | s => throw s!"DECISION.json: unknown store {s.quote}"
+
+/-- The build that wrote a kept entry (`DecisionRecord.writer`), as the entry names it (`Entry.writtenBy`): the program,
+the commit it recorded the entry for, if any, and when it made the entry. -/
+public structure EntryWriter where
+  writer : String
+  commit : Option String
+  createdAt : String
+  deriving BEq
+
+public instance : ToJson EntryWriter where
+  toJson w := Json.mkObj [("writer", .str w.writer), ("commit", optJson w.commit), ("createdAt", .str w.createdAt)]
+
+public instance : FromJson EntryWriter where
+  fromJson? j := do
+    exactKeys "DECISION.json: writer" j #["writer", "commit", "createdAt"]
+    return {
+      writer := ← j.getObjValAs? String "writer"
+      commit := ← optField j "commit"
+      createdAt := ← j.getObjValAs? String "createdAt" }
+
+public def Entry.writtenBy (e : Entry) : EntryWriter :=
+  {writer := e.writer, commit := e.commit, createdAt := e.createdAt}
+
 /--
 DECISION.json (C5), one line per decision, and one per self-check that found a difference or a closure fault. `record`
 says which. A decision has `verdict` `keep` or `compile`; a keep has no `rule`, `question`, `old`, `new` or `provider`,
-and `entry` names the kept entry; a compile has a rule of C5's set. A `selfCheck` record has no verdict: with the rule
+and names the kept entry (`entry`), the store that held it (`store`) and the build that wrote it (`writer`), which are
+`null` in any other record; a compile has a rule of C5's set. A `selfCheck` record has no verdict: with the rule
 `selfCheckMiss`, the first differing question with the recorded (`old`) and the computed (`new`) answer; with a closure
 rule (`Rule.isClosure`), the fault the self-check's own closure check found (C5 steps 3 and 4) and the closure module
 it names as `provider`, and no question. `flag` is `uncacheable`'s
@@ -791,6 +835,8 @@ public structure DecisionRecord where
   new : Option String := none
   provider : Option Name := none
   entry : Option Sha256 := none
+  store : Option EntryStore := none
+  writer : Option EntryWriter := none
   candidates : Nat := 0
   questions : Nat := 0
   answerNs : Nat := 0
@@ -831,7 +877,7 @@ public def compileBinding (c : CompileSpec) : Option Sha256 := do
 
 def decisionKeys : Array String :=
   #["answerNs", "build", "candidates", "compile", "entry", "flag", "generation", "identity", "module", "new", "old",
-    "provider", "question", "questions", "record", "route", "rule", "v", "verdict"]
+    "provider", "question", "questions", "record", "route", "rule", "store", "v", "verdict", "writer"]
 
 public def DecisionRecord.toJson (d : DecisionRecord) : Json :=
   Json.mkObj [
@@ -839,6 +885,7 @@ public def DecisionRecord.toJson (d : DecisionRecord) : Json :=
     ("identity", optJson d.identity), ("verdict", optJson d.verdict), ("rule", optJson (d.rule.map toString)),
     ("flag", optJson (d.rule.bind (·.flag?) |>.map (·.label))), ("question", optJson d.question),
     ("old", optJson d.old), ("new", optJson d.new), ("provider", optJson d.provider), ("entry", optJson d.entry),
+    ("store", optJson d.store), ("writer", optJson d.writer),
     ("candidates", Lean.toJson d.candidates), ("questions", Lean.toJson d.questions),
     ("answerNs", Lean.toJson d.answerNs), ("generation", Lean.toJson d.generation), ("compile", optJson d.compile),
     ("route", optJson d.route), ("build", optJson d.build)]
@@ -846,8 +893,9 @@ public def DecisionRecord.toJson (d : DecisionRecord) : Json :=
 /--
 The one parser of DECISION.json (`lake usage replay`, `lake usage audit`, the production checker). Besides the version
 and the exact keys it refuses a `rule` and `flag` outside C5's rule set (`Rule.ofFields?`, so `uncacheable:<flag>` in
-`rule` is refused), a decision whose verdict is not `keep` without a rule or `compile` with a decision's rule, and a
-`selfCheck` record with a verdict or a rule other than `selfCheckMiss` or a closure rule (`Rule.isClosure`).
+`rule` is refused), a decision whose verdict is not `keep` without a rule or `compile` with a decision's rule, a keep
+that does not name its entry, the store that held it and the build that wrote it, and a `selfCheck` record with a
+verdict or a rule other than `selfCheckMiss` or a closure rule (`Rule.isClosure`).
 -/
 public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord := do
   checkVersion "DECISION.json" j decisionVersion
@@ -867,7 +915,9 @@ public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord :=
         let withFlag := match flag with | some f => s!" with flag {f.quote}" | none => ""
         throw s!"DECISION.json: rule {name.quote}{withFlag} is not in C5's rule set"
   match record, verdict, rule with
-  | .decision, some "keep", none => pure ()
+  | .decision, some "keep", none =>
+    for key in #["entry", "store", "writer"] do
+      if (j.getObjValD key).isNull then throw s!"DECISION.json: a keep without its {key}"
   | .decision, some "compile", some r =>
     unless r.isDecision do throw s!"DECISION.json: {r} is no decision's rule"
   | .selfCheck, none, some .selfCheckMiss => pure ()
@@ -885,6 +935,8 @@ public def DecisionRecord.fromJson? (j : Json) : Except String DecisionRecord :=
     new := ← optField j "new"
     provider := ← optField j "provider"
     entry := ← optField j "entry"
+    store := ← optField j "store"
+    writer := ← optField j "writer"
     candidates := ← j.getObjValAs? Nat "candidates"
     questions := ← j.getObjValAs? Nat "questions"
     answerNs := ← j.getObjValAs? Nat "answerNs"

@@ -732,17 +732,26 @@ public def Admission.check (admission : Except (FilePath × String) Admission) (
     return adm
 
 /-- The record of a decision about `module`: DECISION.json's producer for every verdict. A keep's names the compile
-binding it decided on, `compile?` (`compileBinding`), which `lake usage audit sample` recompiles from. -/
+binding it decided on, `compile?` (`compileBinding`), which `lake usage audit sample` recompiles from, and where the
+kept entry was and which build wrote it, `held?`. -/
 public def recordOf (module : Name) (identity? : Option Sha256) (v : Verdict) (candidates questions answerNs
-    generation : Nat) (compile? : Option Sha256 := none) : DecisionRecord :=
+    generation : Nat) (compile? : Option Sha256 := none) (held? : Option (EntryStore × EntryWriter) := none) :
+    DecisionRecord :=
   let base : DecisionRecord := {
     module, identity := identity?, verdict := some "keep", candidates, questions, answerNs, generation }
   match v with
-  | .keep name => {base with entry := some name, compile := compile?}
+  | .keep name => {base with
+      entry := some name, store := held?.map (·.1), writer := held?.map (·.2), compile := compile?}
   | .compile r => {base with
       verdict := some "compile", rule := some r.rule
       question := (r.question?.map (·.render)) <|> (r.path?.map (s!"io {·}"))
       old := r.old?.map (·.text), new := r.new?.map (·.text), provider := r.provider?}
+
+/-- The record of a keep that does not stand after all, for `r`: a compile, which names no entry. -/
+public def DecisionRecord.refused (d : DecisionRecord) (r : Reason) : DecisionRecord :=
+  {d with
+    verdict := some "compile", rule := some r.rule, provider := r.provider?, entry := none, store := none
+    writer := none, compile := none}
 
 /-- The decision `reason` for a compile of `module` that has no identity, because its toolchain is not admitted, so that
 nothing vouches for the compiler its identity would name, or because the build can describe no compile: the record has
@@ -959,6 +968,7 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   if let some ref := out? then ref.set out
   let questions := reported?.elim 0 (·.asked.size)
   let compile? := if verdict matches .keep _ then compileBinding handed else none
-  return (verdict, recordOf spec.module (some identity) verdict names.size questions answerNs generation compile?)
+  let held? ← kept?.mapM fun cand => do return (← store.holds cand.name, cand.entry.writtenBy)
+  return (verdict, recordOf spec.module (some identity) verdict names.size questions answerNs generation compile? held?)
 
 end Lake.Usage
