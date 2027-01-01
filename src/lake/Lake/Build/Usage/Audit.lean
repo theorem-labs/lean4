@@ -35,8 +35,9 @@ audit sample`) takes that claim at its word for a sample of the workspace's kept
 takes no lock gathers each one's compile (`Module.sampledPlan`, `SamplePick.ofPlan`); each compile then runs from copies
 of its inputs into a scratch directory (`auditSampled`), and every output part it makes is compared with the keep's
 store entry. A keep of the build service is compiled there, by the request that a build would send, and nothing it makes
-is downloaded or stored. A difference is compiled twice more from clean: two that agree with each other and differ from the entry confirm it;
-otherwise the module is nondeterministic.
+is downloaded or stored. A difference is compiled twice more from clean: two that agree with each other and differ from
+the entry confirm it, where the first did not give the entry's file either (`confirmAgainstFirst`); otherwise the module
+is nondeterministic.
 
 A confirmed wrong keep turns the cutoff off (`disableControl`): `ctl/cutoff` goes off one generation later, through a
 write conditional on the control the writer read, so that two writers never lose each other's change.
@@ -1384,8 +1385,10 @@ inputs alone, and the own place is where a build compiles, so what no record nam
 compile runs in) shows as a difference between the two. A keep of the build service has no such copies: a file that no
 record names was not in the input root of its kept compile either. The inputs are checked against the binding again
 before and after the compile in the module's own place. Then (`SampleOutcome.ofThree`):
-- the two agree with each other and differ from the entry: confirmed, or confirmed on the messages alone;
-- they differ from each other, also when one gives what the entry holds: nondeterministic (`dependsOn`);
+- the two agree with each other and differ from the entry, and the first did not give the entry's file either:
+  confirmed, or confirmed on the messages alone;
+- they differ from each other, also when one gives what the entry holds, or they agree where the first gave the entry's
+  file: nondeterministic (`dependsOn`);
 - one gives no result, or an input changed: the difference stays unconfirmed, and no other module takes this one's place.
 
 When what the keep replays cannot be read, its files alone are compared, and the module is named
