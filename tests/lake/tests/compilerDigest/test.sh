@@ -50,9 +50,11 @@ admitted_as_built() {
 admitted_as_built "$ROOT" work/fb-tc
 # reconf_copy DIR: what a configure rerun of this toolchain's build reads and writes, copied to DIR (absolute):
 # `DIR/build` holds the toolchain's files (`bin`, `include`, `share` and `lib` but its `temp`), CMake's compiler checks
-# and the configure cache with its paths moved there, and `DIR/repo` the source tree as links to the real one, except
-# the files a configure of stage 1 writes into it (`src/lakefile.toml`, `tests/with_stage*_env.sh`), which it writes
-# into the copy instead. `DIR/mimalloc` is the build's, which configure copies a header from.
+# and the configure cache with its paths moved there but the compilers' (a stage 1 build's C compiler is its own
+# `bin/clang`, and CMake deletes a cache whose compiler differs from its copied compiler checks), and `DIR/repo` the
+# source tree as links to the real one, except the files a configure of stage 1 writes into it (`src/lakefile.toml`,
+# `tests/with_stage*_env.sh`), which it writes into the copy instead. `DIR/mimalloc` is the build's, which configure
+# copies a header from.
 reconf_copy() {
   local dir=$1 bd src top e
   bd=$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$BUILD_DIR/CMakeCache.txt")
@@ -71,7 +73,7 @@ reconf_copy() {
   for e in include share; do if [ -d "$bd/$e" ]; then cp -a "$bd/$e" "$dir/build/"; fi; done
   for e in "$bd"/lib/*; do [ "${e##*/}" = temp ] || cp -a "$e" "$dir/build/lib/"; done
   cp -a "$bd"/CMakeFiles/[0-9]* "$dir/build/CMakeFiles/"
-  sed -e "s|$bd|$dir/build|g" -e "s|$src|$dir/repo/src|g" "$bd/CMakeCache.txt" > "$dir/build/CMakeCache.txt"
+  sed -e "/^CMAKE_[A-Z]*_COMPILER:/!{s|$bd|$dir/build|g;s|$src|$dir/repo/src|g;}" "$bd/CMakeCache.txt" > "$dir/build/CMakeCache.txt"
 }
 # The files of the build directory's top level (its configure cache, Makefile, `lake-githash`, `stdlib.make` and the
 # others a configure writes): other tests read them while this one runs, so this test writes none of them
