@@ -13,6 +13,9 @@
 source ../common.sh
 
 ./clean.sh
+# In a copy (`copy_to_work`): CI makes the tracked files read-only, and the probes and the checks below write in the
+# working directory
+copy_to_work lakefile.lean native
 export LAKE_CACHE_DIR=
 usage_cutoff_off
 
@@ -69,5 +72,3 @@ else
   fi
   echo "long spelling: no file written in the working directory"
 fi
-
-./clean.sh
