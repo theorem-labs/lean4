@@ -14,6 +14,11 @@
 #   lost     lazy: the service lacks T.B's .olean once (FAKE_DROP_ONCE), and only the service holds it, so its producer
 #            runs again with a request of its own (`remakeLost`). Then T.C's request goes out again, with the same
 #            action as the first time. A job that kept its turn after its first send would wait for itself.
+#   lostmod  as `lost` with `module` files: T.C's import of T.B goes as a block of T.B's files (`digestInputs`), each by the
+#            digest of T.B's output; every request of T.C names T.B's .olean and at least one more of its files so, and
+#            no file of T.B by another digest. After the loss T.B's producer runs again, then T.C's request goes out
+#            again with the same action. The Lake prints no line about the loss.
+#   lostmodctl  the control: the same with nothing lost. One request of T.C, with the same block, and no run of T.B.
 # A build that waits for itself is killed after 300 s, and its row says `hang`.
 source ../common.sh
 ./clean.sh
@@ -22,7 +27,7 @@ if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: the runtime digest reads /proc/self/maps (Linux only)"
   exit 0
 fi
-: "${CASES=made promote lost}"
+: "${CASES=made promote lost lostmod lostmodctl}"
 want() { case " $CASES " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 export LAKE_USAGE_FIRST_QUESTIONS=0 LAKE_USAGE_FULL_TRACE=0 LEAN_NUM_THREADS=2
 unset LAKE_REMOTE_EXEC_MAX_REQUESTS
@@ -115,6 +120,59 @@ if want lost; then
   row lost "$(ended "$status") $(runs lost-next | paste -sd, -) $(actions lost-next T/C.lean)" "built T.C,T.B,T.C 2 1" \
     "the build, its module actions in order, and how many actions of T.C the service keyed and how many differ"
 fi
+
+# module_chain TREE: T.A, T.B and T.C as `module` files, T.C importing T.B, which imports T.A
+module_chain() {
+  make_pkg "$1"
+  printf 'module\n/-! The input. -/\npublic def a : Nat := 1\n' > "$1/T/A.lean"
+  printf 'module\npublic import T.A\n/-! A user of `a`. -/\npublic def b : Nat := a + 1\n' > "$1/T/B.lean"
+  printf 'module\npublic import T.B\n/-! A client of `B`. -/\npublic def c : Nat := b + a\n' > "$1/T/C.lean"
+}
+# block_parts LABEL TREE: for each request of T.C in the build LABEL, in order: `ok` when it names T.B's .olean and at
+# least one more file of T.B by the digest of T.B's output in TREE's trace, and no file of T.B by another digest; else
+# what it names. The files that it names so go to stderr.
+block_parts() {
+  "$PYTHON" - "$W/$1.requests" "$2/$OUT/B.trace" <<'PY'
+import json, os, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()] if os.path.exists(sys.argv[1]) else []
+outs = json.load(open(sys.argv[2]))['remote']['outputs']
+want = {f"lib/cutoff/T/B.{ext}": o['digest'] for ext, o in outs.items()}
+res = []
+for r in sorted((r for r in rows if r.get('method') == 'run'), key=lambda r: r['t']):
+    p = r['params']
+    if p.get('target') != 'T.C' or p.get('mnemonic') != 'LeanModule': continue
+    got = {i['rel']: i.get('digest') for i in p['inputs'] if i['rel'].startswith('lib/cutoff/T/B.')}
+    same = sorted(k.split('T/B.', 1)[1] for k, v in got.items() if want.get(k) == v and v)
+    other = sorted(k.split('T/B.', 1)[1] for k, v in got.items() if want.get(k) != v or not v)
+    print(f"T.C request {len(res) + 1}: T.B files by the output's digest: {same}; otherwise: {other}", file=sys.stderr)
+    res.append('ok' if 'olean' in same and len(same) >= 2 and not other else f"{'+'.join(same)}!{'+'.join(other)}")
+print(','.join(res) or 'none')
+PY
+}
+for variant in lostmod lostmodctl; do
+  if want "$variant"; then
+    status=0
+    (
+      export LAKE_REMOTE_EXEC_LAZY=1 FAKE_CAS="$W/$variant-cas" LAKE_CACHE_DIR="$W/$variant-cache"
+      tree=$W/$variant
+      module_chain "$tree"
+      remote_build "$variant" "$tree" T.C > /dev/null || exit 2
+      b=$(remote_digest "$tree" T.B olean) || exit 2
+      if [ -e "$tree/$OUT/B.olean" ]; then echo "T.B's .olean is here"; exit 2; fi
+      printf '\npublic def edited : Nat := c\n' >> "$tree/T/C.lean"
+      drop=''
+      if [ "$variant" = lostmod ]; then drop=$b; fi
+      LAKE="$W/lake" LAKE_REMOTE_EXEC_MAX_REQUESTS=1 FAKE_DROP_ONCE="$drop" remote_build "$variant-next" "$tree" T.C > /dev/null
+    ) || status=$?
+    wanted="built T.C,T.B,T.C 2 1 ok,ok 0"
+    if [ "$variant" = lostmodctl ]; then wanted="built T.C 1 1 ok 0"; fi
+    got="$(ended "$status") $(runs "$variant-next" | paste -sd, -) $(actions "$variant-next" T/C.lean)"
+    got="$got $(block_parts "$variant-next" "$W/$variant" || echo unreadable)"
+    got="$got $(grep -cE 'service lost|lost its|lost build' "$W/$variant-next.out" || true)"
+    row "$variant" "$got" "$wanted" \
+      "the build, its module actions, the actions of T.C keyed and distinct, T.C's block of T.B per request, loss lines"
+  fi
+done
 
 if [ "$failed" = 0 ]; then echo "all rows pass"; fi
 exit "$failed"
