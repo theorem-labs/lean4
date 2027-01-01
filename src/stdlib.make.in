@@ -8,6 +8,13 @@ SHELL := $(LEAN_BASH) -eo pipefail
 export LEAN_PATH=
 ifeq "${USE_LAKE}" "ON"
   export LEAN_CC=${CMAKE_C_COMPILER}
+  # On Windows, Lake refuses an archiver that it gets by a bare name (`Lake.findProgram?`: the process spawn searches
+  # other folders before `PATH`), and the previous stage's Lake gets the bare name `ar` when its toolchain has no
+  # `bin/llvm-ar` and neither `LEAN_AR` nor `AR` is set, as stage 0 has none. CMake's archiver is a full path;
+  # `leanmake` gets the same one (`LEAN_AR` in `LEANMAKE_OPTS`). On Linux and macOS, Lake finds a bare name on `PATH`.
+  ifeq "${CMAKE_SYSTEM_NAME}" "Windows"
+    export LEAN_AR=${CMAKE_AR}
+  endif
 else
   export LEAN_CC=${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}
 endif
