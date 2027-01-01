@@ -8778,6 +8778,9 @@ where
             ModuleLine.noteReplay line? savedTrace.remote?
             let arts ← mod.computeArtifacts presetup.isModule presetup.postponeCompile
               (trusted := ← mod.replayTrusted savedTrace objs)
+            -- The record's SHA-256 of the trace in hand, which `Module.noteContrib` would otherwise read the trace again
+            -- for, as a replay of another route carries it (`Module.fetchRemote`)
+            let arts := {arts with contribSha256? := savedTrace.moduleOutputDescrs? >>= (·.contribSha256?)}
             return (arts.withObjs objs).cacheIfMade savedTrace.moduleOutputDescrs?
         -- As above: restore on a hash match and rebuild on a mtime match.
         let unpacked? ← if status == .hashUpToDate then unpackLocalLtar presetup depTrace.hash else pure none
