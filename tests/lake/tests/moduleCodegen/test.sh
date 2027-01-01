@@ -53,7 +53,9 @@ echo "# TEST: mixed postponement"
 
 # A library can opt back out of postponement, so that its elaboration generates code as usual
 test_run build Plain.P
-match_text '"compiler.postponeCompile": false' .lake/build/ir/Plain/P.setup.json
+# (Lake writes the setup file compactly, as a request holds it: read its option as JSON, not as text)
+test_cmd_eq false python3 -c 'import json, sys
+print(json.dumps(json.load(open(sys.argv[1]))["options"]["compiler.postponeCompile"]))' .lake/build/ir/Plain/P.setup.json
 test_exp -f .lake/build/ir/Plain/P.c
 
 # A postponed module can import a non-postponed one from the same package
