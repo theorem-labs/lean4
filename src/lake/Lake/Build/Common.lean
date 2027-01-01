@@ -2436,14 +2436,198 @@ public def noteNative (art : Artifact) (inputs : Array FilePath) (args : Array S
     {o with modules := o.modules ++ x.modules, sources := o.sources ++ x.sources, problem? := o.problem? <|> x.problem?}
   natives.atomically (m := BaseIO) <| modify (·.insert art.path.toString origin)
 
+/-! ### Code that reaches the system past the read record
+
+A library's code runs inside the compile that loads it. Lean code reaches files, other programs and the environment only
+through the primitives of Lean's runtime, and the compile's read record holds what they read. Code of the library's own,
+such as the C of an `@[extern]` or of an `extern_lib`, can reach them past the runtime: then the record does not hold what
+the compile read, such as a file that the module's library `needs` or the `.olean` of an import, and no decision may keep
+the module on it (`nativeFact`). Which code can do that, the library itself says, in its dynamic section: each symbol that
+it takes from another object, and each library that it needs (`DT_NEEDED`). Lake reads no argument and no file name for
+this. Raw system calls in inline assembly stay unseen. -/
+
+/--
+The prefixes of the symbols of Lean's runtime (`lean_`) and of the code that Lean compiled: a declaration's (`l_`, and
+`lp_` for one that a package prefix names) and a module's initializers. Such code reaches the system only through the
+runtime's primitives.
+-/
+def leanSymbolPrefixes : Array String :=
+  #["lean_", "l_", "lp_", "initialize_", "runtime_initialize_", "meta_initialize_"]
+
+/--
+The only other symbols that a module's library may take from another object and still hold no code that reaches the
+system past the read record (`nativeReachOf`): functions of the C runtime that touch no file, no other program and no
+variable of the environment. They are the weak references of the startup code that every shared library has; memory and
+its bytes; the functions of Lean's allocator that the toolchain's `lean.h` calls, so that any Lean C file can take them
+(`mi_malloc`, `mi_free`, `mi_free_size`, which Lean's runtime library defines); and the math functions that Lean's
+`Float` and `Float32` bind by `@[extern]`.
+
+A symbol that is missing here costs time only, never a wrong result: a module whose compile loads a library that takes it
+compiles whenever its key changes, as before the usage decision. So each entry must be a function that reads nothing
+outside its arguments' memory. The calls of the dynamic loader (`dlopen`, `dlsym`) reach the system, and are not here.
+-/
+def nativeQuietSymbols : Array String := #[
+  "__cxa_finalize", "__gmon_start__", "_ITM_deregisterTMCloneTable", "_ITM_registerTMCloneTable",
+  "malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "memcmp", "memchr", "strlen", "abort",
+  "__stack_chk_fail", "mi_malloc", "mi_free", "mi_free_size",
+  "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cos", "cosh", "exp", "exp2", "fabs",
+  "floor", "fma", "log", "log10", "log2", "pow", "round", "sin", "sinh", "sqrt", "tan", "tanh",
+  "acosf", "acoshf", "asinf", "asinhf", "atanf", "atan2f", "atanhf", "cbrtf", "ceilf", "cosf", "coshf", "expf",
+  "exp2f", "fabsf", "floorf", "fmaf", "logf", "log10f", "log2f", "powf", "roundf", "sinf", "sinhf", "sqrtf", "tanf",
+  "tanhf"]
+
+/-- The file names of the C and C++ runtime's libraries, which a module's library may need (`DT_NEEDED`): the toolchain's C
+compiler links them, and a library that Lean's link makes needs `libstdc++.so.6` though it takes no symbol from it. Their
+code runs at load only to set up the runtime, and reads no file of the workspace; what a library takes from them,
+`nativeQuietSymbols` judges symbol by symbol. -/
+def cRuntimeLibraries : Array String := #["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1",
+  "libgcc_s.so.1", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "libstdc++.so.6", "libc++.so.1", "libc++abi.so.1"]
+
+/-- The little-endian number of the `n` bytes of `b` from `o` (a byte past the end counts as 0). -/
+def leNat (b : ByteArray) (o : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => (if o < b.size then b[o]!.toNat else 0) + 256 * leNat b (o + 1) n
+
+/-- The text of `b` from `o` up to the next NUL byte, if there is one before `stop` and the text is UTF-8. -/
+def cStringAt? (b : ByteArray) (o stop : Nat) : Option String := Id.run do
+  for i in [o:min stop b.size] do
+    if b[i]! == 0 then return String.fromUTF8? (b.extract o i)
+  return none
+
+/--
+What the ELF file `b` takes from other objects when it is loaded, by its section headers: the names of its undefined
+dynamic symbols (`.dynsym`) and of the libraries that it needs (`DT_NEEDED` of `.dynamic`). `none` unless `b` is a
+little-endian 64-bit ELF file with a dynamic symbol table whose tables lie within it.
+-/
+def elfImports? (b : ByteArray) : Option (Array String × Array String) := Id.run do
+  let u (o n : Nat) : Option Nat := if o + n ≤ b.size then some (leNat b o n) else none
+  unless b.size ≥ 64 && b[0]! == 0x7f && b[1]! == 0x45 && b[2]! == 0x4c && b[3]! == 0x46 && b[4]! == 2 &&
+      b[5]! == 1 do
+    return none
+  let (some shoff, some shentsize, some shnum) := (u 0x28 8, u 0x3a 2, u 0x3c 2) | return none
+  if shentsize < 64 || shnum == 0 then return none
+  -- Each section's type, offset, size, linked section and entry size
+  let mut found : Array (Nat × Nat × Nat × Nat × Nat) := #[]
+  for i in [0:shnum] do
+    let h := shoff + i * shentsize
+    let (some t, some off, some size, some link, some ent) :=
+        (u (h + 4) 4, u (h + 0x18) 8, u (h + 0x20) 8, u (h + 0x28) 4, u (h + 0x38) 8)
+      | return none
+    if t == 11 || t == 6 then
+      if off + size > b.size then return none
+    found := found.push (t, off, size, link, ent)
+  let sections := found
+  -- The string at `o` of the string table that is section `link`
+  let text (link o : Nat) : Option String := do
+    let (_, off, size, _, _) ← sections[link]?
+    if o ≥ size then none else cStringAt? b (off + o) (off + size)
+  let mut undef : Array String := #[]
+  let mut needed : Array String := #[]
+  let mut symbols := false
+  for (t, off, size, link, ent) in sections do
+    if t == 11 then -- `SHT_DYNSYM`: 24 bytes a symbol; the first one is the null symbol
+      if ent < 24 then return none
+      symbols := true
+      for j in [1:size / ent] do
+        let e := off + j * ent
+        if leNat b (e + 6) 2 == 0 then -- `st_shndx` is `SHN_UNDEF`
+          let some name := text link (leNat b e 4) | return none
+          unless name.isEmpty do undef := undef.push name
+    else if t == 6 then -- `SHT_DYNAMIC`: 16 bytes an entry
+      if ent < 16 then return none
+      for j in [0:size / ent] do
+        let e := off + j * ent
+        if leNat b e 8 == 1 then -- `DT_NEEDED`
+          let some name := text link (leNat b (e + 8) 8) | return none
+          needed := needed.push name
+  return if symbols then some (undef, needed) else none
+
+/--
+What of the ELF file `b` may let its code reach the system past the read record, before the libraries that it needs are
+judged (`nativeReachOf`): `none` if Lake cannot read its tables (`elfImports?`), else each symbol that it takes from
+another object and that is neither Lean's (`leanSymbolPrefixes`) nor in `nativeQuietSymbols`, and each library that it
+needs other than the C and C++ runtime's (`cRuntimeLibraries`).
+-/
+public def nativeOutside? (b : ByteArray) : Option (Array String × Array String) :=
+  (elfImports? b).map fun (undef, needed) =>
+    (undef.filter fun s => !(leanSymbolPrefixes.any (s.startsWith ·) || nativeQuietSymbols.contains s),
+     needed.filter (!cRuntimeLibraries.contains ·))
+
+/-- For each library that this Lake process judged (`nativeReach?`), by the SHA-256 of its bytes: what `nativeOutside?`
+found in them. -/
+builtin_initialize nativeOutsideMemo : IO.Ref (Array (String × Option (Array String × Array String))) ← IO.mkRef #[]
+
+/--
+Why the code of a library may reach the system past the compile's read record, if it may, from what `nativeOutside?`
+found in its bytes (`none`: they could not be read as an ELF file's): a symbol that it takes from outside Lean, or a
+library that it needs that is neither the toolchain's (`inToolchain`) nor another one that the compile loads (`handed`, by
+file name).
+-/
+public def nativeReachOf (outside? : Option (Array String × Array String)) (handed : Array String)
+    (inToolchain : String → Bool) : Option String :=
+  match outside? with
+  | none => some "Lake cannot read its dynamic section as a little-endian 64-bit ELF file's"
+  | some (symbols, needed) =>
+    match symbols[0]?, needed.find? fun n => !(handed.contains n || inToolchain n) with
+    | some s, _ => some s!"its code takes `{s}` from outside Lean, so it can reach the system past the read record"
+    | none, some n => some s!"it needs the library {n}, whose code can reach the system past the read record"
+    | none, none => none
+
+/--
+Whether the needed library `name` of a loaded library is the toolchain's: a file of that name in the toolchain's
+`lib/lean`, `libDir`. A name with a `/` never is: the loader takes it as a path (`libDir / name` would be that path
+itself when it is absolute), and the linker writes one when a library without `DT_SONAME` is linked by its path.
+-/
+public def neededInToolchain (libDir : FilePath) (name : String) : BaseIO Bool :=
+  if name.contains '/' then pure false else (libDir / name).pathExists
+
+/--
+Why the code of the library at `path`, which holds the bytes whose SHA-256 is `sha256`, may reach the system past the
+compile's read record, if it may (`nativeReachOf`); `handed` are the file names of the libraries that the same compile
+loads. `bytes` gives the library's bytes (`none` if they cannot be had: then it may). A Lake process reads a library once,
+and logs it (`lake build -v`) with the time that took. It remembers only what it found in bytes that it had: when they
+cannot be had (a fetch from the build service that failed), this compile's answer is that the library may reach the
+system, and the next compile that loads the library asks for its bytes again. With no `bytes` at all, the answer is
+what this process found before, and else none: the caller uses no answer to keep a module (`Module.compileSpec`).
+-/
+public def nativeReach? (path : FilePath) (sha256 : String) (bytes : Option (JobM (Option ByteArray)))
+    (handed : Array String) : JobM (Option String) := do
+  let memo? := (← nativeOutsideMemo.get).find? (·.1 == sha256)
+  let known? : Option (Option (Array String × Array String)) ← match memo?, bytes with
+    | some (_, o), _ => pure (some o)
+    | none, none => pure none
+    | none, some bytes => do
+      let t0 ← IO.monoNanosNow
+      let b? ← bytes
+      let o := b?.bind nativeOutside?
+      if b?.isSome then nativeOutsideMemo.modify (·.push (sha256, o))
+      let us := ((← IO.monoNanosNow) - t0) / 1000
+      let found := match b?, o with
+        | none, _ => "its bytes could not be had"
+        | some _, none => "not readable"
+        | some _, some (s, n) =>
+          s!"{s.size} symbols from outside Lean, {n.size} libraries besides the C and C++ runtime's"
+      logVerbose s!"{path}: Lake read the library's dynamic section ({(b?.map (·.size)).getD 0} bytes, {us} us): \
+        {found}"
+      pure (some o)
+  -- Nothing found before and no way to the bytes: no answer, and the caller keeps no module on it
+  let some outside? := known? | return none
+  let libDir := (← getLeanInstall).leanLibDir
+  let mut toolchain : Array String := #[]
+  for n in (outside?.map (·.2)).getD #[] do
+    if ← neededInToolchain libDir n then toolchain := toolchain.push n
+  return nativeReachOf outside? handed (toolchain.contains ·)
+
 /--
 What this build knows of the library at `path`, which the compile's read checks call `name`; each module's record is the
 one that the job that made or kept the module gave (`contribs`). `asLeft` says of the hash that the library's job gave
 whether the bytes that the build took for the compile's identity are the ones that the job left: whatever else changed
-since (another hard link of the file, or the same library made again) is no change.
+since (another hard link of the file, or the same library made again) is no change. `reach` says why the library's code
+may reach the system past the compile's read record (`nativeReach?`): asked last, only of a library with no other
+problem.
 -/
-public def nativeFact (contribs : Lean.NameMap Sha256) (path : FilePath) (name : String) (asLeft : Hash → Bool) :
-    JobM Usage.NativeFact := do
+public def nativeFact (contribs : Lean.NameMap Sha256) (path : FilePath) (name : String) (asLeft : Hash → Bool)
+    (reach : JobM (Option String) := pure none) : JobM Usage.NativeFact := do
   let natives ← ((← getBuildContext).usage.natives.atomically get : BaseIO _)
   let some o := natives.find? path.toString | return {path, name, problem? := some "no job of this build made it"}
   let lost? := o.modules.find? fun (m, _) => (contribs.find? m).isNone
@@ -2452,6 +2636,8 @@ public def nativeFact (contribs : Lean.NameMap Sha256) (path : FilePath) (name :
     let sysroot := (← getLeanInstall).sysroot
     for why in ← o.sources.mapM (leanCodeInC? · sysroot) do
       problem? := problem? <|> (← IO.wait why)
+  if problem?.isNone then
+    problem? ← reach
   return {
     path, name, problem?, changed := !asLeft o.hash
     modules := o.modules.filterMap fun (m, record) => (contribs.find? m).map (m, record, ·) }

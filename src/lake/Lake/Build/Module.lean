@@ -4202,6 +4202,27 @@ def Module.compileFlags (mod : Module) (presetup : ModulePreSetup) (srcArg : Str
   args ++ #["--setup", "setup.json", "--json"]
 
 /--
+The bytes of the library at `path` whose SHA-256 is `sha256`, the one of the compile's identity, for `nativeReach?`: the
+file's, or, when the file holds other bytes or none and the build service holds the library (`out?`, its service
+record), the ones fetched into a directory that is removed again. `none` if neither gives those bytes: then the library
+counts as one whose code may reach the system past the read record.
+-/
+def nativeLibBytes? (path : FilePath) (sha256 : Sha256) (out? : Option RemoteExec.RecordOutput) :
+    JobM (Option ByteArray) := do
+  if let .ok b ← (IO.FS.readBinFile path).toBaseIO then
+    if sha256Bytes b == sha256 then return some b
+  let some out := out? | return none
+  let some s ← remoteSession? | return none
+  let .ok dir ← IO.FS.createTempDir.toBaseIO | return none
+  let file := dir / "lib"
+  let mut bytes : Option ByteArray := none
+  if (← materializeFiles s (← remoteEpoch) #[(out.digest, file, false)]) matches .ok _ then
+    if let .ok b ← (IO.FS.readBinFile file).toBaseIO then
+      if sha256Bytes b == sha256 then bytes := some b
+  discard <| (IO.FS.removeDirAll dir).toBaseIO
+  return bytes
+
+/--
 The COMPILE.json of the compile of `mod` that `lake build` runs (`Module.buildLean`) with the setup `setup`: its source
 as `lean` is handed it and the source's bytes, its header's imports verbatim, its flags and environment, the plugins
 (each with the initializer `Lean.loadPlugin` runs) and shared libraries of the setup by digest in load order, the
@@ -4212,11 +4233,15 @@ them) has none, and the decision keeps nothing over it (`Lake.Usage.contribSourc
 read or lists no record that an entry names. Its runtime is this machine's (`tc`), or for a compile on the build
 service the runtime the build pinned for its compiles there (`pin?`, `ServiceRuntimePin`), which the compile requires,
 with the
-SHA-256 of the launcher that every such compile runs through (`CompileSpec.launcher?`).
+SHA-256 of the launcher that every such compile runs through (`CompileSpec.launcher?`). Only a spec with `judge` reads
+the libraries that the compile loads for the rule of `nativeReach?` (it may fetch one that only the build service holds):
+the decision that compares an entry (`Module.usageDecision`), the one place that uses the answer. Any other spec takes
+what this Lake process already found, and else no problem: such a spec either writes an entry, which a later decision
+judges again, or makes the identity, which holds no `NativeFact.problem?`.
 -/
 def Module.compileSpec (mod : Module) (presetup : ModulePreSetup) (setup : ModuleSetup) (tc : UsageToolchain)
     (digestInputs : Array (FilePath × String × RemoteExec.RecordOutput) := #[])
-    (pin? : Option ServiceRuntimePin := none) :
+    (pin? : Option ServiceRuntimePin := none) (judge : Bool := false) :
     JobM (Except String Lake.Usage.CompileSpec) := do
   let ctx ← getBuildContext
   let memo := ctx.usage.store.memo
@@ -4244,7 +4269,11 @@ def Module.compileSpec (mod : Module) (presetup : ModulePreSetup) (setup : Modul
     | .error e => return .error e.toString
   let contribs ← (ctx.usage.contribs.atomically get : BaseIO _)
   let cwd ← IO.currentDir
-  let natives ← (libs.zip digests).mapM fun (p, _, asLeft) => nativeFact contribs p (handedName cwd p) asLeft
+  let handed := libs.map fun p => p.fileName.getD ""
+  let natives ← (libs.zip digests).mapM fun (p, sha, asLeft) =>
+    let out? := (digestInputs.find? (·.1 == p)).map (·.2.2)
+    nativeFact contribs p (handedName cwd p) asLeft
+      (reach := nativeReach? p sha.hex (if judge then some (nativeLibBytes? p sha out?) else none) handed)
   let mut contribDigests := setup.importArts.foldl (init := {}) fun m n a =>
     match a.origin? != some .toolchain, contribs.find? n with
     | true, some d => m.insert n d
@@ -4337,12 +4366,12 @@ the request of the compile, which names it in `digestInputs`, make one identity.
 -/
 def Module.usageSpec (mod : Module) (presetup : ModulePreSetup) (setup : ModuleSetup)
     (digestInputs : Array (FilePath × String × RemoteExec.RecordOutput) := #[])
-    (pin? : Option ServiceRuntimePin := none) :
+    (pin? : Option ServiceRuntimePin := none) (judge : Bool := false) :
     JobM (Except String Lake.Usage.CompileSpec) := do
   match ← usageToolchain with
   | .ok tc =>
     let libs := (setup.plugins.map (·.path) ++ setup.dynlibs).filter fun lib => !digestInputs.any (·.1 == lib)
-    mod.compileSpec presetup setup tc (digestInputs ++ (← heldNativeLibs libs)) pin?
+    mod.compileSpec presetup setup tc (digestInputs ++ (← heldNativeLibs libs)) pin? judge
   | .error e => return .error e
 
 /--
@@ -4857,7 +4886,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
       return (none, .compile reason, {record with rule := some reason.rule}, {})
     return (none, verdict, record, {})
   let setup ← mkModuleSetup mod presetup
-  let spec ← match ← mod.usageSpec presetup setup (pin? := pin?) with
+  let spec ← match ← mod.usageSpec presetup setup (pin? := pin?) (judge := true) with
     | .ok spec => pure spec
     | .error e => return ← noIdentity e
   let heldFiles ← handedDecideFiles presetup pin?.isSome (heldDecideFiles (← heldSelections setup.importArts))
