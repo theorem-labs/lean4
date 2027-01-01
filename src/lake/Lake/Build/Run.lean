@@ -765,7 +765,8 @@ def checkpointIntervalMs : Nat := 60000
 /--
 Starts the build's checkpoint timer: a dedicated thread that runs `commitCheckpoint` every `checkpointIntervalMs` until
 the build's jobs have ended (`UsageContext.stopCheckpoints`), or the build's commit has ended, which it looks at every
-200 ms, so that it ends soon after the build. Its warnings wait for the build's end (`UsageContext.checkpointWarnings`).
+10 ms, so that the process's exit, which waits for this thread, does not wait for it: `settleBuild` runs the last
+checkpoint itself. Its warnings wait for the build's end (`UsageContext.checkpointWarnings`).
 -/
 def startCheckpoints (bctx : BuildContext) : BaseIO Unit := do
   bctx.usage.stopCheckpoints.set false
@@ -776,12 +777,12 @@ def startCheckpoints (bctx : BuildContext) : BaseIO Unit := do
   let running : BaseIO Bool := do
     return !(← bctx.usage.stopCheckpoints.get) && (← Internal.runningBuildId) == id?
   let loop : IO Unit := do
-    let mut waited := 0
+    -- The interval is measured on the monotonic clock: a sleep can end late on a loaded machine
+    let mut last ← IO.monoMsNow
     while ← running do
-      IO.sleep 200
-      waited := waited + 200
-      if waited ≥ checkpointIntervalMs then
-        waited := 0
+      IO.sleep 10
+      if (← IO.monoMsNow) - last ≥ checkpointIntervalMs then
+        last ← IO.monoMsNow
         if ← running then
           commitCheckpoint bctx warn
   discard <| IO.asTask loop (prio := .dedicated)
