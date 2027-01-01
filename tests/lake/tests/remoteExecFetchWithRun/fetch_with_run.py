@@ -11,6 +11,7 @@
     watch DIR FILE             until SIGTERM: the peak bytes and files of DIR/lake-re-run-files.* to FILE
     dirs DIR                   how many lake-re-run-files.* directories and .lock files DIR holds
     parked DIR                 the bytes and the number of the files that wait in those directories now
+    shared DIR                 the SHA-256 of each copy of an input that the session's calls share, by its bytes, sorted
     split REQUESTS LOG LOGDIR  each module's line in the parts service, parts and tail (`split`)
     spawn REQUESTS             the gaps between `rewrapper` starts, and how many were out at once (`spawn`)
 
@@ -205,8 +206,8 @@ def spawn(requests):
 
 def waiting(directory):
     """The bytes and the number of the files that wait in the session directories under `directory`: those right in
-    each, one for each file that came with a run. The calls in flight stage in directories of their own there
-    (`call*`), which are not counted."""
+    each, one for each file that came with a run. Not counted are the calls in flight, which stage in directories of
+    their own there (`call*`), and the copies of inputs that the calls share (`shared-*`, `Reclient.linkShared`)."""
     total = count = 0
     for entry in Path(directory).glob("lake-re-run-files.*"):
         try:
@@ -215,7 +216,7 @@ def waiting(directory):
             continue
         for f in files:
             try:
-                if f.is_file():
+                if f.is_file() and not f.name.startswith("shared-"):
                     total += f.stat().st_size
                     count += 1
             except OSError:
@@ -262,6 +263,10 @@ def main():
         print(sum(e.is_dir() for e in entries), sum(e.name.endswith(".lock") for e in entries))
     elif what == "parked":
         print(*waiting(args[0]))
+    elif what == "shared":
+        import hashlib
+        copies = Path(args[0]).glob("lake-re-run-files.*.tmp/shared-*")
+        print(*sorted(hashlib.sha256(f.read_bytes()).hexdigest() for f in copies))
     else:
         raise SystemExit(f"unknown command {what}")
     return 0

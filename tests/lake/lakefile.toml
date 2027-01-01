@@ -45,6 +45,13 @@ needs = ["Lake"]
 supportInterpreter = true
 
 [[lean_exe]]
+name = "sharedInput"
+root = "SharedInput"
+srcDir = "../../tests/lake/tests/remoteExecSharedInput"
+needs = ["Lake"]
+supportInterpreter = true
+
+[[lean_exe]]
 name = "outputParts"
 root = "OutputParts"
 srcDir = "../../tests/lake/tests/moduleOutputParts"

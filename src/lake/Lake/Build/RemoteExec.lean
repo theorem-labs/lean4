@@ -1311,11 +1311,12 @@ public structure RemoteLauncher where
   size : Nat
 
 /-- The launcher as a `run` request's input: executable, at `RemoteExec.launcherRel`, staged only if its bytes are still
-the ones whose SHA-256 the build read (`expectedDigest`), so the action runs the launcher the identity names. -/
+the ones whose SHA-256 the build read (`expectedDigest`), so the action runs the launcher the identity names. Each
+compile of the build has it (`shared`). -/
 public def RemoteLauncher.inputJson (l : RemoteLauncher) : Json :=
   Json.mkObj [("rel", Json.str RemoteExec.launcherRel), ("path", Json.str l.path.toString),
     ("executable", (true : Json)), ("expectedDigest", toJson ({hash := l.sha256.hex, size := l.size} :
-      RemoteExec.Digest))]
+      RemoteExec.Digest)), ("shared", (true : Json))]
 
 /--
 The runtime that this process requires of its module compiles on the service for one worker selector (the action's

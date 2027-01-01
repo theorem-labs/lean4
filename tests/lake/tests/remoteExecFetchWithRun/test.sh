@@ -268,13 +268,15 @@ stale_row() {
   pid=$!
   trap ': > "$W/sb.go"; wait "$pid" 2> /dev/null || true' EXIT
   await_marker "$W/sb.ready" "$pid"
-  # The first run of T.M5 brought files, and none of them waits while its second run is out
+  # The first run of T.M5 brought files, and none of them waits while its second run is out. The session's directory holds
+  # one other file, its copy of the launcher, which every compile stages
   test_cmd_eq 1 "$PYTHON" -c '
 import json, sys
 print(sum(1 for r in map(json.loads, open(sys.argv[1]))
           if r.get("answer") == "with-run" and r.get("target") == "T.M5" and r.get("files")))' "$W/stale.requests"
   test_cmd_eq '1 1' fwr dirs "$W/tmp"
   test_cmd_eq '0 0' fwr parked "$W/tmp"
+  test_cmd_eq "$(sha256sum "$W/reclient/lake-launch" | cut -c1-64)" fwr shared "$W/tmp"
   : > "$W/sb.go"
   wait "$pid" || status=$?
   # Both runs failed, so the build did; the module asked twice, and nothing of the session is left

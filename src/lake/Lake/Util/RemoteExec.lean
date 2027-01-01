@@ -503,7 +503,8 @@ def makeAction (cfg : ClientConfig) (data : Json) : Except String ReclientAction
     let body ← if let some d ← i.get? "digest" then
       pure (.digest d)
     else
-      pure (.file (FilePath.mk (← i.get "path")) (← i.get? "executable") (← i.get? "expectedDigest"))
+      pure (.file (FilePath.mk (← i.get "path")) (← i.get? "executable") (← i.get? "expectedDigest")
+        (← i.getD "shared" false))
     return {rel, body}
   let files ← (← o.getAs (Array JsonObject) "files").mapM fun i => do
     let content ← i.getAs String "contents"

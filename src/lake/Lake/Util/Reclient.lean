@@ -442,6 +442,8 @@ the machine knows which disk takes these calls fastest. gVisor reaches a pod's v
 behind each other: with a stand-in for the service, 3,421 modules that it had took 96 s on 8 processors with the
 directory on such a volume, and 52 s with it on the sandbox's own root file system. A file that came with a run then
 goes to the build folder by a copy, not a rename (`Reclient.placeFetched`).
+
+The directory also holds the inputs that many calls of the session stage, one copy of each (`Reclient.linkShared`).
 -/
 
 def runFilesPrefix : String := "lake-re-run-files."
@@ -741,7 +743,9 @@ def remoteName (name : String) : IO FilePath := do
   return path
 
 public inductive ReclientInputBody
+  /-- With `shared`, many calls of the session stage the same bytes, those of `expected?` (`Reclient.linkShared`). -/
   | file (path : FilePath) (executable? : Option Bool := none) (expected? : Option Digest := none)
+    (shared : Bool := false)
   | text (bytes : ByteArray) (executable : Bool)
   | digest (digest : Digest)
 
@@ -842,6 +846,28 @@ def outputDirs (a : ReclientAction) : Array String := Id.run do
       dirs := dirs.push dir
   return dirs
 
+/-- Gives the new path `dest` the bytes of `file`, which many calls of the session stage: a hard link to the session's
+own copy of them in `runFiles`, which the first call makes and checks against `digest`. Nothing writes to a staged
+input. `false` if there can be no link, as on a file system that has none: the call then makes its own copy. -/
+def Reclient.linkShared (r : Reclient) (file : FilePath) (digest : Digest) (executable : Bool) (dest : FilePath) :
+    IO Bool := do
+  let copy := r.runFiles / s!"shared-{digest.hash}-{executable}"
+  let link : BaseIO Bool := return (← (IO.FS.hardLink copy dest).toBaseIO) matches .ok _
+  IO.FS.createDirAll dest.parent.get!
+  if ← link then return true
+  let data ← IO.FS.readBinFile file
+  unless data.size == digest.size && (sha256Bytes data).hex == digest.hash do return false
+  let serial ← r.nextSerial.modifyGet fun n => (n, n + 1)
+  let pending := r.runFiles / s!"{serial}"
+  try
+    writeBinFileFlushed pending data
+    writeMode pending executable
+    IO.FS.rename pending copy
+  catch e =>
+    discard <| (removeFileIfExists pending).toBaseIO
+    throw e
+  link
+
 /-- One call of the action through the proxy in `proxy` (`Reclient.proxy`), staged in the new directory `temp`. -/
 def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : FilePath) : IO ReclientResult := do
   let pending := temp / "input"
@@ -886,14 +912,18 @@ def runStaged (r : Reclient) (proxy : FilePath) (a : ReclientAction) (temp : Fil
       | .text bytes executable =>
         physical := physical.push rel
         write bytes executable
-      | .file file executable? expected? =>
+      | .file file executable? expected? shared =>
         physical := physical.push rel
         let executable ← match executable? with
           | some v => pure v
           | none =>
             let mode ← Lean.ModuleUsage.fileMode file
             pure ((mode.getD 0 &&& 0x40) != 0)
-        write (← IO.FS.readBinFile file) executable expected?
+        let linked ← match expected? with
+          | some expected => if shared then r.linkShared file expected executable dest else pure false
+          | none => pure false
+        if linked then pure s!"{(expected?.map (·.hash)).getD ""} {executable}"
+        else write (← IO.FS.readBinFile file) executable expected?
     unless contents.isEmpty do seed := seed ++ s!"file {rel} {contents}\n"
   for (name, source) in a.inputAliases do
     if fileNames.contains name || a.blocks.any (·.has name) then
