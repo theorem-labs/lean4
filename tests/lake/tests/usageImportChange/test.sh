@@ -92,7 +92,8 @@ compiled() {  # NAME RULE
 bounded() {  # NAME: the last build stayed under both limits
   if [ ! -r /proc/self/status ]; then echo "SKIP: $1: no /proc: Lake's memory is not measured"
   elif [ "$SAMPLES" = 0 ] || [ "$PEAK" = 0 ]; then fail "$1: UNKNOWN: Lake's memory was never read"
-  elif [ -n "$STOPPED" ] || [ "$PEAK" -gt "$MAX_MIB" ]; then fail "$1: Lake held $PEAK MiB of its own, over $MAX_MIB"
+  elif [ "$PEAK" -gt "$MAX_MIB" ]; then fail "$1: Lake held $PEAK MiB of its own, over $MAX_MIB"
+  elif [ -n "$STOPPED" ]; then echo "NOTE: $1: Lake held $PEAK MiB of its own until it was $STOPPED"
   else ok "$1: Lake held $PEAK MiB of its own, at most $MAX_MIB"; fi
   if [ -n "$STOPPED" ] || [ "$SECS" -gt "$MAX_SECONDS" ]; then fail "$1: $SECS s, over $MAX_SECONDS"; else ok "$1: $SECS s"; fi
 }
