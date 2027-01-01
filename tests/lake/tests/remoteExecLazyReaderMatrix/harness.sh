@@ -134,13 +134,16 @@ source ./lib.sh
 #      LAKE_RESTORE_ARTIFACTS=true). `present`: success, the files fetched by digest, no run. `lost` (own blob lost):
 #      F5's message, and after (d) the recovery below, whose build without a cache entry sends T.B's action of today,
 #      exits 1, retires the record and names `lake build T.B`, which then compiles T.B on the service.
-#   F16 a trace that a Lake without this change, the lazy reader, wrote (`rel`: a tree built by PRE_LAZY_READER_LAKE,
-#      else the release Lake `$BUILD_DIR/bin/lake`) or that a restore from the Lake cache wrote (`rst`). Where no such
-#      Lake other than the tested one exists, as in the repository's CI (PRE_LAZY_READER_LAKE unset, `$BUILD_DIR/bin/lake`
-#      the tested Lake or one with the lazy reader), the `rel` cells print `REFERENCE NOT RUN` and do not fail; a
-#      PRE_LAZY_READER_LAKE that is not an executable, is the tested Lake or has the lazy reader fails them. The release
-#      before the tested one (C_SOURCE_REFERENCE_LAKE) is not this Lake where it has the lazy reader: its start leaves
-#      T.B's files at the service, not in the Lake cache. `present`: as F15's. `lost`: F5's message, and after (d) the
+#   F16 a trace that another Lake wrote (`rel`, the reference Lake) or that a restore from the Lake cache wrote (`rst`).
+#      A run takes one reference: PRE_LAZY_READER_LAKE, else C_SOURCE_REFERENCE_LAKE (the release before the tested
+#      one), else the release Lake `$BUILD_DIR/bin/lake`. It is of one of two kinds, and only a run with each covers
+#      both. Without the lazy reader, as PRE_LAZY_READER_LAKE must be, it leaves every output in the tree and, with
+#      lac-t, in the Lake cache. With it and the setting on, it leaves T.B's files at the service only: the recovery
+#      finds no entry, and the `--no-build` rows take the records of the `rst` cells with the same settings, whose
+#      start leaves the same. Where neither variable is set and `$BUILD_DIR/bin/lake` is missing, is the tested Lake,
+#      as in the repository's CI, or has the lazy reader, the `rel` cells print `REFERENCE NOT RUN` and do not fail; a
+#      named reference that is not an executable, is the tested Lake or is of the wrong kind fails them.
+#      `present`: as F15's. `lost`: F5's message, and after (d) the
 #      recovery below, whose build without a cache entry recovers alone with one run of T.B's action of today, the
 #      record's. The cell
 #      `env:F16:c1:rst.lost.lac-t.pac-u.changedentry` changes one byte of T.B's `.olean` entry, at the same size,
@@ -270,7 +273,7 @@ echo "slice ${SLICE:-1} of ${SLICES:-1}: $slice_cells of ${#CELL_IDS[@]} cells, 
   "start groups, ${loads[mine]} of $total weighed seconds"
 test_exp "$slice_cells" -gt 0
 # F16's `rel` start needs a Lake other than the tested one (`reference_lake`); where none exists, as in the repository's
-# CI, its cells are not run
+# CI, its cells are not run. A run takes one reference, and says which and of which kind.
 REF_NOT_RUN=()
 if why=$(no_reference_lake); then
   kept=()
@@ -279,6 +282,13 @@ if why=$(no_reference_lake); then
   done
   CELLS=(${kept[@]+"${kept[@]}"})
   if [ "${#REF_NOT_RUN[@]}" -gt 0 ]; then echo "REFERENCE NOT RUN: ${#REF_NOT_RUN[@]} F16 \`rel\` cells: $why"; fi
+elif [[ " ${CELLS[*]} " == *:F16:c[01]:rel.* ]]; then
+  ref_kind=without
+  if has_lazy_reader "$(named_reference)"; then ref_kind=with; fi
+  echo "REFERENCE: $(named_reference), a Lake $ref_kind the lazy reader, builds the F16 \`rel\` starts"
+  if [ -n "${PRE_LAZY_READER_LAKE:-}" ] && [ -n "${C_SOURCE_REFERENCE_LAKE:-}" ]; then
+    echo "REFERENCE NOT RUN: C_SOURCE_REFERENCE_LAKE: it builds the \`rel\` starts of a run without PRE_LAZY_READER_LAKE"
+  fi
 fi
 if [ "${#CELLS[@]}" = 0 ]; then
   echo "slice ${SLICE:-1}: no cell to run (MATRIX_CELLS ${MATRIX_CELLS:-unset})"

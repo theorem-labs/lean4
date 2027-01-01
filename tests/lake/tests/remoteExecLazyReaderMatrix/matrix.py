@@ -2012,11 +2012,39 @@ def recorded_no_build_outage(cell, record):
 
 
 
+def lazy_start_cell(cell):
+    """The cell whose record holds for the F16 `rel` cell CELL where the reference Lake has the lazy reader: the `rst`
+    cell of the same command and settings, whose start too leaves T.B's service record with no file of T.B in the tree
+    or, when the command runs, in the Lake cache."""
+    assert ':F16:' in cell and ':rel.' in cell, cell
+    return cell.replace(':rel.', ':rst.')
+
+
+def reference_selftest(baseline_file=Path(__file__).with_name('baseline.jsonl')):
+    """The control of `--lazy-reference`: each `rel` record has an `rst` record of the same settings, and the two differ
+    in exactly the cells named here, where c180a1e4 wrote the Lake cache, or restored T.B from it, after a start of a
+    Lake without the lazy reader: these cells fail when they are judged by the record of the other kind."""
+    names = json.loads(Path(baseline_file).with_name('baseline-names.json').read_text())['names']
+    recorded = {r['cell']: r for r in rows(baseline_file)}
+    cells = [c for c in recorded if ':F16:' in c and ':rel.' in c]
+    apart = {c for c in cells if baseline_diff(recorded[c], recorded[lazy_start_cell(c)], names, names)}
+    want = {f'{command}:F16:{cut}:rel.present.{lac}.pac-t' for command in ('setup-file-nobuild', 'pack-nobuild')
+            for cut in ('c0', 'c1') for lac in ('lac-u', 'lac-f')}
+    want |= {f'setup-file-nobuild:F16:c1:rel.lost.{c}' for c in ('lac-u.pac-t', 'lac-f.pac-t', 'lac-t.pac-u', 'lac-t.pac-t')}
+    want |= {f'{c}.rc' for c in want}
+    print(f'reference control: {len(cells)} `rel` records; the two kinds of reference differ in {len(apart)} of them')
+    if apart != want:
+        print(f'reference control: (wrong) only expected {sorted(want - apart)}, only found {sorted(apart - want)}')
+        sys.exit(1)
+
+
 def cmd_baseline(cell, baseline_file, status, out, requests, on_before, on_after, *opts):
     """A row against its record at c180a1e4: exit, error lines and the paths it writes; with `--full` (one module's file
     facet, which fetches in one order) also the fetched outputs among the writes, and the requests. `--names TREE`
     (repeated): the trees whose traces name the run's content hashes (`artifact_names`); the record's are named by
-    `baseline-names.json` beside BASELINE_FILE. Prints the record line to add when the file has none for CELL."""
+    `baseline-names.json` beside BASELINE_FILE. `--lazy-reference`: a Lake with the lazy reader built the start of the
+    F16 `rel` cell CELL, whose record is then `lazy_start_cell`'s. Prints the record line to add when the file has none
+    for CELL."""
     full = '--full' in opts
     names = artifact_names([opts[i + 1] for i, o in enumerate(opts) if o == '--names'])
     text = norm_text(Path(out).read_text(errors='replace'))
@@ -2038,9 +2066,12 @@ def cmd_baseline(cell, baseline_file, status, out, requests, on_before, on_after
     print('BASELINE ' + json.dumps(got, sort_keys=True))
     print('artifact names: ' + json.dumps(names, sort_keys=True))
     recorded = {r['cell']: r for r in rows(baseline_file)}
-    want = recorded.get(cell)
+    source = lazy_start_cell(cell) if '--lazy-reference' in opts else cell
+    if source != cell:
+        print(f'the reference Lake has the lazy reader: the record is that of {source}')
+    want = recorded.get(source)
     if want is None:
-        print(f'(a) no record at c180a1e4 of {cell} in {Path(baseline_file).name}')
+        print(f'(a) no record at c180a1e4 of {source} in {Path(baseline_file).name}')
         sys.exit(1)
     # A record of both settings has what only the setting on does in `on`; `--off` compares the run with the setting off
     want = {k: v for k, v in want.items() if k != 'on'} | ({} if '--off' in opts else want.get('on', {}))
@@ -2103,6 +2134,7 @@ def cmd_baseline_selftest():
     writes_selftest()
     f15_selftest()
     known_changes_selftest()
+    reference_selftest()
     want = {'exit': 1, 'errors': ['error: build failed'], 'writes': [
         'added .lake/cutoff-x86_64-pc-linux-gnu.tar.gz', 'added cache/artifacts/0123456789abcdef.olean',
         'added cache/artifacts/fedcba9876543210.ilean', 'added cache/outputs/cutoff/0123456789abcdef.json']}
