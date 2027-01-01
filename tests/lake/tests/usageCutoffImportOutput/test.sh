@@ -39,11 +39,17 @@
 #   precompiledctl  NO GAP  control: the generic extension of genericprint in the precompiled library
 #   heartbeats      KEPT    N prints `IO.getNumHeartbeats` (RedChannels-04): the edit gives M a `@[simp]` theorem N does
 #                           not read. The count starts at the end of the import, so it does not grow with what the
-#                           import allocated, and a fresh build prints what the kept N printed
+#                           import allocated, and a fresh build prints what the kept N printed. On some machines the
+#                           count of one source varies between compiles (CI's aarch64 runner, r27.10: 30767 in one
+#                           compile of state 0, 30811 in the fresh builds of both states), so the case builds 3 more
+#                           fresh samples of each state (`samples`): a kept N that replays state 0's own value is also
+#                           KEPT where a fresh value of state 0 is one of state 1, and GAP where none is
 : "${CASES=dbgtrace panic finalizeimport startsprint stopsprint panicstop finstart finstop genericprint initprint initchange stateread precompiled precompiledctl heartbeats}"
 here=$(cd "$(dirname "$0")" && pwd)
 
 required() { case "$1" in heartbeats) echo KEPT ;; *) echo "NO GAP" ;; esac; }
+# samples CASE: the fresh builds of each state that the harness adds to the one it always makes (see harness.sh)
+samples() { case "$1" in heartbeats) echo 3 ;; *) echo 0 ;; esac; }
 
 extract() {
   case "$1" in
