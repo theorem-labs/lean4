@@ -34,9 +34,10 @@ open Lean hiding SearchPath
 namespace Lake
 
 /-- The text of `setup` as Lake writes it for `lean --setup`, whose SHA-256 the compile's read record names
-(`ReadInputs.setupSha?`). -/
+(`ReadInputs.setupSha?`). It is compact, as `requestSetupText` writes a request's setup: `lean` reads it, and no
+person does. -/
 public def setupText (setup : ModuleSetup) : String :=
-  (toJson setup).pretty
+  (toJson setup).compress
 
 /-- Writes the setup to `path` (`setupText`), in place and flushed (`writeFileFlushed`), so that a write that fails
 (e.g., on a full disk) fails here. The directory of `path` must exist. -/
