@@ -163,9 +163,12 @@ Knobs, all through the environment:
   FAKE_INPUT_BARRIER  file prefix: mark <prefix>.ready before reading inputs, wait for <prefix>.go
   FAKE_INPUT_BARRIER_TARGET  if set, restrict the input barrier to this target
   FAKE_INPUT_BARRIER_AFTER  a count N: the first N runs that reach the input barrier pass it without waiting
+  FAKE_INPUT_BARRIER_SECONDS  how long a run waits at the input barrier before it fails with TIMEOUT
+                      (default 30)
   FAKE_ANSWER_BARRIER file prefix: mark <prefix>.ran after the action ran or its cached result was
                       found, then wait for <prefix>.answer before answering
   FAKE_ANSWER_BARRIER_TARGET  if set, restrict the answer barrier to this target
+  FAKE_ANSWER_BARRIER_SECONDS  as FAKE_INPUT_BARRIER_SECONDS, for the answer barrier
   FAKE_MODULE_INPUTS  comma-separated targets whose first input must be the path input
                       `src/<Target/Path>.lean`; answer INVALID otherwise, as the bridge does for a
                       declaration in its `config.json`
@@ -494,7 +497,7 @@ def wait_at_barrier(kind, mark, release, target):
         if arrival < skip: return
     open(prefix + "." + mark, "w").close()
     release_path = prefix + "." + release
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + float(os.environ.get(var + "_SECONDS") or 30)
     while not os.path.exists(release_path):
         if time.monotonic() >= deadline:
             raise Err("TIMEOUT", f"test {kind} barrier was not released")

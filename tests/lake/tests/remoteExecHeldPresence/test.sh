@@ -118,18 +118,20 @@ seed() {
 is_kept() { [ "$(usage_decision "$1" "$2" verdict)" = keep ]; }
 
 # held_build LABEL TARGET...: starts the build of the chain and the targets with each presence action held before it
-# reads its inputs, and waits until the last module of the chain is handed out. No action has an answer then.
+# reads its inputs, and waits until the last module of the chain is handed out. No action has an answer then. The
+# stand-in gives up a held action after HOLD_SECONDS (30 unless the row sets it)
 held_build() {
   local label=$1
   printf '#!/bin/sh\necho $$ > %q\nexec %q "$@"\n' "$W/$label.pid" "$LAKE" > "$W/$label-lake"
   chmod +x "$W/$label-lake"
   LAKE="$W/$label-lake" FAKE_INPUT_BARRIER="$W/$label" FAKE_INPUT_BARRIER_TARGET=$PRESENCE \
+    FAKE_INPUT_BARRIER_SECONDS="${HOLD_SECONDS:-30}" \
     remote_build "$label" "$tree" -v "$LAST:elabArts" "${@:2}" &
   building=$!
   await_marker "$W/$label.ready" "$building"
   await_marker "$building" "$label" is_kept "$(decisions "$label")" "$LAST"
   test_exp ! -e "$W/$label.go"
-  # The stand-in gives up a held action after 30 s: an answer that is here already means the module waited for it
+  # The stand-in gives up a held action after HOLD_SECONDS: an answer here already means the module waited for it
   test_cmd_eq 0 answers "$label"
 }
 answers() {
@@ -589,6 +591,10 @@ row_pack() {
 
 row_toolchain() {
   local status=0 tc=$W/tc probe=lib/lean/Lake/ReadProbe.olean
+  # The toolchain changes while the action is held. On a loaded CI runner the steps from the hold to the check of the
+  # answers (setfile.py and `--verify-toolchain` read the whole copy) took more than 30 s, and the hold's TIMEOUT was
+  # there first as an answer
+  local HOLD_SECONDS=600
   # A copy, not hard links, as in toolchainTrace; the service keeps the toolchain it has
   cp -a "$LAKE_REMOTE_EXEC_SYSROOT" "$tc"
   "$PYTHON" "$HERE/../toolchainTrace/setfile.py" "$tc" "$probe" first
