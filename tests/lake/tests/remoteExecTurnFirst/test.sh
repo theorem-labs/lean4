@@ -15,9 +15,11 @@
 #            runs again with a request of its own (`remakeLost`). Then T.C's request goes out again, with the same
 #            action as the first time. A job that kept its turn after its first send would wait for itself.
 #   lostmod  as `lost` with `module` files: T.C's import of T.B goes as a block of T.B's files (`digestInputs`), each by the
-#            digest of T.B's output; every request of T.C names T.B's .olean and at least one more of its files so, and
-#            no file of T.B by another digest. After the loss T.B's producer runs again, then T.C's request goes out
-#            again with the same action. The Lake prints no line about the loss.
+#            digest of T.B's output. T.B's trace names .olean, .olean.server and .olean.private at the service, and a
+#            `public import` from a command-line compile loads only the .olean (`ImportArtifacts.oleanParts`,
+#            `importModulesCore`): every request of T.C names T.B's .olean so, and no other file of T.B. After the loss
+#            T.B's producer runs again, then T.C's request goes out again with the same action. The Lake prints no line
+#            about the loss.
 #   lostmodctl  the control: the same with nothing lost. One request of T.C, with the same block, and no run of T.B.
 # A build that waits for itself is killed after 300 s, and its row says `hang`.
 source ../common.sh
@@ -128,15 +130,19 @@ module_chain() {
   printf 'module\npublic import T.A\n/-! A user of `a`. -/\npublic def b : Nat := a + 1\n' > "$1/T/B.lean"
   printf 'module\npublic import T.B\n/-! A client of `B`. -/\npublic def c : Nat := b + a\n' > "$1/T/C.lean"
 }
-# block_parts LABEL TREE: for each request of T.C in the build LABEL, in order: `ok` when it names T.B's .olean and at
-# least one more file of T.B by the digest of T.B's output in TREE's trace, and no file of T.B by another digest; else
-# what it names. The files that it names so go to stderr.
+# block_parts LABEL TREE: for each request of T.C in the build LABEL, in order: `ok` when it names T.B's .olean by the
+# digest of T.B's output in TREE's trace and no other file of T.B; else what it names. `noparts` when that trace does not
+# name T.B's .olean.server and .olean.private, the parts that the import leaves out. The files go to stderr.
 block_parts() {
   "$PYTHON" - "$W/$1.requests" "$2/$OUT/B.trace" <<'PY'
 import json, os, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()] if os.path.exists(sys.argv[1]) else []
 outs = json.load(open(sys.argv[2]))['remote']['outputs']
 want = {f"lib/cutoff/T/B.{ext}": o['digest'] for ext, o in outs.items()}
+print(f"T.B's parts at the service: {sorted(outs)}", file=sys.stderr)
+if not {'olean.server', 'olean.private'} <= outs.keys():
+    print('noparts')
+    sys.exit(0)
 res = []
 for r in sorted((r for r in rows if r.get('method') == 'run'), key=lambda r: r['t']):
     p = r['params']
@@ -145,7 +151,7 @@ for r in sorted((r for r in rows if r.get('method') == 'run'), key=lambda r: r['
     same = sorted(k.split('T/B.', 1)[1] for k, v in got.items() if want.get(k) == v and v)
     other = sorted(k.split('T/B.', 1)[1] for k, v in got.items() if want.get(k) != v or not v)
     print(f"T.C request {len(res) + 1}: T.B files by the output's digest: {same}; otherwise: {other}", file=sys.stderr)
-    res.append('ok' if 'olean' in same and len(same) >= 2 and not other else f"{'+'.join(same)}!{'+'.join(other)}")
+    res.append('ok' if same == ['olean'] and not other else f"{'+'.join(same)}!{'+'.join(other)}")
 print(','.join(res) or 'none')
 PY
 }
