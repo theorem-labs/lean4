@@ -448,13 +448,50 @@ builtin_initialize programMemo : IdentityMemo (String × Bool) ← IO.mkRef {}
 
 builtin_initialize libraryMemo : IdentityMemo String ← IO.mkRef {}
 
-/-- The shared libraries the program `file` loads, as the dynamic loader resolves them with a native action's
-environment (`nativeSpawnArgs`): the loader's own listing (`LD_TRACE_LOADED_OBJECTS=1`, which runs no `main`), each
-as the path it resolves to, or the listing line itself for one it cannot find. None for a program that is no dynamic
-executable, which the listing runs: with `timeLimited`, one that reaches `ccLookupTimeLimitMs` fails
-(`outputWithin`). -/
+/--
+Whether the ELF file whose first bytes are `b` is a dynamic program: one whose program headers name an interpreter
+(`PT_INTERP`), the dynamic loader that the kernel starts to load the program and the shared libraries it needs. An ELF
+file whose program headers do not lie in `b` counts as one. A static program (a static PIE too, which has `PT_DYNAMIC`
+and no interpreter), a shared library that names no interpreter, and a file that is no ELF file are none.
+-/
+def isElfDynamicProgram (b : ByteArray) : Bool := Id.run do
+  unless b.size ≥ 52 && b.get! 0 == 0x7f && b.get! 1 == 0x45 && b.get! 2 == 0x4c && b.get! 3 == 0x46 do
+    return false
+  -- 64-bit (`ELFCLASS64`) or 32-bit; big-endian (`ELFDATA2MSB`) or little-endian
+  let wide := b.get! 4 == 2
+  let big := b.get! 5 == 2
+  let u (i n : Nat) : Option Nat :=
+    if i + n ≤ b.size then
+      some <| (List.range n).foldl (init := 0) fun v k => v * 256 + (b.get! (i + (if big then k else n - 1 - k))).toNat
+    else none
+  let heads := if wide then (u 0x20 8, u 0x36 2, u 0x38 2) else (u 0x1c 4, u 0x2a 2, u 0x2c 2)
+  let (some phoff, some phentsize, some phnum) := heads | return true
+  for i in [0:phnum] do
+    let some ptype := u (phoff + i * phentsize) 4 | return true
+    if ptype == 3 then return true
+  return false
+
+/--
+The shared libraries the program `file` loads, as the dynamic loader resolves them with a native action's environment
+(`nativeSpawnArgs`): the loader's own listing (`LD_TRACE_LOADED_OBJECTS=1`, which runs no `main`), each as the path it
+resolves to, or what the listing says of one it cannot find (`not found`). The listing of a dynamic program
+(`isElfDynamicProgram`) names its loader at least. So for one, a listing that cannot run, fails or names no library is
+no listing, as a loader that does not read the variable gives (it runs the program): Lake cannot identify the program,
+and fails. For any other file, such a listing gives no library: a static program, a shared library, a script (whose
+listing is its interpreter's), and every program of macOS and Windows, whose loaders read no such variable, so that the
+listing runs the program. With `timeLimited`, a listing that reaches `ccLookupTimeLimitMs` fails (`outputWithin`).
+-/
 def loadedLibraries (file : FilePath) (timeLimited : Bool) : ExceptT String BaseIO (Array String) := do
   let var := "LD_TRACE_LOADED_OBJECTS"
+  let head? ← (do (← IO.FS.Handle.mk file .read).read 65536 : IO ByteArray).toBaseIO
+  let dynamic := match head? with
+    | .ok head => isElfDynamicProgram head
+    | .error _ => false
+  -- what a listing that names no library gives
+  let unlisted (why : String) : ExceptT String BaseIO (Array String) := do
+    if dynamic then
+      throw s!"cannot list the libraries that '{file}' loads: it names a dynamic loader (PT_INTERP), and {why}"
+    return #[]
   let out ← if timeLimited then
       let spawnArgs ← if Platform.isWindows then
           nativeSpawnArgs {cmd := file.toString, args := #[], stdin := .null} #[(var, some "1")]
@@ -468,9 +505,11 @@ def loadedLibraries (file : FilePath) (timeLimited : Bool) : ExceptT String Base
       | .error e => throw s!"failed to list the libraries that '{file}' loads: {e}"
     else
       let spawnArgs ← nativeSpawnArgs {cmd := file.toString, args := #[], stdin := .null} #[(var, some "1")]
-      let .ok out ← (withBuildSlot (outputProc spawnArgs)).toBaseIO | return #[]
-      pure out
-  if out.exitCode != 0 then return #[]
+      match ← (withBuildSlot (outputProc spawnArgs)).toBaseIO with
+      | .ok out => pure out
+      | .error e => return (← unlisted s!"the listing ({var}=1) could not run: {e}")
+  if out.exitCode != 0 then
+    return (← unlisted s!"the listing ({var}=1) exited with code {out.exitCode}")
   let mut libs := #[]
   for line in out.stdout.splitOn "\n" do
     let l := line.trimAscii.copy
@@ -478,6 +517,8 @@ def loadedLibraries (file : FilePath) (timeLimited : Bool) : ExceptT String Base
     match l.splitOn " => " with
     | [_, rest] => libs := libs.push ((rest.splitOn " (").headD rest)
     | _ => if l.startsWith "/" then libs := libs.push ((l.splitOn " (").headD l)
+  if libs.isEmpty then
+    return (← unlisted s!"the listing ({var}=1) named no library, as from a loader that does not read the variable")
   return libs
 
 /-- The interpreter that a script's first line (`#!`) names, if the file at `file` is a script. -/

@@ -86,6 +86,39 @@ for mode in bare unset; do
   )
 done
 
+# A machine-code compiler whose dynamic loader lists no library: the loader's listing (`LD_TRACE_LOADED_OBJECTS`, which
+# glibc's loader reads and another loader need not) is how its identity holds the libraries it loads, so Lake cannot
+# identify it, and the build fails, naming why. The compiler names `ld-nolist` as its loader (`PT_INTERP`), which lists
+# nothing and else runs the system's `cc`. The control: the same compiler compiles a file when Lake does not run it.
+echo "--- compiler: a loader that lists no library"
+case "$(uname -s)/$(uname -m)" in
+  Linux/x86_64 | Linux/aarch64)
+    d="$W/nolist"; mkdir -p "$d/bin"
+    "$SYS_CC" -O1 -nostdlib -static -fno-pie -no-pie -fno-stack-protector -DTARGET="\"$SYS_CC\"" \
+      -o "$d/bin/ld-nolist" "$W/../ld-nolist.c"
+    printf 'int main(void) { return 0; }\n' |
+      "$SYS_CC" -x c -fPIE -pie -Wl,--dynamic-linker="$d/bin/ld-nolist" -o "$d/bin/cc" -
+    printf 'int f(void) { return 1; }\n' > "$d/f.c"
+    "$d/bin/cc" -c "$d/f.c" -o "$d/f.o" ||
+      { echo "FAILURE: the compiler with the loader ld-nolist does not compile"; exit 1; }
+    test_exp -s "$d/f.o"
+    cp -r "$W/t" "$d/t" && rm -rf "$d/t/.lake"
+    (
+      cd "$d/t"
+      export LEAN_CC="$d/bin/cc"
+      "$LAKE" build -v > nolist.out 2>&1 && rc=0 || rc=$?
+      cat nolist.out
+      if [ "$rc" = 0 ]; then
+        echo "FAILURE: the build identified a dynamic compiler whose loader lists no library"
+        exit 1
+      fi
+      match_text "cannot list the libraries that" nolist.out
+      match_text "names a dynamic loader (PT_INTERP)" nolist.out
+    )
+    ;;
+  *) echo "SKIPPED row nolist: ld-nolist is a loader of Linux on x86-64 or AArch64" ;;
+esac
+
 # A script as the compiler: it runs its child, a script that runs the system's `cc`. The child's change adds a byte to
 # each object, which no output of the script shows, so only a build of every native step on every build is right.
 echo "--- compiler: a script"
