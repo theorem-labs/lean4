@@ -5580,6 +5580,9 @@ def Module.noteGatherStop (mod : Module) (presetup : ModulePreSetup) (now : Buil
   let stop ← mod.gatherStop presetup now
   g.stops.modify (·.push stop)
 
+-- The compiler needs between 150000 and 200000 heartbeats for this one function (r27.10's LCNF passes), close to the
+-- default limit of 200000; its own limit leaves room for the next change. Nothing changes at run time.
+set_option maxHeartbeats 400000 in
 /--
 Compiles the module. `setup?` is its `ModuleSetup` if the caller already computed it; otherwise it is computed here.
 
