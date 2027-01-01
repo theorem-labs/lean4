@@ -18,8 +18,8 @@ source ../common.sh
 #              `toolchain-unverified`; the same after `bin/lean` is replaced with `cp -p` of itself with one byte changed
 #   lakefiles  a copy of the toolchain with a file of Lake that its manifest does not list, a planted `.olean` in
 #              `lib/lean/Lake` or one whose line was taken out: `lean --verify-toolchain` passes, and Lake refuses the
-#              copy (`toolchain-unverified`, naming the file) and reuses nothing; a record of the toolchain's own build
-#              (`Planted.trace`), which the manifest leaves out by rule, refuses nothing
+#              copy (`toolchain-unverified`, naming the file) and reuses nothing; records of the toolchain's own build
+#              (`Planted.trace`, `Planted.reads.json`), which the manifest leaves out by rule, refuse nothing
 #   pack       an update of Lake alone, as it is installed: an archive of Lake's files with the manifest of the
 #              toolchain they come from, laid over a release with an older Lake and no launcher, in its folder
 #              (`over`) or in a new one that then gets the release's other files (`beside`): Lake refuses neither, and
@@ -350,10 +350,12 @@ lakefiles_verify() {
     fail "$1: UNKNOWN: lean --verify-toolchain refuses the copy itself: $(head -n 2 "$WORK/$1.verify")"
 }
 printf 'x' > "$TL/lib/lean/Lake/Planted.trace"
+printf '{}' > "$TL/lib/lean/Lake/Planted.reads.json"
 lakefiles_verify lf1
-build "$TL" "$WORK/lf" "$WORK/lf-cache" lf1 || fail "lakefiles: the build beside Planted.trace failed"
-if out=$(reused lf1); then echo "EXPECT ok: lf1: with Planted.trace the build reuses a module: $(head -n 1 <<<"$out")"
-else fail "lakefiles: with Planted.trace, which the manifest leaves out by rule, nothing is reused"; fi
+build "$TL" "$WORK/lf" "$WORK/lf-cache" lf1 || fail "lakefiles: the build beside the two planted records failed"
+if out=$(reused lf1); then
+  echo "EXPECT ok: lf1: with Planted.trace and Planted.reads.json the build reuses a module: $(head -n 1 <<<"$out")"
+else fail "lakefiles: with the two planted records, which the manifest leaves out by rule, nothing is reused"; fi
 cp "$TL/lib/lean/Lake/Version.olean" "$TL/lib/lean/Lake/Planted.olean"
 lakefiles_verify lf2
 rm -rf "$WORK/lf/.lake/build"

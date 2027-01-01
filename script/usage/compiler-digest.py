@@ -72,8 +72,9 @@ OLEAN_HEADER_SIZE = 88
 # `libexec`: the programs a bundled C compiler runs in turn (a `gcc`'s `cc1`, `collect2`, `lto1`), which Lake's native
 # traces bind by these lines (`Lake.nativeCompileFile`)
 TOP_DIRS = ("bin", "lib", "libexec", "include", "share")
-# `install(DIRECTORY lib/ ... PATTERN ... EXCLUDE)` in src/CMakeLists.txt, which match a file's or directory's name
-LIB_EXCLUDED = re.compile(r"^(temp|.*\.(export|hash|trace|rsp|filelist|usage))$")
+# `install(DIRECTORY lib/ ... PATTERN ... EXCLUDE)` in src/CMakeLists.txt, which match a file's or directory's name: the
+# records of the toolchain's own build, which the stamp (step 3) makes describe other bytes (Lake's `buildOnlyName` too)
+LIB_EXCLUDED = re.compile(r"^(temp|.*\.(export|hash|trace|rsp|filelist|usage|reads\.json))$")
 CORE_OUTPUT = re.compile(r"^lib/lean/(Init|Std|Lean)(/[^/]+)*\.(olean|olean\.server|olean\.private|ir|ir\.sig)$")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")

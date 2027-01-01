@@ -131,9 +131,12 @@ public def Admission.ofStart (start : Except (FilePath × String) Lean.Toolchain
       if p.endsWith ".qcontrib" then (pin.manifest.exact? p).elim m (m.insert · p) else m
 
 /-- Whether the toolchain's manifest leaves out a file or directory named `name` under `lib` by rule: a record of the
-toolchain's own build, which no install has (`LIB_EXCLUDED` of script/usage/compiler-digest.py). -/
+toolchain's own build, which no install has (`LIB_EXCLUDED` of script/usage/compiler-digest.py, and the install rule of
+src/CMakeLists.txt): Lake's `.hash` of a file, a trace, or a Lake module's read record (`.reads.json`), which describe
+the bytes before the build stamped the compiler digest into them. -/
 def buildOnlyName (name : String) : Bool :=
-  name == "temp" || #[".export", ".hash", ".trace", ".rsp", ".filelist", ".usage"].any (name.endsWith ·)
+  name == "temp" ||
+    #[".export", ".hash", ".trace", ".rsp", ".filelist", ".usage", ".reads.json"].any (name.endsWith ·)
 
 /-- A file under the directory `dir` of the toolchain at `root` that its manifest `m` does not list, or `none`. In `dir`
 itself only the names that `take` accepts count; under its directories, all. A directory that is not there has none, so

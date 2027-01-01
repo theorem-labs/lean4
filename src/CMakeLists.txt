@@ -1327,6 +1327,10 @@ if(USE_LAKE_CACHE)
   )
 endif()
 
+# No install has the records of the toolchain's own build. The compiler digest's stamp (script/usage/compiler-digest.py,
+# step 3) changes the bytes after Lake wrote them, so Lake's `.hash` of each file, its traces and each Lake module's
+# read record (`.reads.json`) then describe other bytes, and no user of the toolchain reads them. The same names:
+# `LIB_EXCLUDED` of compiler-digest.py (the manifest) and `buildOnlyName` of src/lake/Lake/Build/Usage/Store.lean.
 install(
   DIRECTORY "${CMAKE_BINARY_DIR}/lib/"
   DESTINATION lib
@@ -1337,6 +1341,7 @@ install(
   PATTERN "*.rsp" EXCLUDE
   PATTERN "*.filelist" EXCLUDE
   PATTERN "*.usage" EXCLUDE
+  PATTERN "*.reads.json" EXCLUDE
   PATTERN "compiler-digest.verified" EXCLUDE
 )
 
