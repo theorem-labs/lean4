@@ -99,8 +99,13 @@ private def unknownRow : FetchM (Job Unit) := withRegisterJob "unknown import ro
     error "the request did not retain just the workspace import of the two test rows"
   let inputs ← requireOk (request.getObjValAs? (Array Json) "inputs")
   let rels ← inputs.mapM fun input => requireOk (input.getObjValAs? String "rel")
-  unless rels.contains "lib/importrows/P/A.olean" && !request.compress.contains "unknown-row" do
-    error "the request did not stage the known import alone"
+  -- An import that the service holds by digest comes as a block of the client's input lines (`digestInputs`)
+  let blocks ← requireOk ((Lake.JsonObject.fromJson? request).bind Lake.RemoteExec.inputBlocks)
+  let rels := rels ++ blocks.flatMap fun b => b.files.map (·.1)
+  unless rels.contains "lib/importrows/P/A.olean" do
+    error s!"the request did not stage the known import: {rels}"
+  if request.compress.contains "unknown-row" then
+    error "the request named the unknown row"
 
 private def selectService (mod : Lake.Module) (s : RemoteSession) : JobM Unit := do
   match ← mod.serviceFor s with
