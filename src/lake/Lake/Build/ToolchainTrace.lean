@@ -23,7 +23,8 @@ every importer takes them with the rest of its imports' traces, transitively.
 
 A native compile or link reads other files of the toolchain that the stamp does not cover either: the headers, and in a
 toolchain that bundles them, the C compiler, linker and archiver and the libraries they load (`lib/libLLVM*`), the C
-runtime's objects and libraries, and the libraries of `lib/lean` that Lean's link flags name. So the trace of each holds
+runtime's objects and libraries, and the libraries of `lib/lean` that Lean's link flags name. A link also reads Lake's
+own libraries (`lakeLibraryFile`), which no compile reads. So the trace of each holds
 `ToolchainTraces.nativeCompile` or `ToolchainTraces.nativeLink`, the exact SHA-256 of each such file. So does a
 postponed code generation, which runs `leanir`: its trace holds `ToolchainTraces.leanir`, the exact SHA-256 of the files
 of `leanir` (`leanirFile`). Every trace takes the manifest's lines: the build's admission checks every listed file
@@ -49,14 +50,30 @@ def leanPrograms : Array String :=
   #["cadical", "lake", "lean", "leanc", "leanchecker", "leanexport", "leanir", "leanmake", "leantar"]
 
 /--
+Whether the toolchain file `rel` is a library of Lake's own code outside `lib/lean/`: a file of `lib/` or `bin/` whose
+name starts with `libLake`, such as `lib/libLake_shared.so`, the copy of `lib/lean/libLake_shared.so` that `bin/lake`
+loads, or `bin/libLake_shared.dll` on Windows. No C compiler runs or loads it, and no compile reads it; a link with
+Lean's flags can (`-lLake_shared`, `-lLake`).
+-/
+def lakeLibraryFile (rel : String) : Bool :=
+  match rel.dropPrefix? "lib/" <|> rel.dropPrefix? "bin/" with
+  | some name =>
+    let name := name.copy
+    !name.contains '/' && name.startsWith "libLake"
+  | none => false
+
+/--
 Whether the toolchain file `rel` (a path of the manifest) is part of the native-tool bundle that a native compile of a
 Lean C file can run or read: a header (`include/`), a program of `bin/` but Lean's own (`leanPrograms`), which leaves
 the bundled C compiler, linker and archiver, a file of `libexec/` (the programs those run in turn, such as a bundled
 `gcc`'s `cc1`, `collect2` and `lto1`), or a file of `lib/` outside `lib/lean/`: the libraries those programs load, the
-compiler's resource directory, and the C runtime's objects and libraries.
+compiler's resource directory, and the C runtime's objects and libraries. Lake's own libraries are not part of it
+(`lakeLibraryFile`): so an update of Lake alone compiles no C file again, and a link, which can read them, still links
+again (`nativeLinkFile`).
 -/
 public def nativeCompileFile (rel : String) : Bool :=
-  if rel.startsWith "include/" || rel.startsWith "libexec/" then true
+  if lakeLibraryFile rel then false
+  else if rel.startsWith "include/" || rel.startsWith "libexec/" then true
   else if rel.startsWith "lib/" then !rel.startsWith "lib/lean/"
   else match rel.dropPrefix? "bin/" with
     | some name =>
@@ -69,9 +86,10 @@ def isSharedLibName (name : String) : Bool :=
   name.endsWith ".so" || (name.splitOn ".so.").length > 1 || name.endsWith ".dylib" || name.endsWith ".dll"
 
 /-- Whether a native link with Lean's flags can read the toolchain file `rel`: what a native compile can
-(`nativeCompileFile`), and a library of `lib/lean` (static, or shared), which the flags name. -/
+(`nativeCompileFile`), Lake's own libraries outside `lib/lean/` (`lakeLibraryFile`), and a library of `lib/lean`
+(static, or shared), which the flags name. -/
 public def nativeLinkFile (rel : String) : Bool :=
-  if nativeCompileFile rel then true
+  if nativeCompileFile rel || lakeLibraryFile rel then true
   else match rel.dropPrefix? "lib/lean/" with
     | some name =>
       let name := name.copy

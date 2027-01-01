@@ -492,8 +492,8 @@ public structure ToolchainTraces where
   /-- The files that a native compile of a Lean C file can read (`Lake.nativeCompileFile`): the toolchain's headers,
   and its bundled C compiler, linker and archiver with the files they load. Every such compile's trace holds it. -/
   nativeCompile : BuildTrace
-  /-- The files that a native link with Lean's flags can read (`Lake.nativeLinkFile`): those of `nativeCompile`, and
-  the libraries of `lib/lean` that the flags name. Every such link's trace holds it. -/
+  /-- The files that a native link with Lean's flags can read (`Lake.nativeLinkFile`): those of `nativeCompile`, Lake's
+  own libraries, and the libraries of `lib/lean` that the flags name. Every such link's trace holds it. -/
   nativeLink : BuildTrace
   /-- The files of `leanir` outside the compiler's identity (`Lake.leanirFile`): `bin/leanir`, the `LeanIR` modules'
   parts and library, and the toolchain's shared libraries it loads. The trace of every module whose code generation is
