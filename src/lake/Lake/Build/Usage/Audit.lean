@@ -577,13 +577,17 @@ identity does not hold) observed, under `wsDir`, the staged workspace, so that t
 path is read once and every check is made on that read (`ReadCheck.checkRead`), and what was read is what is staged. A
 workspace object (`ws:`) is staged at its path in the workspace: a file's bytes, a directory (whose observed listing is
 made in the copy at the end, `stageListings`), and an object observed absent is absent from the copy. A toolchain
-file (`tc:`) is checked and not staged: the compile reads the admitted toolchain. Any other observation, or another
-kind of object, cannot be frozen. An error, the module stale, when a check does not hold or the object cannot be
-frozen.
+file (`tc:`), and a file of the build service's image (every check of the path expects `image:<hex>`), is checked and
+not staged: the compile reads the admitted toolchain, and a check of an image holds only where a compile would run on
+that image (`ReadCheck.byPlace?`). Any other observation, or another kind of object, cannot be frozen. An error, the
+module stale, when a check does not hold or the object cannot be frozen.
 -/
 def stageObserved (roots : ReadRoots) (wsDir : FilePath) (cs : Array ReadCheck) : IO (Except String Unit) := do
   let some c := cs[0]? | return .ok ()
-  if c.path.startsWith "tc:" then
+  -- A toolchain file, and a file of the build service's image (`expect` `image:<hex>`, whose path is the image's and
+  -- no path here): checked, and not staged. The compile reads the admitted toolchain; a check of an image holds only
+  -- where a compile would run on that image (`ReadCheck.byPlace?`), and the module is stale where it would not.
+  if c.path.startsWith "tc:" || cs.all (·.expect.startsWith "image:") then
     return match ← ReadCheck.checkRead roots cs with
       | .ok _ => .ok ()
       | .error (c, what) => .error s!"the toolchain file {c.path} its compile observed {what}"
@@ -1122,7 +1126,12 @@ def BoundPick.sentFiles (b : BoundPick) (store : Store) (service : ServiceCompil
   for cs in checksByPath b.checks do
     let some c := cs[0]? | continue
     let inWorkspace := c.path.startsWith "ws:"
-    unless inWorkspace || c.path.startsWith "tc:" do
+    -- A check of a file of the build service's image (`expect` `image:<hex>`) carries the path that file has in the
+    -- image, which is no path of this machine and under no root of this workspace. Its place decides it
+    -- (`ReadCheck.byPlace?`, through `ReadCheck.checkRead` below): it holds on the keep's own image and makes the
+    -- module stale on any other, and no request sends such a file, as none sends a toolchain file.
+    let ofImage := cs.all (·.expect.startsWith "image:")
+    unless inWorkspace || c.path.startsWith "tc:" || ofImage do
       return nc s!"its compile observed {c.path}, outside the workspace and the toolchain: no request sends it"
     match ← ReadCheck.checkRead roots cs (bytes := inWorkspace) with
     | .error (c, what) => return stale s!"{c.path}, which its compile observed, {what}"
@@ -1478,7 +1487,13 @@ public structure SampleCounts where
   /-- The modules whose first fresh compile differs from their keep's entry, with no two more to say what the difference is. -/
   unconfirmed : Array Name := #[]
   notComparable : Nat
+  /-- Each module that was not comparable, with why (`SampleOutcome.notComparable`): the `--json` report's reason,
+  which the summary line does not hold. -/
+  notComparableModules : Array (Name × String) := #[]
   stale : Nat := 0
+  /-- Each stale module, with why (`SampleOutcome.stale`): an input of the compile its keep was decided on changed or
+  is gone, and which one. -/
+  staleModules : Array (Name × String) := #[]
   interrupted : Nat
   /-- Why the sample cannot pass though it may have compared its full count: lines of the decision file that cannot be
   read, each of which can hold a keep that no sample then sees. -/
@@ -1505,6 +1520,10 @@ public def SampleCounts.of (kept target : Nat) (ms : Array SampledModule) : Samp
   {kept, target, sampled := ms.size, same := n (· matches .same), confirmed := n (· matches .confirmed _),
    nondeterministic := n (· matches .nondeterministic _), notComparable := n (· matches .notComparable _),
    stale := n (· matches .stale _), interrupted := n (· matches .interrupted _ | .unconfirmed _ _ true),
+   notComparableModules := ms.filterMap fun m =>
+     match m.outcome with | .notComparable why => some (m.module, why) | _ => none,
+   staleModules := ms.filterMap fun m =>
+     match m.outcome with | .stale why => some (m.module, why) | _ => none,
    messagesConfirmed := ms.filterMap fun m => if m.outcome matches .messagesConfirmed then some m.module else none,
    messagesNotCompared := ms.filterMap fun m => m.messagesNotCompared?.map fun _ => m.module,
    messagesVary := n fun | .nondeterministic ps => ps == #["messages"] | _ => false,
@@ -1559,6 +1578,10 @@ public def SampleCounts.line (c : SampleCounts) : String :=
     named "nondeterministic" c.nondeterministicModules ++ named "messages not compared" c.messagesNotCompared ++
     c.incomplete.toList
 
+/-- The modules of one outcome with why, as the `--json` report holds them: `[{"module": ..., "why": ...}]`. -/
+def withWhy (ms : Array (Name × String)) : Json :=
+  Json.arr <| ms.map fun (m, why) => Json.mkObj [("module", .str m.toString), ("why", .str why)]
+
 public def SampleCounts.toJson (c : SampleCounts) (seed : Nat) : Json :=
   Json.mkObj [("audit", .str "sample"), ("verdict", .str c.verdict), ("seed", Lean.toJson seed),
     ("kept", Lean.toJson c.kept), ("target", Lean.toJson c.target), ("sampled", Lean.toJson c.sampled),
@@ -1569,6 +1592,10 @@ public def SampleCounts.toJson (c : SampleCounts) (seed : Nat) : Json :=
     ("unconfirmed", Lean.toJson c.unconfirmed.size), ("unconfirmedModules", Lean.toJson (c.unconfirmed.map toString)),
     ("nondeterministicModules", Lean.toJson (c.nondeterministicModules.map toString)),
     ("messagesConfirmed", Lean.toJson (c.messagesConfirmed.map toString)),
-    ("messagesNotCompared", Lean.toJson (c.messagesNotCompared.map toString))]
+    ("messagesNotCompared", Lean.toJson (c.messagesNotCompared.map toString)),
+    -- Why each module was not comparable or stale: the summary line counts them and names none, and the recorder
+    -- reads this report alone (`--json`)
+    ("notComparableModules", withWhy c.notComparableModules),
+    ("staleModules", withWhy c.staleModules)]
 
 end Lake.Usage

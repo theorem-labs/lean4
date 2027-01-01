@@ -80,8 +80,8 @@ def keep_of(module, name="build2"):
     return last if last.get("verdict") == "keep" else None
 
 
-def entry_of(module):
-    return json.load(open(f"{STORE}/cas/{keep_of(module)['entry']}", encoding="utf-8"))
+def entry_of(module, name="build2"):
+    return json.load(open(f"{STORE}/cas/{keep_of(module, name)['entry']}", encoding="utf-8"))
 
 
 def blob(data):
@@ -455,6 +455,255 @@ lean_lib R where
     check([open(p, "rb").read() for p in (trace, libs[0])] == before, "plugin_no_record: the library and its trace are as they were")
 
 
+BV_BUILT = {}
+
+
+def bv_tree(label="bv", **env):
+    """The package `bv` in a tree of its own: `V` imports `V.A` and starts a program of the toolchain while it
+    elaborates (`bv_decide` runs `cadical`). Two builds (`<label>1`, `<label>2`, each with `env`), the second after an
+    edit of `V.A` that `V` does not use, so that the second keeps `V`. On the build service the compile reads that
+    program at the path it has in the image, which is under neither the workspace nor this machine's toolchain, and its
+    check expects `image:<digest>`. Each tree's `V.A` has a line of its own, which `V` does not use: the store holds no
+    entry of another tree's `V.A`, so each build compiles `V.A` and no audit finds it kept under an earlier control. The
+    caller sets `TREE` to the tree first. `None` when a premise fails: the rows then say nothing."""
+    if label in BV_BUILT:
+        return BV_BUILT[label]
+    BV_BUILT[label] = False
+    write("lakefile.toml", 'name = "bv"\n[[lean_lib]]\nname = "V"\n')
+    write("V/A.lean", "def a : Nat := 1\n" + ("" if label == "bv" else f"def tree_{label} : Nat := 0\n"))
+    write("V.lean", """import V.A
+import Std.Tactic.BVDecide
+
+theorem shifted (x : BitVec 8) : (x <<< 1) >>> 1 = x &&& 0x7f#8 := by bv_decide
+
+def v : Nat := a + 1
+""")
+    one = Run(f"{label}1", "build", "V", LAKE_USAGE_DECISIONS=f"{W}/{label}1.dec", **env).end()
+    if not check(one.rc == 0, f"{label}: the first build of V through the service succeeds", one.said):
+        return BV_BUILT[label]
+    write("V/A.lean", "\ndef unused : Nat := 0\n", "a")
+    two = Run(f"{label}2", "build", "V", LAKE_USAGE_DECISIONS=f"{W}/{label}2.dec", **env).end()
+    if not check(two.rc == 0 and keep_of("V", f"{label}2"), f"{label}: the second build keeps V", two.said):
+        return BV_BUILT[label]
+    kept_a = [d for n in (1, 2) for d in lines(f"{W}/{label}{n}.dec") if d.get("module") == "V.A" and d.get("verdict") == "keep"]
+    if not check(not kept_a, f"{label}: neither build kept V.A", kept_a):
+        return BV_BUILT[label]
+    BV_BUILT[label] = True
+    return BV_BUILT[label]
+
+
+# The path the build service's worker gives `cadical` in a compile's record is under its own toolchain prefix, which
+# lies under neither the workspace nor this machine's toolchain. Lake roots a service record by this machine's sysroot,
+# so the path stays absolute. The fake service runs the compile under a sysroot of this machine, and its record names
+# `tc:bin/cadical`; each row below moves that check to such a path, as a real record holds it. An audit of a keep that
+# held one said, before the repair, "not comparable: its compile observed <path>/bin/cadical, outside the workspace
+# and the toolchain: no request sends it". The prefix here stands for the worker's: any absolute path under neither
+# root is the same to Lake.
+IMAGE_CADICAL = "/image-toolchain/lean4-release/bin/cadical"
+OUTSIDE = "its compile observed " + re.escape(IMAGE_CADICAL) + ", outside the workspace and the toolchain: no request sends it"
+
+
+def planted_keep(row, expect_of):
+    """V's keep (`bv_tree`) with each check of `tc:bin/cadical` that expects a file of the image moved to
+    `IMAGE_CADICAL`, its expectation given by `expect_of` (of the recorded one). `None`, with the row failed as UNKNOWN,
+    when the keep holds no such check or the path exists on this machine: the row would then say nothing."""
+    if not check(not os.path.lexists(IMAGE_CADICAL), f"{row}: {IMAGE_CADICAL} is no path of this machine",
+                 "UNKNOWN: it exists here, so it could lie under a root"):
+        return None
+    e = entry_of("V", "bv2")
+    j = json.load(open(f"{STORE}/cas/{e['reads']}", encoding="utf-8")) if e.get("reads") else {"v": None, "checks": []}
+    checks, moved = [], 0
+    for c in j["checks"]:
+        if c[0] == "tc:bin/cadical" and c[2].startswith("image:"):
+            checks.append([IMAGE_CADICAL, c[1], expect_of(c[2]), *c[3:]])
+            moved += 1
+        else:
+            checks.append(c)
+    if not check(moved, f"{row}: V's keep holds a check of tc:bin/cadical that expects the image",
+                 f"UNKNOWN: none, so the row says nothing: {j['checks']}"):
+        return None
+    e["reads"] = blob(text({"v": j["v"], "checks": checks}).encode())
+    return dict(keep_of("V", "bv2"), entry=blob(text(e).encode()))
+
+
+def image_path():
+    """A keep whose compile ran `cadical` of the build service's image, at the path it has there, on the image a compile
+    would run on now: the audit compares the module, it is the same, and no request sends that file. Before the repair
+    the audit refused the keep by the path alone (`OUTSIDE`)."""
+    global TREE
+    was, TREE = TREE, f"{W}/bv"
+    try:
+        if not bv_tree():
+            return
+        keep = planted_keep("image_path", lambda expect: expect)
+        if not keep:
+            return
+        r = audit("image_path", keep).end()
+        check(not r.line(NOT_COMPARABLE % ("V", OUTSIDE)), "image_path: it is not refused by the path of the file", r.said)
+        judged(r, 0, "audit: V: same$", ["V"])
+        sent = [i.get("path") for q in r.runs for i in q["inputs"] if i.get("path") == IMAGE_CADICAL]
+        check(not sent, "image_path: its request sends no file of the image", sent)
+    finally:
+        TREE = was
+
+
+def image_other():
+    """The same check with another image's digest: that file was not read on the image a compile would run on now, so
+    the module is stale, and never equal. Before the repair the path alone refused it (`OUTSIDE`), which is not this
+    verdict: the text tells the two apart, not the exit code alone."""
+    global TREE
+    was, TREE = TREE, f"{W}/bv"
+    try:
+        if not bv_tree():
+            return
+        keep = planted_keep("image_other", lambda expect: f"image:sha256:{'0' * 63}2")
+        if not keep:
+            return
+        r = audit("image_other", keep).end()
+        check(not r.line(NOT_COMPARABLE % ("V", OUTSIDE)), "image_other: it is not refused by the path of the file", r.said)
+        judged(r, 2, "audit: V: stale: " + re.escape(IMAGE_CADICAL) + ", which its compile observed, was not read on the build service's image$", [])
+        check(not r.line("audit: V: same"), "image_other: it is never equal", r.said)
+    finally:
+        TREE = was
+
+
+def outside_path():
+    """The control of the two rows above: the same path with an expectation that names no image is a file outside the
+    workspace and the toolchain, which no request sends: the audit refuses the keep by its path, with the repair too.
+    The repair reads a check of the image by its place; it does not open the rule for other paths."""
+    global TREE
+    was, TREE = TREE, f"{W}/bv"
+    try:
+        if not bv_tree():
+            return
+        keep = planted_keep("outside_path", lambda expect: "kind:file")
+        if not keep:
+            return
+        r = audit("outside_path", keep).end()
+        judged(r, 2, NOT_COMPARABLE % ("V", OUTSIDE) + "$", [])
+        check(not r.line("audit: V: same"), "outside_path: it is never equal", r.said)
+    finally:
+        TREE = was
+
+
+# The file checks of a real keep: the `reads` blob (409 bytes, byte for byte) of the entries that the build service's
+# worker wrote for two modules of a real project, which that run's sample called not comparable (`REAL_OUTSIDE`). They
+# name the worker's toolchain path and expect the digest of the worker's image, which that run's route named
+# (LAKE_REMOTE_EXEC_TOOLCHAIN); nothing else of the run is in them. The rows below put them in V's keep in place of V's
+# own checks: in the tree `bvr`, whose builds ran with that digest, as that run's did, and in the tree `bvo`, whose
+# builds ran with another digest, as a build does once the worker's image has changed.
+REAL_READS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "real-reads.json")
+REAL_SHA = "30d23032ecc190d1a6f750b7755790ce7a47e0816420e3d47e9c9d20a3b8b5fb"
+REAL_IMAGE = "sha256:1df0f4230f414642198813f79fad92431ade340d758910258e72ae86f2d62653"
+OTHER_IMAGE = f"sha256:{'0' * 63}3"
+THIRD_IMAGE = f"sha256:{'0' * 63}4"
+REAL_CADICAL = "/theorem/lean4-release-f0a4c4bf4a/bin/cadical"
+REAL_OUTSIDE = ("its compile observed " + re.escape(REAL_CADICAL) +
+                ", outside the workspace and the toolchain: no request sends it")
+NOT_ON_IMAGE = f"{REAL_CADICAL}, which its compile observed, was not read on the build service's image"
+OTHER_SELECTOR = ('its keep was decided for the worker selector \\{.*"toolchain":"' + re.escape(REAL_IMAGE) +
+                  '"\\}, and this audit names \\{.*"toolchain":"' + re.escape(OTHER_IMAGE) + '"\\}')
+
+
+def report(r):
+    """The summary that the audit `r` appended to its report (`--report`, `SampleCounts.toJson`), or {}."""
+    found = [j for j in lines(f"{W}/{r.label}.report") if j.get("audit") == "sample"]
+    return found[-1] if found else {}
+
+
+def real_keep(row, label):
+    """V's keep of the tree `label` with the real file checks (`REAL_READS`) in its entry. `None`, with the row failed
+    as UNKNOWN, when the file holds other bytes or a path it names exists on this machine: the row would say nothing."""
+    data = open(REAL_READS, "rb").read()
+    if not check(sha(data) == REAL_SHA, f"{row}: the checks are the real ones, byte for byte", f"UNKNOWN: SHA-256 {sha(data)}"):
+        return None
+    paths = sorted({c[0] for c in json.loads(data)["checks"]})
+    if not check(not any(map(os.path.lexists, paths)), f"{row}: no path of the real checks is a path of this machine",
+                 f"UNKNOWN: {paths}"):
+        return None
+    e = entry_of("V", f"{label}2")
+    e["reads"] = blob(data)
+    return dict(keep_of("V", f"{label}2"), entry=blob(text(e).encode()))
+
+
+def in_real_tree(row, act, label="bvr", image=REAL_IMAGE):
+    """`act` of V's keep with the real checks (`real_keep`), in the tree `label`, whose builds ran with the worker image
+    `image`."""
+    global TREE
+    was, TREE = TREE, f"{W}/{label}"
+    try:
+        if bv_tree(label, LAKE_REMOTE_EXEC_TOOLCHAIN=image) and (keep := real_keep(row, label)):
+            act(keep)
+    finally:
+        TREE = was
+
+
+def real_same():
+    """The real checks on the image they were read on: the audit compares the module, it is the same, no request sends
+    a file of the image, and the report names no module not comparable or stale. Before the repair the audit said what
+    that run's sample said: not comparable (`REAL_OUTSIDE`)."""
+    def act(keep):
+        r = audit("real_same", keep, LAKE_REMOTE_EXEC_TOOLCHAIN=REAL_IMAGE).end()
+        check(not r.line(NOT_COMPARABLE % ("V", REAL_OUTSIDE)), "real_same: it is not refused by the path of the file", r.said)
+        judged(r, 0, "audit: V: same$", ["V"])
+        sent = [i.get("path") for q in r.runs for i in q["inputs"] if str(i.get("path", "")).startswith("/theorem/")]
+        check(not sent, "real_same: its request sends no file of the image", sent)
+        s = report(r)
+        check(s.get("notComparableModules") == [] and s.get("staleModules") == [],
+              "real_same: the report names no module not comparable or stale", s)
+    in_real_tree("real_same", act)
+
+
+def real_changed():
+    """The real checks in a keep of a build whose worker image is another one (a worker image whose `cadical` changed
+    has another digest), audited on that image: the entry's digest is not the image's, so V is stale, with the path and
+    why, in its line and in the report, and nothing is sent. Before the repair: not comparable (`REAL_OUTSIDE`)."""
+    def act(keep):
+        r = audit("real_changed", keep, LAKE_REMOTE_EXEC_TOOLCHAIN=OTHER_IMAGE).end()
+        check(not r.line(NOT_COMPARABLE % ("V", REAL_OUTSIDE)), "real_changed: it is not refused by the path of the file",
+              r.said)
+        judged(r, 2, "audit: V: stale: " + re.escape(NOT_ON_IMAGE) + "$", [])
+        check(not r.line("audit: V: same"), "real_changed: it is never equal", r.said)
+        s = report(r)
+        check(s.get("staleModules") == [{"module": "V", "why": NOT_ON_IMAGE}] and s.get("notComparableModules") == [],
+              "real_changed: the report names V stale, with why, and no module not comparable", s)
+    in_real_tree("real_changed", act, "bvo", OTHER_IMAGE)
+
+
+def real_selector():
+    """The keep of `real_same`, decided on the real image, audited on another one: the audit compares nothing, since
+    the keep was decided for another worker selector, and says so, before and after the repair alike. The file checks
+    are not asked."""
+    def act(keep):
+        r = audit("real_selector", keep, LAKE_REMOTE_EXEC_TOOLCHAIN=OTHER_IMAGE).end()
+        judged(r, 2, NOT_COMPARABLE % ("V", OTHER_SELECTOR) + "$", [])
+        check(not r.line("audit: V: same"), "real_selector: it is never equal", r.said)
+    in_real_tree("real_selector", act)
+
+
+def real_decision():
+    """The build makes the call that the audit makes: on an image that no entry of V was read on, it keeps no entry of
+    V and compiles it. The control is the tree's second build (`bv_tree`), which kept V on the image its entry was read
+    on after the same kind of edit. When the tree `bv` was built first (on the suite's image), the first build of `bvr`
+    kept none of its entries either. Last of the rows: it edits the tree."""
+    global TREE
+    was, TREE = TREE, f"{W}/bvr"
+    try:
+        if not bv_tree("bvr", LAKE_REMOTE_EXEC_TOOLCHAIN=REAL_IMAGE):
+            return
+        if BV_BUILT.get("bv"):
+            first = [d for d in lines(f"{W}/bvr1.dec") if d.get("module") == "V"]
+            check(first and first[-1].get("verdict") != "keep",
+                  "real_decision: the first build on the real image kept no entry of V read on the suite's image", first)
+        write("V/A.lean", "\ndef unused2 : Nat := 0\n", "a")
+        r = Run("bvr3", "build", "V", LAKE_USAGE_DECISIONS=f"{W}/bvr3.dec", LAKE_REMOTE_EXEC_TOOLCHAIN=THIRD_IMAGE).end()
+        v = [d for d in lines(f"{W}/bvr3.dec") if d.get("module") == "V"]
+        check(r.rc == 0 and v and v[-1].get("verdict") != "keep",
+              "real_decision: on another image the build keeps no entry of V and compiles it", [r.said, v])
+    finally:
+        TREE = was
+
+
 write("lakefile.toml", """name = "svc"
 [[lean_lib]]
 name = "T"
@@ -483,7 +732,8 @@ if not second or not check(all(map(keep_of, (B, K, M))), "premise: the second bu
 BUILT = [a["action"] for r in (first, second) for a in r.answers if a.get("outputs")]
 
 ALL = (right, wrong_c, wrong_messages, needs_mode, cached_wrong, clock, down_first, down_third, source_edited, need_edited, exec_bit,
-       runtime_gone, runtime_again, import_lost, import_no_record, import_edited, build_starts, plugin_no_record)
+       runtime_gone, runtime_again, import_lost, import_no_record, import_edited, build_starts, plugin_no_record,
+       image_path, image_other, outside_path, real_same, real_changed, real_selector, real_decision)
 names = os.environ.get("ROWS", "").split() or [f.__name__ for f in ALL]
 unknown = set(names) - {f.__name__ for f in ALL}
 if unknown:
