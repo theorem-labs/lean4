@@ -29,12 +29,15 @@ source ../common.sh
 #             at its default action (a shell's background job ignores it). Lake must end within 60 s of the signal.
 #   full      Eight build slots, so four workers at most while the jobs run. W.H0 and W.H1, whose entries are held and
 #             take the first two workers; W.L (held, 1 KiB by its `.weight` file) behind them; then W.A (held), W.B and
-#             W.C, one behind the other, of 40 MiB each. B's entry finds the queue above 64 MiB with two workers: the
-#             limit rises to four, two more workers take L and A, and B's job goes on. C's entry then finds the queue
-#             above 64 MiB with all four workers held: C's job waits. The entries are released one second after C's
-#             `.olean` appears, or after 120 s. The build ends with exit 0, one wait, four workers at most, and every
-#             entry. Red where a job waits while fewer than four workers run (B waits with three, C is built only after
-#             the release, and at most three workers ran), and where a wait does not end when the workers take entries.
+#             W.C, one behind the other, of 40 MiB each, and W.D behind C. B's entry finds the queue above 64 MiB with
+#             two workers: the limit rises to four, two more workers take L and A, and B's job goes on. C's entry then
+#             finds the queue above 64 MiB with all four workers held: C's job runs the oldest entry, B's, itself and
+#             goes on, so D is built while the four entries are still held. They are released one second after D's
+#             `.olean` appears, or after 120 s. The build ends with exit 0, four workers at most, one entry run by a
+#             job, and every entry. Red where a job waits while fewer than four workers run (B stands still with three),
+#             where a job stands still when all four run (C waits, so D is built only after the release), and where a
+#             job runs entries while fewer workers run than the build allows (the rule before: two workers, and B's job
+#             runs the held L).
 copy_to_work lakefile.toml peak.py
 W=$PWD
 export LAKE_TEST_HOLD_ENTRY="$W/hold"
@@ -196,13 +199,14 @@ printf 'prelude\nimport W.H0\nimport W.H1\ninductive WL where\n  | a\n' > W/L.le
 printf 'prelude\nimport W.L\ninductive WA where\n  | a\n' > W/A.lean
 printf 'prelude\nimport W.A\ninductive WB where\n  | a\n' > W/B.lean
 printf 'prelude\nimport W.B\ninductive WC where\n  | a\n' > W/C.lean
+printf 'prelude\nimport W.C\ninductive WD where\n  | a\n' > W/D.lean
 
 fresh full
 for m in H0 H1 L A; do touch "hold/W.$m.hold"; done
 echo 1024 > hold/W.L.weight
 for m in A B C; do echo $((40 * 1024 * 1024)) > "hold/W.$m.weight"; done
 (
-  if await_file .lake/build/lib/lean/W/C.olean 1200 > /dev/null; then sleep 1; echo C-built > hold/why; else echo timeout > hold/why; fi
+  if await_file .lake/build/lib/lean/W/D.olean 1200 > /dev/null; then sleep 1; echo D-built > hold/why; else echo timeout > hold/why; fi
   for m in H0 H1 L A; do touch "hold/W.$m.go"; done
 ) &
 releaser=$!
@@ -211,11 +215,12 @@ LEAN_NUM_THREADS=8 LAKE_USAGE_KEEP=off "$LAKE" build -v W > full.out 2>&1 || ful
 wait "$releaser" 2> /dev/null || :
 cat full.out >&2
 check full-rc "$full_rc" 0
-check full-release "$(cat hold/why 2> /dev/null || echo UNKNOWN)" C-built
+check full-release "$(cat hold/why 2> /dev/null || echo UNKNOWN)" D-built
 grep -E 'the longest queue of entries held' full.out || echo "the build said nothing of its queue of entries"
 check full-workers "$(grep -oE '[0-9]+ workers at most while the jobs ran' full.out | head -n 1 | cut -d' ' -f1)" 4
-check full-waits "$(grep -oE '[0-9]+ jobs waited for the queue' full.out | head -n 1 | cut -d' ' -f1)" 1
-check full-C "$(entry_of W.C)" entry
+check full-by-jobs "$(grep -oE 'the jobs ran [0-9]+ entries while every worker ran' full.out | head -n 1 | cut -d' ' -f4)" 1
+check full-B "$(entry_of W.B)" entry
+check full-D "$(entry_of W.D)" entry
 check full-H0 "$(entry_of W.H0)" entry
 
 kill_row() {  # kill_row ROW SIGNAL TARGET EXIT: the build signalled in layer 30 with SIGNAL sent to TARGET (pid or group)

@@ -5313,11 +5313,11 @@ while the build's jobs run, more while the waiting ones hold more than `EntryWor
 entry taken so, up to `EntryWork.writers`, so that one entry can add more than one; the limit does not fall before the
 build's end),
 and one per build slot at its end, each with the bytes of one output at a time. `weight` is what the entry holds while
-it waits (`entryWeight`). This job runs no entry: it waits only when `EntryWork.writers` workers run and the waiting
-entries still hold more than `EntryWork.maxBytes`, until the workers have taken enough (`EntryWork.submit`), so that
-their memory stays bounded. A job hands its entry over only once it gave back the
-module's publication lock and saved its trace, and only if its build action succeeded (`Module.buildLean`,
-`Module.withPublicationLockThen`, `Module.fetchRemote`), and a kill while it waits loses no compile of its own. A
+it waits (`entryWeight`). This job runs another module's entry only when `EntryWork.writers` workers run and the
+waiting entries still hold more than `EntryWork.maxBytes`: then it runs the oldest ones itself, one at a time, until
+they hold no more (`EntryWork.submit`), so that their memory stays bounded. A job hands its entry over only once it
+gave back the module's publication lock and saved its trace, and only if its build action succeeded (`Module.buildLean`,
+`Module.withPublicationLockThen`, `Module.fetchRemote`), and a kill while it runs entries loses no compile of its own. A
 checkpoint writes the entries done by then; the build's end waits for every entry and logs their messages, but for a
 discarded pass, which drops the entries not started (`Lake.settleBuild`). A
 build killed before an entry is done loses that entry and no more: an entry goes into the store only from the build's
