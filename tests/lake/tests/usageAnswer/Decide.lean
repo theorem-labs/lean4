@@ -137,7 +137,7 @@ def World.addEntry (w : World) (t : Trace) (stamp : Nat := 0) (keys? : Option By
     closure
     reads, times := none, commands := none
     outputs := outputParts.map fun p => (p, if p == "olean" then some (sha256Bytes "M olean".toUTF8) else none)
-    toolchain := "g", compiler := w.spec.compilerDigest, writer := "lake", commit := none
+    toolchain := "g", compiler := w.spec.compilerDigest, writer := "lake", build := some "b0", commit := none
     createdAt := s!"2026-12-24T00:00:{stamp}Z" }
   w.store.write entry
 
@@ -774,6 +774,28 @@ def main : IO UInt32 := do
     let name2 ← w.store.putBytes old.toUTF8
     IO.FS.writeFile (w.store.idxPath (compileIdentity w.spec)) (canonicalJson (toJson #[name2]))
     return w
+  -- An entry of version 7, which a Lake before version 8 wrote: the keys of version 8 without `build`. This Lake keeps
+  -- it where the older Lake keeps it, and the keep says that an older Lake wrote it (`olderLakeBuild`). Version 6 and
+  -- older are refused as before.
+  let olderEntry (v : Nat) (dir : FilePath) : IO World := do
+    let w ← mkWorld dir
+    let name ← w.addEntry w.trace
+    let some e := (← w.store.readEntry name).toOption | throw <| IO.userError "entry"
+    let old := canonicalJson {e with format := v}.toJson
+    if (old.splitOn "\"build\"").length > 1 || (old.splitOn s!"\"v\":{v}").length < 2 then
+      throw <| IO.userError s!"not the keys of version {v}: {old}"
+    let name2 ← w.store.putBytes old.toUTF8
+    IO.FS.writeFile (w.store.idxPath (compileIdentity w.spec)) (canonicalJson (toJson #[name2]))
+    return w
+  expectRule failures "an entry of version 7" "keep" (olderEntry 7)
+  expectRule failures "an entry of version 6" "version" (olderEntry 6)
+  IO.FS.withTempDir fun dir => do
+    let w ← olderEntry 7 dir
+    let adm := Admission.ofStart (← Lean.Toolchain.admitPinned w.spec.toolchainRoot (dir / "verified") IO.Process.output)
+    let (_, d) ← decide adm w.spec w.store
+    check failures (d.store == some .here && (d.writer.bind (·.build)) == some olderLakeBuild &&
+        (match Json.parse d.line >>= DecisionRecord.fromJson? with | .ok r => r.writer == d.writer | .error _ => false))
+      s!"an entry of version 7: the keep names the local store and, as its build, olderLakeBuild: {d.line}"
   expectRule failures "a key record that names another compile" "binding" fun dir => do
     let w ← mkWorld dir
     discard <| w.addEntry {w.trace with identity := bytesOfHex (sha256Bytes "other".toUTF8).hex}

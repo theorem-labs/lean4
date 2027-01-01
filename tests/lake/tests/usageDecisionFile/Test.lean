@@ -20,7 +20,8 @@ def line (build : String) (module : Name) (entry? : Option String) (route? : Opt
   let r : DecisionRecord := match entry? with
     | some e => {
         module, identity := none, verdict := some "keep", entry := some (h e), compile := some (h "binding")
-        store := some .here, writer := some {writer := "lake", commit := none, createdAt := "2026-12-29T00:00:00Z"}}
+        store := some .here, writer := some {writer := "lake", build := some "b0", commit := none,
+          createdAt := "2026-12-29T00:00:00Z"}}
     | none => {module, identity := none, verdict := some "compile", rule := some .noEntry}
   {r with build := some build, route := route?, question := question?}.line
 

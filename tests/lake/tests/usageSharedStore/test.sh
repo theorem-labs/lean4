@@ -166,7 +166,8 @@ made() {
   got="$(usage_decision "$work/$1.dec" "$2" store) $(usage_decision "$work/$1.dec" "$2" writer)" || got="UNKNOWN $got"
   want="$3 $(python3 -c 'import json, sys
 e = json.load(open(sys.argv[1]))
-print(json.dumps({k: e[k] for k in ("writer", "commit", "createdAt")}, separators=(",", ":"), sort_keys=True))' \
+w = {k: e[k] for k in ("writer", "build", "commit", "createdAt")}
+print(json.dumps(w, separators=(",", ":"), sort_keys=True))' \
     "$shared/cas/$(usage_decision "$work/$1.dec" "$2" entry)")" || want="UNKNOWN: no entry"
   if [ "$got" = "$want" ]; then ok "$1: $2's decision names the $3 store and its entry's writer"
   else fail "$1: $2's decision names $got, expected $want"; fi

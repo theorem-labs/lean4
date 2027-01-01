@@ -5255,6 +5255,11 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
       pure closure
   let some tc := (← (ctx.usage.toolchain.atomically get : BaseIO _)).bind (·.toOption) | return
   if (← (ctx.usage.storeUnwritable.atomically get : BaseIO _)).isSome then return
+  -- The entry names the build that writes it, read here, where the build still runs
+  let build ← Internal.runningBuildId
+  if build.isNone then
+    logVerbose s!"{mod.name}: no store entry: no build runs that it could name"
+    return
   -- A store that cannot be written fails no compile: its first failure is kept for the build's one warning at its end
   -- (`settleBuild`), and no entry is written from then on (`writeUsageEntries`, from each checkpoint)
   let replaced ← IO.mkRef false
@@ -5300,7 +5305,7 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
           (ReadCheck.toJsonSet (verdict.checks.map (·.rooted (store.readRoots spec))))).toUTF8 :
         IO (Option Sha256))
       times := ← times?.mapM (putChecked "qtimes" mod.qtimesFile.toString), commands := none
-      outputs, toolchain := tc.githash, compiler := tc.compilerDigest, writer := "lake", commit := none
+      outputs, toolchain := tc.githash, compiler := tc.compilerDigest, writer := "lake", build, commit := none
       createdAt := ← utcNowText
     }
   let put : IO Lake.Usage.Entry := do

@@ -882,12 +882,15 @@ the manifest's order. It is machine-local: never shipped, never cached.
 An entry is one earlier compile's result, as canonical JSON named by the SHA-256 of its bytes:
 
 ```
-{"v":7,"module":…,"identity":hex64,"keys":sha256,"trace":sha256|null,"contrib":sha256,"closure":sha256,
+{"v":8,"module":…,"identity":hex64,"keys":sha256,"trace":sha256|null,"contrib":sha256,"closure":sha256,
  "reads":sha256|null,"times":sha256|null,"commands":sha256|null,
  "outputs":{"olean":…,"olean.server":…,"olean.private":…,"ilean":…,"ir.sig":…,"ir":…,"c":…,"bc":…,"log":…},
  "toolchain":githash,"compiler":hex64,"reusedCommands":int,"writer":"lake"|"buck",
- "commit":sha|null,"createdAt":RFC3339}
+ "build":id|null,"commit":sha|null,"createdAt":RFC3339}
 ```
+
+`build` is the id of the build of Lake that wrote the entry, the one that its decisions name as their `build`; it is
+`null` only in an entry that `lake cache usage-record --compile` made, which no build of Lake wrote.
 
 `keys` names the compile's key record, and `trace` its question trace when it had the full recording. `closure` names the
 list of the closure the compile was built against (`ClosureList`): each module's contribution record and flags, in import
@@ -1043,7 +1046,7 @@ rule outside the set below, any other combination of `record`, `verdict`, `rule`
 
 | Field | Value |
 | --- | --- |
-| `v` | `3`; version 2 has no `store` and no `writer`; version 1 named two shapes, with and without `compile`, and neither has `route` or `build` |
+| `v` | `3`; version 2 has no `store` and no `writer`, and the parser still reads it, a keep without those two keys too; version 1 named two shapes, with and without `compile`, and neither has `route` or `build` |
 | `record` | `decision`, or `selfCheck` for a self-check's difference (a diagnostic, never a decision) |
 | `module` | the module name |
 | `identity` | the compile identity, 64 hex digits; `null` for a decision that stops before the compile has one: `toolchain-unverified`, and `binding` when the build can describe no compile |
@@ -1056,7 +1059,7 @@ rule outside the set below, any other combination of `record`, `verdict`, `rule`
 | `provider` | the closure module that gives the new answer |
 | `entry` | the kept entry's name; `null` for any other record, as are the next two |
 | `store` | of a keep, the store that held the entry: `local`, or `shared` when the shared store's index named it and the local one's did not |
-| `writer` | of a keep, the build that wrote the entry, as the entry names it: `{"writer","commit","createdAt"}`, the program (`lake` or `buck`), the commit it recorded the entry for (`null` for a build without one) and the time |
+| `writer` | of a keep, the build that wrote the entry, as the entry names it: `{"writer","build","commit","createdAt"}`, the program (`lake` or `buck`), the build's id (`null` for an entry that `lake cache usage-record --compile` made; for an entry of version 7, which an older Lake wrote and this Lake still keeps, the fixed text `none: an entry of version 7, written by a Lake that named no build`, never an empty text), the commit it recorded the entry for (`null` for a build without one) and the time |
 | `candidates` | the number of entry names the identity's index gave, at most 16, whether the decision read them or not |
 | `questions` | the question count of the kept entry's trace; for a compile, of the trace whose failure the reason reports; 0 when no trace was read |
 | `answerNs` | monotonic-clock nanoseconds the decision spent computing answers |
@@ -1152,7 +1155,7 @@ graph. Lake builds take the same fields from Lake's own module graph, the one th
 ## Format versions
 
 `.qkeys` 1, `.qtrace` 4, `.qcontrib` 9, COMPILE.json 3 (2 had no `natives`; the identity's own `v` stays 2,
-since `natives` is not in it), ENTRY 7, DECISION 2, store layout `usage/v1`. A reader refuses any
+since `natives` is not in it), ENTRY 8, DECISION 3, store layout `usage/v1`. A reader refuses any
 other version, and the decision then compiles the module with the rule `version`. The versions of `.qkeys`, `.qcontrib`
 and ENTRY are part of the compile identity (C3), so an entry of an older one is not even looked up; a collection still
 reads it, for the blobs that it names (`retainedVersions`). Lake's cache mapping names the contribution record stored

@@ -200,7 +200,7 @@ def runRow (r : Row) : IO (Option String) := IO.FS.withTempDir fun dir => do
     contrib := ← store0.putBytes (rootRecord r).encode, reads := none, times := none, commands := none
     closure := ← do store0.putRecords closure; store0.putList (closure.list answerer.outside?)
     outputs := outputParts.map fun p => (p, if p == "olean" then some (sha256Bytes "root olean".toUTF8) else none)
-    toolchain := "g", compiler := spec0.compilerDigest, writer := "lake", commit := none
+    toolchain := "g", compiler := spec0.compilerDigest, writer := "lake", build := some "b0", commit := none
     createdAt := "2026-12-24T00:00:00Z" }
   discard <| store0.write entry
   let (arts1, d1) ← writeRecords dir r.after

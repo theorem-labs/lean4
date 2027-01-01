@@ -11,7 +11,9 @@ DECISION.json's one wire form (task 1.18, C5). Each record a producer writes goe
 - the self-check's record (`SelfCheck.record?`): a `selfCheck` record with no verdict and rule `selfCheckMiss`, a
   diagnostic that never meets the production bar (`DecisionRecord.meetsProductionBar`), while each decision does;
 - a keep's `entry`, `store` and `writer`: the kept entry, the store that held it and the build that wrote it, without
-  each of which the parser refuses a keep; a keep refused after the decision (`DecisionRecord.refused`) names none;
+  each of which the parser refuses a keep; a keep refused after the decision (`DecisionRecord.refused`) names none, and
+  a record other than a keep that names one is refused; the keep of an entry of version 7 names `olderLakeBuild`;
+- a line of version 2, of an older Lake, without `store` and `writer`: read, and printed back as version 2;
 - a keep's `compile`, the compile binding it was decided on (`compileBinding`: its identity and the closure's
   contribution digests), which the parser reads back; a compile's record has none;
 - a build's record (`appendDecision`): its `route`, on the build's machine or on a build service, and its `build`; a
@@ -74,13 +76,14 @@ def main : IO UInt32 := do
   check failures (Rule.all.size == (Rule.all.map (·.label)).toList.eraseDups.length) "each rule is in Rule.all once"
   check failures ((Rule.all.filterMap (·.flag?)).size ≥ 8) "uncacheable is in Rule.all with each trace flag"
   -- a keep, and a compile with each rule a decision gives, as the decision's producer writes them
-  let writer : EntryWriter := {writer := "lake", commit := none, createdAt := "2026-12-29T00:00:00Z"}
+  let writer : EntryWriter := {writer := "lake", build := some "b0", commit := none,
+    createdAt := "2026-12-29T00:00:00Z"}
   let keep := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
     (some (.here, writer))
   roundTrip failures "a keep" keep
   -- a keep names its entry, the store that held it and the build that wrote it, and is refused without any of them
   let held := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
-    (some (.shared, {writer with writer := "buck", commit := some "c0"}))
+    (some (.shared, {writer with writer := "buck", build := none, commit := some "c0"}))
   roundTrip failures "a keep from the shared store" held
   for (what, d) in [("a keep", keep), ("a keep from the shared store", held)] do
     match parse d.line with
@@ -102,6 +105,25 @@ def main : IO UInt32 := do
   roundTrip failures "a keep refused after the decision" off
   check failures (off.entry.isNone && off.store.isNone && off.writer.isNone && off.compile.isNone)
     "a keep refused after the decision names no entry, store or writer"
+  -- in version 3 only a keep names an entry, a store or a writer, and a writer's build is never an empty text
+  refused failures "a compile that names a store" (edit off.line "\"store\":null" "\"store\":\"local\"")
+  refused failures "a compile that names a writer" (edit off.line "\"writer\":null" s!"\"writer\":{(toJson writer).compress}")
+  refused failures "a keep whose writer's build is an empty text" (edit keep.line "\"build\":\"b0\"" "\"build\":\"\"")
+  -- the keep of an entry of version 7, which an older Lake wrote, names `olderLakeBuild` as the build
+  let older := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
+    (some (.here, {writer with build := some olderLakeBuild}))
+  roundTrip failures "a keep of an entry of version 7" older
+  -- a line of version 2, which an older Lake wrote, has no `store` and no `writer`: the parser reads it, a keep too,
+  -- and prints it back as version 2; the same keys under version 3 are refused
+  let old2 := {keep with v := 2, store := none, writer := none}
+  check failures ((old2.line.splitOn "\"store\"").length == 1 && (old2.line.splitOn "\"writer\"").length == 1)
+    s!"a line of version 2 has no key store or writer: {old2.line}"
+  roundTrip failures "a keep of version 2" old2
+  match parse old2.line with
+  | .ok d' => check failures (d'.v == 2 && d'.entry == some entry && d'.store.isNone) "the parser reads a keep of version 2"
+  | .error e => check failures false s!"a keep of version 2 parses ({e})"
+  roundTrip failures "a compile of version 2" {off with v := 2}
+  refused failures "a keep of version 3 without store and writer" (edit old2.line "\"v\":2" "\"v\":3")
   check failures keep.meetsProductionBar "a keep meets the production bar"
   -- a keep names the compile binding it was decided on (`compile`), and the parser reads it back; a compile names none
   check failures (keep.compile.isSome && keep.compile == compileBinding spec)

@@ -55,7 +55,7 @@ script index (args) do
   let entry : Lake.Usage.Entry := {
     module := `Fixture, identity, keys := blob, trace := blob, contrib := blob, reads := none, times := none,
     commands := none, closure := blob, outputs := #[("olean", some blob)], toolchain := "fixture", compiler := blob,
-    writer := "lake", commit := some data, createdAt := ""
+    writer := "lake", build := some "b0", commit := some data, createdAt := ""
   }
   match ← (store.write entry).toBaseIO with
   | .ok _ => return 0

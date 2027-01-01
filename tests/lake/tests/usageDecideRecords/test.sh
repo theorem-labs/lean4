@@ -56,7 +56,8 @@ test_cmd usage_kept unused.jsonl T.B
 test_cmd_eq local usage_decision unused.jsonl T.B store
 test_cmd_eq "$(python3 -c 'import json, sys
 e = json.load(open(sys.argv[1]))
-print(json.dumps({k: e[k] for k in ("writer", "commit", "createdAt")}, separators=(",", ":"), sort_keys=True))' \
+w = {k: e[k] for k in ("writer", "build", "commit", "createdAt")}
+print(json.dumps(w, separators=(",", ":"), sort_keys=True))' \
   "cache/usage/v1/cas/$(usage_decision unused.jsonl T.B entry)")" usage_decision unused.jsonl T.B writer
 no_match_text 'Built T.B' unused.out
 no_match_text 'Built T.C' unused.out

@@ -340,7 +340,7 @@ def recordDir (store : Store) (spec : CompileSpec) (dir scratch : FilePath) (wri
     contrib := contribD.sha256, closure := closureSha
     reads := reads?.map (·.sha256), times := times?.map (·.sha256), commands := none
     outputs := parts.map fun (p, d?) => (p, d?.map (·.sha256))
-    toolchain := spec.toolchainGithash, compiler := spec.compilerDigest, writer, commit := commit?
+    toolchain := spec.toolchainGithash, compiler := spec.compilerDigest, writer, build := none, commit := commit?
     createdAt := ← utcNowText }
   let entryText := canonicalJson entry.toJson
   return .ok {entry, blobs, row := {
