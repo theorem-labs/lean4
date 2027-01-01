@@ -1951,12 +1951,6 @@ public def pastActionCache (params : Json) : Json :=
 (`RemoteExec.otherCompilerExitCode`). -/
 public def compilerAttempts : Nat := 3
 
-/-- Whether this process sent an action that builds something (`runPreparedAction`). -/
-builtin_initialize actionSentRef : IO.Ref Bool ← IO.mkRef false
-
-@[inherit_doc actionSentRef]
-public def actionSent? : BaseIO Bool := actionSentRef.get
-
 /-- What the memory of the class that an action needed (`neededMemory?`) takes for the same action as `params`: the
 request without its class and without what it asks of the action cache. Each input counts by its name in the input root
 and the SHA-256 of its bytes, by path or by digest, so another checkout's request for the same inputs is the same. -/
@@ -2029,7 +2023,7 @@ again for that (`withInputLossResend`). -/
 def runPreparedAction [MonadJobK m] (s : RemoteSession) (params : Json) (lost : Array RemoteExec.Digest)
     (noteOutage := true) (turn? : Option RequestTurn := none) :
     m (Nat × Except RemoteExec.Error RemoteExec.RunResult) := ofJobK do
-  actionSentRef.set true
+  noteActionSent (← getBuildContext).presence
   let target := (params.getObjValAs? String "target").toOption.getD ""
   let sendOnce (form : Json → Json) : JobK _ (Nat × Except RemoteExec.Error RemoteExec.RunResult) := do
     let memory? ← neededMemory? s target params

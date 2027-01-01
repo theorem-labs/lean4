@@ -22,8 +22,9 @@ build. A build that only finds its saved traces good asks nothing. If an output 
 out, and the build that needs it repairs the module (`noteHeldLoss`).
 
 A module does not wait for its answers. It is handed out at once (`confirmHeldFiles`), and the questions go in batches,
-several at a time (`sendHeldBatches`): a full batch at once, the rest when someone waits for it. Kept modules import one
-another, so a build that waited for each would send one action for each step of the longest import chain.
+several at a time (`sendHeldBatches`): a full batch at once, the rest when someone waits for it. They start with the
+build's first action and run beside it (`noteActionSent`). Kept modules import one another, so a build that waited for
+each would send one action for each step of the longest import chain.
 
 * Before any result of the build is committed or reported, every keep handed out has its answers (`settleHeldKeeps`).
 * When a keep that was handed out does not stand, the build starts no further job (`cancelRefusedPass`), discards what
@@ -42,20 +43,6 @@ def heldBatchBound : BaseIO Nat := do
   match (← IO.getEnv "LAKE_TEST_HELD_BATCH").bind String.toNat? with
   | some n => return if n > 0 then n else 256
   | none => return 256
-
-/-- The most batches that the service has at once. -/
-def heldSenders : Nat := 8
-
-/-- Runs `f` on the queue of `st`. What the cell held counts as shared, so `f` copies an array of it before it adds to
-it: what grows with the number of keeps is a list, a persistent array or a persistent map, since a build hands out tens
-of thousands of keeps, and a copy for each would cost the square of that. -/
-def updateHeld (st : Std.Mutex HeldQueue) (f : HeldQueue → BaseIO (α × HeldQueue)) : BaseIO α :=
-  st.atomically (m := BaseIO) do
-    let q ← get
-    set ({} : HeldQueue)
-    let (a, q) ← f q
-    set q
-    return a
 
 /-- Notes the service's answers and gives them to whoever waits for them. A loss stands: the answer of a batch that a
 worker had before a request met the loss does not replace it. -/
@@ -84,28 +71,6 @@ compiles would only run a second time. A refusal stays in the queue, so `settleH
 def cancelRefusedPass (st : Std.Mutex HeldQueue) : JobM Unit := do
   let some tk := (← getBuildContext).cancelTk? | return
   unless ← st.atomically (m := BaseIO) (return (← get).refused.isEmpty) do tk.set
-
-/--
-Sends the queue's batches, at most `heldSenders` at once: a full batch at once, and what is left once someone waits for
-it (`due`). Each batch calls this again when its answer is there (`askHeldBatch`). Nothing goes before the build acts
-(`HeldQueue.asks`, `actionSent?`).
--/
-def sendHeldBatches (st : Std.Mutex HeldQueue) (due := false) : BaseIO Unit := do
-  let acted ← actionSent?
-  let (send, batches) ← updateHeld st fun queue => do
-    let mut q ← if queue.asks || acted then queue.act else pure queue
-    q := {q with due := q.due || (due && q.asks)}
-    let mut batches : Array (Array HeldFile × IO.Promise Unit) := #[]
-    if q.asks && !q.closed then
-      for _ in [q.sending:heldSenders] do
-        if q.pending.isEmpty || !(q.due || q.pending.size ≥ q.bound) then break
-        let (batch, rest) := q.takeBatch
-        let ended : IO.Promise Unit ← IO.Promise.new
-        q := {rest with sending := rest.sending + 1, sent := rest.sent.push ended}
-        batches := batches.push (batch, ended)
-      if q.pending.isEmpty then q := {q with due := false}
-    return ((q.send, batches), q)
-  for (batch, ended) in batches do send batch ended
 
 /--
 Asks a worker for the outputs of `batch`, past the action cache (`hashHeldBatch`), gives the queue the answers, and

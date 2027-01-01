@@ -12,12 +12,13 @@ public import Lake.Util.RemoteRecord
 public import Lake.Util.Sha256
 public import Lean.Data.PersistentArray
 public import Lean.Data.PersistentHashMap
+public import Std.Sync.Mutex
 import Lake.Util.IO
 
 /-! # The Presence Queue's State
 
 What a build asked the build service about the outputs that only the service holds and that the build's kept modules
-stand on, and what it answered. `Lake.Build.Presence` holds the functions on it.
+stand on, what it answered, and how the questions are sent. `Lake.Build.Presence` holds what asks and reads the answers.
 -/
 
 open System
@@ -193,5 +194,55 @@ public def HeldQueue.resolve (q : HeldQueue) (w : HeldWait) (a : HeldAnswer) : B
 which are answers of this build. -/
 public def HeldQueue.next (q : HeldQueue) (build? : Option String) : HeldQueue :=
   {asks := true, answers := q.answers, outage? := q.outage?, outageNoted := true, second := true, decidedAs? := build?}
+
+/-- Whether this process sent an action that builds something (`noteActionSent`). -/
+builtin_initialize actionSentRef : IO.Ref Bool ← IO.mkRef false
+
+@[inherit_doc actionSentRef]
+public def actionSent? : BaseIO Bool := actionSentRef.get
+
+/-- The most batches that the service has at once. -/
+def heldSenders : Nat := 8
+
+/-- Runs `f` on the queue of `st`. What the cell held counts as shared, so `f` copies an array of it before it adds to
+it: what grows with the number of keeps is a list, a persistent array or a persistent map, since a build hands out tens
+of thousands of keeps, and a copy for each would cost the square of that. -/
+public def updateHeld (st : Std.Mutex HeldQueue) (f : HeldQueue → BaseIO (α × HeldQueue)) : BaseIO α :=
+  st.atomically (m := BaseIO) do
+    let q ← get
+    set ({} : HeldQueue)
+    let (a, q) ← f q
+    set q
+    return a
+
+/--
+Sends the queue's batches, at most `heldSenders` at once: a full batch at once, and what is left once someone waits for
+it (`due`). Each batch calls this again when its answer is there (`askHeldBatch`). Nothing goes before the build acts
+(`HeldQueue.asks`, `actionSent?`).
+-/
+public def sendHeldBatches (st : Std.Mutex HeldQueue) (due := false) : BaseIO Unit := do
+  let acted ← actionSent?
+  let (send, batches) ← updateHeld st fun queue => do
+    let mut q ← if queue.asks || acted then queue.act else pure queue
+    q := {q with due := q.due || (due && q.asks)}
+    let mut batches : Array (Array HeldFile × IO.Promise Unit) := #[]
+    if q.asks && !q.closed then
+      for _ in [q.sending:heldSenders] do
+        if q.pending.isEmpty || !(q.due || q.pending.size ≥ q.bound) then break
+        let (batch, rest) := q.takeBatch
+        let ended : IO.Promise Unit ← IO.Promise.new
+        q := {rest with sending := rest.sending + 1, sent := rest.sent.push ended}
+        batches := batches.push (batch, ended)
+      if q.pending.isEmpty then q := {q with due := false}
+    return ((q.send, batches), q)
+  for (batch, ended) in batches do send batch ended
+
+/-- Notes that the build sends an action that builds something (`runPreparedAction`). The first one starts the questions
+of the keeps handed out so far, which run beside it: a build that changes only what nothing imports hands out all of its
+kept modules before that action, and would otherwise ask only once the action is done. The questions are made on a thread
+of their own, since the action does not wait for them. -/
+public def noteActionSent (st : Std.Mutex HeldQueue) : BaseIO Unit := do
+  unless ← actionSentRef.swap true do
+    discard <| BaseIO.asTask (prio := .dedicated) (sendHeldBatches st (due := true))
 
 end Lake

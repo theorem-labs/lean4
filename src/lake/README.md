@@ -814,7 +814,7 @@ A trace needs Lake's hash of each output, also of one that stays on the service.
 
 If a build cannot recover a recorded output by running its producer again, Lake stops using that record. Before it reuses the same record, it checks that the service can supply every output. A read-only command cannot do this repair.
 
-The service can lose an output that only it holds. A build that sends an action, or that decides to keep a module, therefore asks a worker for the held outputs that its kept modules stand on (`held-presence:hashes`, past the action cache, up to 256 outputs in one action and 8 actions at once). A build does not wait for the answers one module at a time. It hands a kept module out at once, and Lake commits and reports a result only after each of its kept modules has an answer from this build.
+The service can lose an output that only it holds. A build that sends an action, or that decides to keep a module, therefore asks a worker for the held outputs that its kept modules stand on (`held-presence:hashes`, past the action cache, up to 256 outputs in one action and 8 actions at once). The questions start with the build's first action and run beside it. A build does not wait for the answers one module at a time. It hands a kept module out at once, and Lake commits and reports a result only after each of its kept modules has an answer from this build.
 
 A build whose modules are all up to date asks nothing, and `--no-build` counts them as up to date too. If the service lost an output since the last build, the next command that reads the output finds that out.
 

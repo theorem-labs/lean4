@@ -20,6 +20,13 @@ unset LAKE_USAGE_KEEP
 #             and compiles a new T.Y that imports nothing. It asks for the kept ones all the same, starts over once, and
 #             compiles T.N3; all outputs are those of a build from nothing. The same with T.N3's `.ilean` lost and a T.Y
 #             that imports the last module, so that the build acts only once the whole chain is handed out.
+#   beside    All modules are kept, and the next build compiles a new T.Y that imports the last one: it hands out the whole
+#             chain before its first action. The service holds T.Y's compile, and answers for the chain meanwhile. The
+#             control is a Lake that asks only once the compile is done.
+#   slower    As `beside` with T.N3's `.ilean` lost, and the service holds the questions until T.Y's compile is done. The
+#             build commits nothing before the answer, starts over once, and compiles T.N3 and T.Y.
+#   broken    As `slower`, and T.Y has a source error: the answer comes after its compile failed. The build starts over all
+#             the same, compiles T.N3, and fails. Its one commit is the second pass's.
 #   mass      As `idle` with the `.olean` of every kept module lost: the build that reads the last one's compiles all.
 #   late      The service confirms T.N3's `.olean`, then loses it, and then the request of T.U meets the loss. The build
 #             starts over and compiles T.N3, although the service had confirmed the output.
@@ -50,8 +57,8 @@ unset LAKE_USAGE_KEEP
 #             T.N4 in the next one. Each archive's `.olean` is a clean build's, and T.N4's trace stays a keep's.
 #   toolchain The toolchain is replaced and verified again while the service's answer is held, and that answer names a
 #             lost output. The build fails, as one whose keeps all stand does, and does not start over under the new one.
-: "${ROWS=count overlap idle standing mass late before older after failed repaired needed outage cached wrong stopped \
-  kill checkpoint archive toolchain}"
+: "${ROWS=count overlap idle standing beside slower broken mass late before older after failed repaired needed outage \
+  cached wrong stopped kill checkpoint archive toolchain}"
 : "${KEPT=6}"
 export LAKE_REMOTE_EXEC_LAZY=1
 
@@ -130,10 +137,11 @@ held_build() {
   # The stand-in gives up a held action after 30 s: an answer that is here already means the module waited for it
   test_cmd_eq 0 answers "$label"
 }
+# answers LABEL [TARGET]: how many runs of TARGET (by default the presence actions) the service has answered so far
 answers() {
-  "$PYTHON" - "$W/$1.requests" "$PRESENCE" <<'PY'
+  "$PYTHON" - "$W/$1.requests" "${2:-$PRESENCE}" <<'PY'
 import json, sys
-rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.endswith('}\n')]
 print(sum(1 for r in rows if r.get('answer') == 'run' and r.get('target') == sys.argv[2]))
 PY
 }
@@ -269,6 +277,86 @@ row_standing() {
     same_as_clean "standing-$how" $(all_names) T.Y
     next_build "standing-$how"
   done
+}
+
+# chain_kept ROW TEXT: a package whose chain is kept, and a new T.Y that imports the last module and then has TEXT
+chain_kept() {
+  seed "$1"
+  edit_m 1
+  remote_build "$1-edit" "$tree" -v "$LAST:elabArts"
+  all_kept "$1-edit"
+  printf 'import %s\n%s\n' "$LAST" "$2" > "$tree/T/Y.lean"
+}
+
+row_beside() {
+  local last x=$W/beside-y
+  chain_kept beside 'def y : Nat := 1'
+  last=$(remote_digest "$tree" "$LAST" olean)
+  FAKE_INPUT_BARRIER=$x FAKE_INPUT_BARRIER_TARGET=T.Y remote_build beside-acts "$tree" -v T.Y:elabArts &
+  building=$!
+  await_marker "$x.ready" "$building"
+  await_marker "$building" beside-acts confirmed beside-acts "${last%%/*}"
+  # A Lake that asks later does so once the stand-in gave up T.Y's compile, which then has its line
+  test_cmd_eq 0 ended beside-acts T.Y
+  touch "$x.go"
+  wait "$building"
+  test_cmd_eq T.Y compiled beside-acts
+  test_cmd_eq 0 restarts beside-acts
+  test_cmd_eq 1 asked beside-acts
+  LAST=T.Y next_build beside
+}
+
+# ended LABEL MODULE: how many runs of the module's compile have ended in the build so far
+ended() { remote_results "$1" | awk -v t="$2" '$2 == t {n++} END {print n + 0}'; }
+
+# answer_last ROW: builds T.Y with an output of T.N3 lost and the questions held until T.Y's compile has its answer, and
+# lets them go then
+answer_last() {
+  local before x=$W/$1-held
+  lose T.N3 ilean
+  before=$(commit_records)
+  FAKE_INPUT_BARRIER=$x FAKE_INPUT_BARRIER_TARGET=$PRESENCE remote_build "$1-acts" "$tree" -v T.Y:elabArts &
+  building=$!
+  await_marker "$x.ready" "$building"
+  await_marker "$building" "$1-acts" answered_once "$1-acts" T.Y
+  # Time for an end or a checkpoint that does not wait for the answer
+  sleep 3
+  test_cmd kill -0 "$building"
+  test_cmd_eq 0 answers "$1-acts"
+  test_cmd_eq "$before" commit_records
+  touch "$x.go"
+}
+answered_once() { [ "$(answers "$1" "$2")" = 1 ]; }
+
+row_slower() {
+  local before
+  chain_kept slower 'def y : Nat := 1'
+  before=$(commit_records)
+  answer_last slower
+  wait "$building"
+  started_over slower-acts T.N3 T.Y
+  test_cmd_eq T.N3 refused_names slower-acts
+  test_cmd_eq 1 retired
+  test_cmd_eq "$((before + 1))" commit_records
+  LAST=T.Y next_build slower
+}
+
+row_broken() {
+  local before status=0
+  chain_kept broken 'example : m = 0 := rfl'
+  before=$(commit_records)
+  answer_last broken
+  wait "$building" || status=$?
+  test_exp "$status" != 0
+  test_cmd_eq 1 restarts broken-acts
+  test_cmd_eq T.N3 refused_names broken-acts
+  test_cmd_eq 1 retired
+  test_cmd_eq T.N3 echo "$(compiled broken-acts | awk '$0 != "T.Y"')"
+  test_cmd_eq "$((before + 1))" commit_records
+  printf 'import %s\ndef y : Nat := 1\n' "$LAST" > "$tree/T/Y.lean"
+  remote_build broken-good "$tree" -v T.Y:elabArts
+  test_cmd_eq 0 restarts broken-good
+  test_cmd_eq T.Y compiled broken-good
 }
 
 row_mass() {
