@@ -704,8 +704,11 @@ def shellMain (args : List String) (opts : ShellOptions) : IO UInt32 := do
       setupText?.map fun (_, text) => Toolchain.hex (ModuleUsage.sha256 text.toUTF8)
     else none
   if opts.readsFileName?.isSome then
-    -- Before the record starts, so that neither the stamps' file nor the toolchain's directory is observed
-    ReadRecord.expect ((opts.readsStampsFileName?.map (·.toString)).getD "") (← getBuildDir).toString
+    -- Before the record starts, so that neither the stamps' file nor the toolchain's directory is observed; the library
+    -- directory as `ReadRecord.write` names it
+    let sysroot ← getBuildDir
+    ReadRecord.expect ((opts.readsStampsFileName?.map (·.toString)).getD "") sysroot.toString
+      ((ReadRecord.normalizePath (← getLibDir sysroot).toString).getD "")
     ReadRecord.start
   let env? ← Elab.runFrontend contents opts.leanOpts fileName mainModuleName
     opts.trustLevel opts.oleanFileName? opts.ileanFileName? opts.jsonOutput opts.errorOnKinds

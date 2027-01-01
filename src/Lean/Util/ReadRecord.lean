@@ -101,9 +101,19 @@ handed import artifact's hash from, with the device, inode and state an entry wo
 nothing else with (`Lake.ModuleReads.classify`). `root` is the toolchain's root: a file under it is expected to be the
 object whose stamp the toolchain's `.verified` file holds (`Lean.Toolchain.verifiedFile`), the file whose bytes matched
 the manifest. The comparison is of the object the load reached (an `mmap`'s open descriptor), never of a path alone.
+`libDir` is the library directory as `write` names it, normalized: a load left out by its stamp counts under it or,
+elsewhere under `root`, under the `sysroot` (`leftOutByStamp`).
 -/
 @[extern "lean_read_record_expect"]
-opaque expect (stamps : @& String) (root : @& String) : IO Unit
+opaque expect (stamps : @& String) (root : @& String) (libDir : @& String) : IO Unit
+
+/--
+Whether a header load that `expect` left out by its stamp was under the `libDir` it was given, and whether one was
+elsewhere under its `root`. `write` names the directory in `filtered`, as for a load it leaves out by the manifest
+(`filterEntries`), so that Lake checks that the directory is the toolchain it runs (`Lake.ModuleReads.classify`).
+-/
+@[extern "lean_read_record_left_out_by_stamp"]
+opaque leftOutByStamp : IO (Bool × Bool)
 
 /--
 Each observation so far, sorted, as `#[spelling, op, phases, state, dev, ino, created, read]` (see the module doc);
@@ -322,7 +332,8 @@ toolchain's manifest lists (`listed?`, by default asked of the manifest for thos
 defect (`Plant`), less others too. With them, the fields under which it left observations out (`filtered`), in the order
 `libDir`, `sysroot`, `handed`: an observation under the `libDir` (its spelling, normalized) counts under the `libDir`,
 any other of the toolchain under the `sysroot`; `handed` is listed whenever `handed?` is given. `leftOut` says of the
-observations that `takeMarkedUnkeyed` left out already whether one was under the `libDir`, and one under the `sysroot`.
+observations left out already, by `takeMarkedUnkeyed` or by their stamps (`leftOutByStamp`), whether one was under the
+`libDir`, and one under the `sysroot`.
 -/
 def filterEntries (cwd sysroot libDir : String) (reads : Array (Array String)) (plant := Plant.none)
     (handed? : Option (Std.HashSet String) := none) (listed? : Option (Std.HashSet String) := none)
@@ -376,7 +387,8 @@ build service, the action's input root) and the toolchain directory and library 
 (`getBuildDir`, `getLibDir`), less the observations that the toolchain's identity determines (`filterEntries`), and,
 with `handed` (`lean --reads-handed`, a compile on the build service), the header loads of the import artifacts the
 request handed, `imports` (the setup's `importArts`, `keyedAsHanded`), with the fields of what it left out
-(`filtered`: `libDir`, `sysroot`, `handed`); with `LEAN_READ_RECORD_FULL=1`, every observation and an empty
+(`filtered`: `libDir`, `sysroot`, `handed`), the header loads that `expect` left out by their stamps included
+(`leftOutByStamp`); with `LEAN_READ_RECORD_FULL=1`, every observation and an empty
 `filtered`, for the check that compares Lake's verdict on both (`LAKE_READS_CHECK`). The import loader's own loads, most
 of the observations, are left out before entries are built for them (`takeMarkedUnkeyed`); with
 `LEAN_READ_RECORD_CHECK=1`, for tests, the entries of every observation are built and filtered too, and a `lean` whose
@@ -405,19 +417,21 @@ def write (file : System.FilePath) (imports : Array System.FilePath := #[]) (han
     else none
   let filter (reads : Array (Array String)) (plant : Plant) (leftOut : Bool × Bool) :=
     filterEntries cwd.toString sysroot.toString libDir.toString reads plant handedSet? none leftOut
+  -- The header loads that `expect` left out by their stamps, which no observation shows
+  let stamped ← leftOutByStamp
   let (reads, filtered) ←
     if full then pure (← all, (#[] : Array String))
     -- A planted defect is one of `filterEntries`, which then sees every observation
-    else if plant != .none && plant != .atOnce then filter (← all) plant (false, false)
+    else if plant != .none && plant != .atOnce then filter (← all) plant stamped
     else do
       let root := (← (IO.FS.realPath sysroot).toBaseIO).toOption.bind (normalizePath ·.toString)
       let (rest, leftOut) ← takeMarkedUnkeyed cwd.toString (if handed then imports else #[])
         (← toolchainRoots sysroot.toString libDir.toString) ((normalizePath libDir.toString).getD "") (root.getD "")
         (sysroot / Lean.Toolchain.manifestFile)
-      let r ← filter (rest ++ loaded) .none leftOut
+      let r ← filter (rest ++ loaded) .none (leftOut.1 || stamped.1, leftOut.2 || stamped.2)
       let r := if plant == .atOnce then (r.1.pop, r.2) else r
       if check then
-        let expected ← filter (← all) .none (false, false)
+        let expected ← filter (← all) .none stamped
         if r != expected then
           IO.eprintln s!"read record: {r.1.size} entries left of the loads asked about at once ({r.2}), \
             {expected.1.size} of every observation ({expected.2})"

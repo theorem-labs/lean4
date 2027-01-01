@@ -439,7 +439,11 @@ static void record_entry(std::string spelling, char const * op, struct stat cons
      (`Lean.Toolchain.verifiedFile`: device, inode, size, modification and status-change times, written by `verify` once
      the file's bytes matched the manifest), found by binary search in an index of the file's lines built once, since
      the file lists the manifest's paths in their byte order. A load that reached that object read the bytes the
-     manifest binds, which the toolchain's identity keys. Any other is recorded and decided as before
+     manifest binds, which the toolchain's identity keys. It leaves no entry, but the record says that it left a load out
+     under the toolchain, as for a load its writer leaves out by the manifest: under the library directory
+     (`expected_lib`) or elsewhere under the root (`g_stamp_left_lib`, `g_stamp_left_sys`,
+     `lean_read_record_left_out_by_stamp`), so that `filtered` names that directory and Lake checks that it is the
+     toolchain Lake runs (`Lake.ModuleReads.classify`). Any other is recorded and decided as before
      (`lean_read_record_take_marked_unkeyed`, `filterEntries`).
    Only a comparison of the object the load reached (for an `mmap`, the open descriptor's `fstat`) leaves an entry out:
    a path neither names exactly, an unreadable `.verified` file, a line that does not parse, or a field that differs is
@@ -475,6 +479,12 @@ static std::string & expected_root() {
     static std::string s;
     return s;
 }
+/* The toolchain's library directory as the record's writer names it (`Lean.getLibDir`, normalized), which is under
+   `expected_root` except in a stage-0 build. */
+static std::string & expected_lib() {
+    static std::string s;
+    return s;
+}
 /* The handed plugins and dynlibs (`lean_read_record_handed_lib`), by real path: the object Lake took the key's hash from
    (the `lib` lines of the stamps file). */
 static std::unordered_map<std::string, expected_object> & handed_libs() {
@@ -483,6 +493,9 @@ static std::unordered_map<std::string, expected_object> & handed_libs() {
 }
 static std::atomic<bool> g_expecting(false);
 static bool g_expect_any = false;
+/* Whether a header load was left out by its `.verified` stamp under `expected_lib`, and one elsewhere under
+   `expected_root` (`lean_read_record_left_out_by_stamp`). */
+static std::atomic<bool> g_stamp_left_lib(false), g_stamp_left_sys(false);
 
 #ifndef LEAN_WINDOWS
 /* Takes a decimal number from the front of `s`, followed by `end` (by nothing if `end` is 0), and drops both. */
@@ -596,7 +609,8 @@ static bool take_verified_stamp(std::string_view s, expected_object & e) {
 #endif
 
 /* Whether the header load of the absolute path `p` reached the object it is expected to reach (`handed_objects`,
-   `expected_root`), so that it leaves no entry. */
+   `expected_root`), so that it leaves no entry. One under the toolchain's root that is left out so is noted under its
+   directory (`g_stamp_left_lib`, `g_stamp_left_sys`). */
 static bool expected_load(std::string_view p, struct stat const & st) {
 #ifndef LEAN_WINDOWS
     if (!g_expecting.load(std::memory_order_acquire)) return false;
@@ -609,9 +623,15 @@ static bool expected_load(std::string_view p, struct stat const & st) {
         return false;
     std::string_view v = verified_stamp(p.substr(root.size() + 1));
     if (v.empty()) return false;
-    if (g_expect_any) return true;
-    expected_object e;
-    return take_verified_stamp(v, e) && e.same(o);
+    if (!g_expect_any) {
+        expected_object e;
+        if (!take_verified_stamp(v, e) || !e.same(o)) return false;
+    }
+    std::string const & lib = expected_lib();
+    bool under_lib = lib.size() >= 2 && p.size() > lib.size() && p.compare(0, lib.size(), lib) == 0 &&
+        p[lib.size()] == '/';
+    (under_lib ? g_stamp_left_lib : g_stamp_left_sys).store(true, std::memory_order_release);
+    return true;
 #else
     (void)p; (void)st;
     return false;
@@ -917,13 +937,15 @@ extern "C" LEAN_EXPORT obj_res lean_io_start_read_record(obj_arg) {
     return io_result_mk_ok(box(0));
 }
 
-/* ReadRecord.expect (stamps root : @& String) : IO Unit: before the record starts, the objects the import header's
-   plain loads are expected to reach (`expected_load`): the lines `<path>\t<dev>\t<ino>\t<state>` of the file `stamps`
-   (none if empty), and the files under `root`, the toolchain's root, with the stamps of its `.verified` file. A line
-   that is not four fields, whose path is not absolute and normal, or whose state is not a file's (`file:…`, as
-   `read_state` writes it) is left out. The file is read with plain system calls, which the record does not see. Called
-   once; nothing with `LEAN_READ_RECORD_FULL=1` or a planted defect other than `expect-any`. */
-extern "C" LEAN_EXPORT obj_res lean_read_record_expect(b_obj_arg stamps, b_obj_arg root, obj_arg) {
+/* ReadRecord.expect (stamps root libDir : @& String) : IO Unit: before the record starts, the objects the import
+   header's plain loads are expected to reach (`expected_load`): the lines `<path>\t<dev>\t<ino>\t<state>` of the file
+   `stamps` (none if empty), and the files under `root`, the toolchain's root, with the stamps of its `.verified` file.
+   A line that is not four fields, whose path is not absolute and normal, or whose state is not a file's (`file:…`, as
+   `read_state` writes it) is left out. The file is read with plain system calls, which the record does not see.
+   `libDir` is the library directory as the record's writer names it, normalized (`expected_lib`; empty for none, and
+   then every load left out by its stamp counts under the root). Called once; nothing with `LEAN_READ_RECORD_FULL=1` or
+   a planted defect other than `expect-any`. */
+extern "C" LEAN_EXPORT obj_res lean_read_record_expect(b_obj_arg stamps, b_obj_arg root, b_obj_arg lib_dir, obj_arg) {
 #ifndef LEAN_WINDOWS
     if (g_read_record_on.load(std::memory_order_acquire) || g_expecting.load(std::memory_order_acquire))
         return io_result_mk_ok(box(0));
@@ -975,11 +997,23 @@ extern "C" LEAN_EXPORT obj_res lean_read_record_expect(b_obj_arg stamps, b_obj_a
     std::string r(string_cstr(root), lean_string_size(root) - 1);
     while (r.size() > 1 && r.back() == '/') r.pop_back();
     if (!r.empty() && r[0] == '/' && is_normal_path(r)) expected_root() = r;
+    std::string l(string_cstr(lib_dir), lean_string_size(lib_dir) - 1);
+    while (l.size() > 1 && l.back() == '/') l.pop_back();
+    if (!l.empty() && l[0] == '/' && is_normal_path(l)) expected_lib() = l;
     g_expecting.store(true, std::memory_order_release);
 #else
-    (void)stamps; (void)root;
+    (void)stamps; (void)root; (void)lib_dir;
 #endif
     return io_result_mk_ok(box(0));
+}
+
+/* ReadRecord.leftOutByStamp : IO (Bool × Bool): whether a header load was left out by its `.verified` stamp under the
+   library directory `expect` was given, and whether one was elsewhere under the toolchain's root (`expected_load`). */
+extern "C" LEAN_EXPORT obj_res lean_read_record_left_out_by_stamp(obj_arg) {
+    object * r = alloc_cnstr(0, 2, 0);
+    cnstr_set(r, 0, box(g_stamp_left_lib.load(std::memory_order_acquire)));
+    cnstr_set(r, 1, box(g_stamp_left_sys.load(std::memory_order_acquire)));
+    return io_result_mk_ok(r);
 }
 
 /* Whether a library mapped after startup at the real path `path`, whose open descriptor's `fstat` is `st`, is a handed
