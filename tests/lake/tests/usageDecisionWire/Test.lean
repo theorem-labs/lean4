@@ -76,8 +76,8 @@ def main : IO UInt32 := do
   check failures (Rule.all.size == (Rule.all.map (·.label)).toList.eraseDups.length) "each rule is in Rule.all once"
   check failures ((Rule.all.filterMap (·.flag?)).size ≥ 8) "uncacheable is in Rule.all with each trace flag"
   -- a keep, and a compile with each rule a decision gives, as the decision's producer writes them
-  let writer : EntryWriter := {writer := "lake", build := some "b0", commit := none,
-    createdAt := "2026-12-29T00:00:00Z"}
+  let writer : EntryWriter :=
+    {writer := "lake", build := some "b0", commit := none, createdAt := "2026-12-29T00:00:00Z"}
   let keep := recordOf spec.module (some identity) (.keep entry) 2 17 1234 3 (compileBinding spec)
     (some (.here, writer))
   roundTrip failures "a keep" keep
