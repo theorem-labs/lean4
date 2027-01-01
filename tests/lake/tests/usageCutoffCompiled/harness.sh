@@ -1472,8 +1472,8 @@ collide_drop_loser_s0() {
 collide_drop_loser_s1() { printf 'import Lean\ndef zdummy : Nat := 1\n' > T/Z.lean; }
 collide_drop_loser_c_check() {
   grep -qE 'Built T\.C( |$)' ../collide_drop_loser.1.log &&
-    grep -F '"module":"T.C"' ../collide_drop_loser.1.dec.jsonl | grep -F '"verdict":"compile"' |
-      grep -F '"provider":"T.Z"' | grep -qF '"question":"const foo._redArg exact"'
+    grep -qF '"question":"const foo._redArg exact"' < <(grep -F '"module":"T.C"' ../collide_drop_loser.1.dec.jsonl |
+      grep -F '"verdict":"compile"' | grep -F '"provider":"T.Z"')
 }
 collide_drop_loser_module_c_check() { grep -qE 'Replayed T\.C( |$)' ../collide_drop_loser.1.log; }
 

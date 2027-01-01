@@ -73,7 +73,7 @@ elif [ "$(value b1)" != "$(value a1)" ]; then results+=("restore: INVALID")
 else results+=("restore: RESTORED"); fi
 mkdir work/a/pairs/sub
 build work/a a3 T.N
-if grep -q 'Built T.N' work/a3.out && value a3 | grep -q 'sub'; then results+=("added: NO GAP")
+if grep -q 'Built T.N' work/a3.out && grep -q 'sub' < <(value a3); then results+=("added: NO GAP")
 elif ! grep -q 'Built T.N' work/a3.out; then results+=("added: GAP")
 else results+=("added: INVALID ('$(value a3)')"); fi
 build work/a u1 T.U

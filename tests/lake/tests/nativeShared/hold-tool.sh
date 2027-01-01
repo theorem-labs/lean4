@@ -22,7 +22,7 @@ else
 fi
 # A check that must restore from the cache (`$HOLD_DIR/nocompile`, obj-map) makes no output: a compile or archive fails
 # and says so. Lake's probes of the compiler's identity (no output, or `-###`, which runs nothing) still run
-if [ -e "$D/nocompile" ] && [ -n "$out" ] && ! printf '%s\n' "$@" | grep -qx -- '-###'; then
+if [ -e "$D/nocompile" ] && [ -n "$out" ] && ! grep -qx -- '-###' < <(printf '%s\n' "$@"); then
   echo "hold-tool.sh: no compile while $D/nocompile exists ($out)" >&2; exit 1
 fi
 # Churn (link-churn): a command whose output's name matches the glob in `$HOLD_DIR/churn-match` appends its output to

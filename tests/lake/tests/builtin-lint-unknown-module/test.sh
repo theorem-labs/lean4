@@ -22,7 +22,7 @@ match_pat "^$root/(\./)?Foo/Old\.lean:4:6: warning: Variable name \`unusedInOld\
 # ...and record mode edits it.
 lake_out lint --record-exceptions Foo.Main
 match_pat "^recording 1 exception in $root/(\./)?Foo/Old\.lean" produced.out
-grep -A1 -E 'set_option linter.unusedVariables false in' Foo/Old.lean | grep -qF 'def oldUnusedVar'
+grep -qF 'def oldUnusedVar' < <(grep -A1 -E 'set_option linter.unusedVariables false in' Foo/Old.lean)
 
 # Without the source, report mode names the module's path relative to the
 # working directory, and record mode cannot locate the file: it records

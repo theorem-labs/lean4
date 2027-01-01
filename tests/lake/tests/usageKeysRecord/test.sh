@@ -209,8 +209,8 @@ for m in $MODS; do
   rc=0; compare "$m" "work/keys/T/$m.qkeys" || rc=$?
   case $rc in 0) row "$m" keys PASS ;; 1) row "$m" keys FAIL ;; *) row "$m" keys UNKNOWN ;; esac
   # The full recording must ask for T.Solo's compiled code, else that row shows nothing about it
-  if [ "$m" = SoloUse ] && ! (cd work/keys && lean --run "$here/../qtrace.lean" "$here/work/full/T/$m.qtrace") |
-      grep 'declMapExt' | grep -q 'T\.Solo'; then
+  if [ "$m" = SoloUse ] && ! grep -q 'T\.Solo' < <( (cd work/keys && lean --run "$here/../qtrace.lean" "$here/work/full/T/$m.qtrace") |
+      grep 'declMapExt'); then
     row "$m" keys UNKNOWN "(no question for the compiled code of T.Solo)"
   fi
   if cmp -s "work/keys/T/$m.qkeys" "work/keys2/T/$m.qkeys"; then row "$m" twice PASS; else row "$m" twice FAIL; fi

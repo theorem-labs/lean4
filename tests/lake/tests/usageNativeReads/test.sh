@@ -164,7 +164,7 @@ judge() {
   elif [ "$got" != "$want" ]; then result "$row" "BAD: $got, wanted $want; equal to a build from nothing; $why"
   elif [ "$wantReads" = some ] && [ "$reads" -eq 0 ]; then result "$row" "BAD: no library read, wanted at least one; $why"
   elif [ "$wantReads" = zero ] && [ "$reads" -ne 0 ]; then result "$row" "BAD: $reads libraries read, wanted none; $why"
-  elif [ -n "$reason" ] && ! cat "$W/$row-0.out" "$W/$row-1.out" | grep -qE "$reason"; then
+  elif [ -n "$reason" ] && ! grep -qE "$reason" "$W/$row-0.out" "$W/$row-1.out"; then
     result "$row" "BAD: $got, but no line gives the rule's reason ($reason); $why"
   else result "$row" "OK: $got, equal to a build from nothing; $why"; fi
 }

@@ -19,7 +19,7 @@ marker='recorded by'
 # mentioning $2 (i.e. it was inserted directly before that docstring).
 assert_precedes() {
   echo "? '$1' precedes '$2'"
-  if grep -A1 -E "set_option $1 false in" Violations.lean | grep -qF -- "$2"; then
+  if grep -qF -- "$2" < <(grep -A1 -E "set_option $1 false in" Violations.lean); then
     return 0
   else
     echo "FAILURE: '$1' exception was not inserted before '$2'"
@@ -32,7 +32,7 @@ assert_precedes() {
 # it is not a `set_option ... false in`).
 assert_not_recorded() {
   echo "? '$1' has no recorded exception"
-  if grep -B1 -F -- "$1" Violations.lean | grep -qE 'set_option .* false in'; then
+  if grep -qE 'set_option .* false in' < <(grep -B1 -F -- "$1" Violations.lean); then
     echo "FAILURE: '$1' unexpectedly got a recorded exception"
     cat Violations.lean
     return 1

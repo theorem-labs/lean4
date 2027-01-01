@@ -256,7 +256,7 @@ gc_old_rows() {
   loose=$(python3 gc_graph.py loose "$root") || fail "gc $kind old: UNKNOWN: no list of what nothing references"
 
   # the store that Lake picks itself, which takes no simulated time
-  if run picked "${picked[@]}" && [ "$(marks)" = "$loose" ] && marks | grep -qx "$orphan" && held old && held inline
+  if run picked "${picked[@]}" && [ "$(marks)" = "$loose" ] && grep -qx "$orphan" < <(marks) && held old && held inline
   then ok "gc $kind old: a collection marks the orphan, and nothing that an old entry names, indexed or in a manifest"
   else fail "gc $kind old: the marks are not what nothing references: $(said picked)"; fi
   first=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["first"])' "$root/gc/unreferenced/$orphan") ||

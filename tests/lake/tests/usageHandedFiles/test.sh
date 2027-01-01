@@ -196,7 +196,7 @@ app() {
   first plugin "$W/plugin/a/App" T.R T.R "$W/plugin/a/App/T/R.lean" && build plugin-2 "$W/plugin/b/App" T.R || exit 1
   libs=$(cd "$W/plugin" && find a/P b/P -name '*.so' -exec sha256sum {} + | sort)
   # The same bytes at two places; without a library, or with other bytes, the row asks nothing
-  if [ -z "$libs" ] || printf '%s\n' "$libs" | awk '{print $1}' | uniq -c | grep -qv '^ *2 '; then
+  if [ -z "$libs" ] || grep -qv '^ *2 ' < <(printf '%s\n' "$libs" | awk '{print $1}' | uniq -c); then
     printf '%s\n' "$libs"
     invalid plugin "the two trees' libraries differ, or there is none"
   fi

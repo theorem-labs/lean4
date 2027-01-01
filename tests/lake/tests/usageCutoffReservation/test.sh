@@ -350,7 +350,7 @@ PY
       b=$fails
       if [ -f hbon/$LIB/S.trace ]; then trace_log hbon/$LIB/S.trace > hbon/S.log.json; else : > hbon/S.log.json; fi
       echo "T.S's log after the edit: $(cat hbon/S.log.json)"
-      grep -F 'stderr:' hbon/S.log.json | grep -qF "$WHY" || sfail "stderr: T.S's compile logged no failure on its standard error"
+      grep -qF "$WHY" < <(grep -F 'stderr:' hbon/S.log.json) || sfail "stderr: T.S's compile logged no failure on its standard error"
       row_ok stderr $b
       b=$fails
       echo "T.S's trace: flag '$(flag_detail hbon/$LIB/S.qtrace)', questions $(questions hbon/$LIB/S.qtrace), commands \

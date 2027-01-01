@@ -192,7 +192,7 @@ if [ $n = 0 ]; then fail "w2: UNKNOWN: no part to compare"
 elif [ ${#differ[@]} -gt 0 ]; then fail "w2: restored parts that differ from a clean build's: ${differ[*]}"
 else ok "w2: every restored part ($n, kinds: $kinds) equals a clean build's"; fi
 for k in olean olean.server olean.private ilean ir ir.sig c; do
-  parts "$work/w2.restored" | grep -q "\.$k\$" || fail "w2: UNKNOWN: no .$k part was restored"
+  grep -q "\.$k\$" < <(parts "$work/w2.restored") || fail "w2: UNKNOWN: no .$k part was restored"
 done
 
 # W3, an empty tree after an edit (N declares `Demo.helper`, which C looked up and did not find): only N and C compile.

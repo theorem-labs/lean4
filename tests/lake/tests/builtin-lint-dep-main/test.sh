@@ -43,7 +43,7 @@ check_report
 # followed by a line mentioning $2.
 assert_precedes() {
   echo "? '$1' precedes '$2'"
-  if grep -A1 -E "set_option $1 false in" Main.lean | grep -qF -- "$2"; then
+  if grep -qF -- "$2" < <(grep -A1 -E "set_option $1 false in" Main.lean); then
     return 0
   else
     echo "FAILURE: '$1' exception was not inserted before '$2'"

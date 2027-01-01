@@ -33,7 +33,7 @@ setv() {
 only_version() {
   test_exp -f "$1"
   if ! LC_ALL=C grep -a -q -- "$2-version-$3" "$1"; then echo "FAILURE: $1 lacks $2-version-$3"; return 1; fi
-  if LC_ALL=C grep -a -o -- "$2-version-[0-9]*" "$1" | grep -v -x -q -- "$2-version-$3"; then
+  if grep -v -x -q -- "$2-version-$3" < <(LC_ALL=C grep -a -o -- "$2-version-[0-9]*" "$1"); then
     echo "FAILURE: $1 holds the tag of another version: $(LC_ALL=C grep -a -o -- "$2-version-[0-9]*" "$1" | sort -u | tr '\n' ' ')"
     return 1
   fi

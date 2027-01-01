@@ -40,7 +40,7 @@ no_match_pat 'could not' produced.out
 # before a line mentioning $3.
 assert_precedes() {
   echo "? '$2' precedes '$3' in $1"
-  if grep -A1 -E "set_option $2 false in" "$1" | grep -qF -- "$3"; then
+  if grep -qF -- "$3" < <(grep -A1 -E "set_option $2 false in" "$1"); then
     return 0
   else
     echo "FAILURE: '$2' exception was not inserted before '$3'"

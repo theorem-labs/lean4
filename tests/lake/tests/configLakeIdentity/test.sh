@@ -35,7 +35,7 @@ digest_file="$(lean --print-prefix)/lib/lean/compiler-digest"
 if [ -e "$digest_file" ]; then compiler=$(head -n 1 "$digest_file"); else compiler=none; fi
 lake=${own##*+lake.}
 test_exp "$own" = "$commit+compiler.$compiler+lake.$lake"
-echo "$own" | grep -Eq '^[0-9a-f]{40}\+compiler\.([0-9a-f]{64}|none)\+lake\.(bid|sha256)-[0-9a-f]+$'
+grep -Eq '^[0-9a-f]{40}\+compiler\.([0-9a-f]{64}|none)\+lake\.(bid|sha256)-[0-9a-f]+$' <<< "$own"
 # The same Lake, in another process, reuses the file.
 test_run resolve-deps
 test_exp "$(elaborations)" = 1

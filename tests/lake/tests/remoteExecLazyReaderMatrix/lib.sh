@@ -1338,7 +1338,7 @@ recover_lost_keep() {
 warns_about() {
   local descr
   descr=$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["descr"])' "$1")
-  grep -F -- "$descr" "$2" | grep -qi warning
+  grep -qi warning < <(grep -F -- "$descr" "$2")
 }
 
 run_build_cmd() {
