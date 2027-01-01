@@ -485,7 +485,8 @@ def newStagingDir : IO FilePath := do
 The lock comes first, so that no sweep takes the new directory for an ended session's, and the directory is a new private
 one under its final name only once it is whole. -/
 def openRunFiles (suffix : String) : IO (FilePath × IO.FS.Handle) := do
-  let temp ← newStagingDir
+  -- Absolute, whatever the setting or `TMPDIR` says: `rewrapper` runs in a folder below it
+  let temp ← IO.FS.realPath (← newStagingDir)
   try
     let base := temp.parent.getD "."
     sweepRunFiles base

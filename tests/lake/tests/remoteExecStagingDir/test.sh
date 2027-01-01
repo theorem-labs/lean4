@@ -10,6 +10,7 @@
 #            session's directory goes when the build ends
 #   named    the setting names an existing directory: every staged file is below a call directory of the session's
 #            directory there, nothing of the build is left in it, and none of it went to TMPDIR
+#   relative the setting is a path relative to the directory in which Lake starts: every staged file has an absolute path
 #   missing  the setting names no directory: the build fails before any request, and the error names the setting
 #   file     the setting names a file: the same
 source ../common.sh
@@ -19,7 +20,7 @@ if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: the runtime digest reads /proc/self/maps (Linux only)"
   exit 0
 fi
-: "${CASES=default named missing file}"
+: "${CASES=default named relative missing file}"
 want() { case " $CASES " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 unset LAKE_REMOTE_EXEC_STAGING_DIR LAKE_REMOTE_EXEC_LAZY
 export LAKE_USAGE_FIRST_QUESTIONS=0 LAKE_USAGE_FULL_TRACE=0
@@ -41,7 +42,7 @@ build() (
   if remote_build "$label" "$tree" T.C > /dev/null; then echo built; else echo failed; fi
 )
 # staged LABEL BASE: how many requests went out, how many files were staged for them, and how many of those were below
-# `BASE/lake-re-run-files.*/call*/`. UNKNOWN when no request staged a file, which this check cannot judge.
+# `BASE/lake-re-run-files.*/call*/`, and by an absolute path there. UNKNOWN when no request staged a file, which this check cannot judge.
 staged() {
   "$PYTHON" - "$W/$1.requests" "$2" << 'PY'
 import json, os, re, sys
@@ -51,7 +52,8 @@ runs = [r for r in rows if r.get("method") == "run"]
 paths = [i["path"] for r in runs for i in r["params"].get("inputs", []) if "path" in i]
 below = re.compile(re.escape(base) + r"/lake-re-run-files\.[^/]+/call[^/]+/")
 inside = sum(bool(below.match(os.path.realpath(os.path.dirname(p)) + "/")) for p in paths)
-print(f"{len(runs)} {len(paths)} {inside}" if paths else f"{len(runs)} UNKNOWN: no staged file in {log}")
+absolute = sum(bool(below.match(p)) for p in paths)
+print(f"{len(runs)} {len(paths)} {inside} {absolute}" if paths else f"{len(runs)} UNKNOWN: no staged file in {log}")
 PY
 }
 # left DIR: the entries of DIR, sorted, `none` for none
@@ -70,7 +72,9 @@ fi
 
 if want named; then
   new_tree "$W/named"
-  mkdir -p "$W/stage"
+  # What a killed session left there goes too
+  mkdir -p "$W/stage/lake-re-run-files.1.1.dead.tmp"
+  echo planted > "$W/stage/lake-re-run-files.1.1.dead.tmp/999"
   r=$(build named "$W/named" LAKE_REMOTE_EXEC_STAGING_DIR="$W/stage")
   read -r runs files inside _ <<< "$(staged named "$W/stage")"
   row named "$r $([ "$runs" -gt 0 ] && echo runs) $([ "$files" = "$inside" ] && echo all-inside || echo "$inside of $files")" \
@@ -78,6 +82,15 @@ if want named; then
   row named "$(left "$W/stage")" none "the named directory after the build"
   read -r _ _ in_tmp _ <<< "$(staged named "$W/tmp")"
   row named "$in_tmp $(sessions "$W/tmp")" "0 0" "staged files and session directories in TMPDIR"
+fi
+
+if want relative; then
+  new_tree "$W/relative"
+  mkdir -p "$W/relative/stage"
+  r=$(cd "$W/relative" && build relative "$W/relative" LAKE_REMOTE_EXEC_STAGING_DIR=stage)
+  read -r runs files _ absolute <<< "$(staged relative "$W/relative/stage")"
+  row relative "$r $([ "$runs" -gt 0 ] && echo runs) $([ "$files" = "$absolute" ] && echo all-absolute || echo "$absolute of $files")" \
+    "built runs all-absolute" "the build, its requests, and its staged files by an absolute path in the setting"
 fi
 
 # refused LABEL VALUE: the build with the setting VALUE, its requests, and whether its output names the setting
