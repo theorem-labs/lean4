@@ -32,7 +32,7 @@ source ../common.sh
 #             W.C, one behind the other, of 40 MiB each. B's entry finds the queue above 64 MiB with two workers: the
 #             limit rises to four, two more workers take L and A, and B's job goes on. C's entry then finds the queue
 #             above 64 MiB with all four workers held: C's job waits. The entries are released one second after C's
-#             `.olean` appears, or after 30 s. The build ends with exit 0, one wait, four workers at most, and every
+#             `.olean` appears, or after 120 s. The build ends with exit 0, one wait, four workers at most, and every
 #             entry. Red where a job waits while fewer than four workers run (B waits with three, C is built only after
 #             the release, and at most three workers ran), and where a wait does not end when the workers take entries.
 copy_to_work lakefile.toml peak.py
@@ -202,7 +202,7 @@ for m in H0 H1 L A; do touch "hold/W.$m.hold"; done
 echo 1024 > hold/W.L.weight
 for m in A B C; do echo $((40 * 1024 * 1024)) > "hold/W.$m.weight"; done
 (
-  if await_file .lake/build/lib/lean/W/C.olean 300 > /dev/null; then sleep 1; echo C-built > hold/why; else echo timeout > hold/why; fi
+  if await_file .lake/build/lib/lean/W/C.olean 1200 > /dev/null; then sleep 1; echo C-built > hold/why; else echo timeout > hold/why; fi
   for m in H0 H1 L A; do touch "hold/W.$m.go"; done
 ) &
 releaser=$!

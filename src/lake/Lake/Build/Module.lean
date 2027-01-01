@@ -5310,7 +5310,8 @@ def entryWeight (spec : Lake.Usage.CompileSpec) (keys : ByteArray) (trace? times
 Runs `act`, the store entry of `mod`'s compile (`Module.recordEntry`), behind the module's job, so that no importer waits
 for it: the build's entry workers (`UsageContext.entryWork`) take it in turn, each on a thread of its own, two at once
 while the build's jobs run, more while the waiting ones hold more than `EntryWork.maxBytes` (one more for each oldest
-entry taken so, up to `EntryWork.writers`, so that one entry can add more than one; none stops before the build's end),
+entry taken so, up to `EntryWork.writers`, so that one entry can add more than one; the limit does not fall before the
+build's end),
 and one per build slot at its end, each with the bytes of one output at a time. `weight` is what the entry holds while
 it waits (`entryWeight`). This job runs no entry: it waits only when `EntryWork.writers` workers run and the waiting
 entries still hold more than `EntryWork.maxBytes`, until the workers have taken enough (`EntryWork.submit`), so that
