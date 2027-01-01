@@ -270,15 +270,16 @@ cache_writable() {
 
 # entry_expected EXT: the start left an entry of T.B's EXT in the cell's Lake cache. Only a build that writes the cache
 # stores a file in it, and only a file that it has on disk: in lazy mode T.B's `.olean` when the start asks for it, and
-# every output of a build without lazy fetches (F16 `rel`, the reference Lake). F15's start
+# every output of a build without lazy fetches (F16 `rel`, a reference Lake without the lazy reader). F15's start
 # writes the cache with the package's setting, else LAKE_ARTIFACT_CACHE=true when the combination turns it on; F16's
 # `rst` start with the cutoff on (LAKE_ARTIFACT_CACHE=true, the package's setting comes after it), which asks for the
-# file, its `rel` start with lac-t; F5's and F17's starts never.
+# file, its `rel` start with lac-t, but not by a reference with the lazy reader, as it asks for T.C only; F5's and F17's
+# starts never.
 entry_expected() {
   case $fault:$var in
     F15:*) [ "$1" = olean ] && [[ $var == *pac-t* || $var == *lac-t.pac-u* ]] ;;
     F16:rst*) [ "$1" = olean ] && [ "$cut" = c1 ] ;;
-    F16:rel*) [[ $var == *lac-t* ]] ;;
+    F16:rel*) [[ $var == *lac-t* ]] && ! lazy_reference ;;
     *) false ;;
   esac
 }
@@ -371,38 +372,52 @@ has_lazy_reader() {
 }
 lacks_lazy_reader() { ! has_lazy_reader "$1"; }
 
-# reference_lake: the Lake without this change, the lazy reader, that builds F16's `rel` start: PRE_LAZY_READER_LAKE,
-# else the Job toolchain's own release Lake, `$BUILD_DIR/bin/lake`. Not C_SOURCE_REFERENCE_LAKE: that one is the
-# release before the tested one, which may have the lazy reader, and then its start leaves T.B's files at the service,
-# not in the Lake cache, as `entry_expected` and the baseline records of the `rel` cells take it. It must be an
-# executable other than the tested Lake, by its own bytes or by the Lake library it loads (`lake_identity`), and without
-# the lazy reader (`has_lazy_reader`); the harness runs no `rel` cell where no such Lake is named
-# (`no_reference_lake`), so a failure here is a named reference's.
+# named_reference: the path of the Lake that builds F16's `rel` starts, one in a run: PRE_LAZY_READER_LAKE, a Lake without
+# the lazy reader; else C_SOURCE_REFERENCE_LAKE, the release before the tested one, which can have it; else the Job
+# toolchain's own release Lake, `$BUILD_DIR/bin/lake`
+named_reference() { echo "${PRE_LAZY_READER_LAKE:-${C_SOURCE_REFERENCE_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}}}"; }
+
+# reference_lake: `named_reference`, checked before it builds a start. It must be an executable other than the tested
+# Lake, by its own bytes or by the Lake library it loads (`lake_identity`), and PRE_LAZY_READER_LAKE must be without the
+# lazy reader (`has_lazy_reader`). A reference with it leaves the mark of `lazy_reference` in the group's directory. The
+# harness runs no `rel` cell where no such Lake is named (`no_reference_lake`), so a failure here is a named reference's.
 reference_lake() {
-  local ref=${PRE_LAZY_READER_LAKE:-${BUILD_DIR:+$BUILD_DIR/bin/lake}} tested
+  local ref tested
+  ref=$(named_reference)
   tested=$(command -v "$LAKE")
-  setup_check 'F16 needs a reference Lake: PRE_LAZY_READER_LAKE or $BUILD_DIR/bin/lake' test -x "${ref:-/nonexistent}"
+  setup_check 'F16 needs a reference Lake: PRE_LAZY_READER_LAKE, C_SOURCE_REFERENCE_LAKE or $BUILD_DIR/bin/lake' \
+    test -x "${ref:-/nonexistent}"
   echo "reference Lake $ref: $(lake_identity "$ref" | paste -sd ' ');" \
     "tested Lake $tested: $(lake_identity "$tested" | paste -sd ' ')" | tee "$G/reference-lake" >&2
   setup_check 'the reference Lake is the tested Lake' test "$(lake_identity "$ref")" != "$(lake_identity "$tested")"
-  setup_check 'the reference Lake has the lazy reader (it reads LAKE_REMOTE_EXEC_LAZY)' lacks_lazy_reader "$ref"
+  if [ -n "${PRE_LAZY_READER_LAKE:-}" ]; then
+    setup_check 'the reference Lake has the lazy reader (it reads LAKE_REMOTE_EXEC_LAZY)' lacks_lazy_reader "$ref"
+  elif has_lazy_reader "$ref"; then
+    touch "$G/lazy-reference"
+  fi
   echo "$ref"
 }
 
-# no_reference_lake: succeeds, printing why, when no Lake without the lazy reader other than the tested one can build
-# F16's `rel` start: none is named (PRE_LAZY_READER_LAKE), and the toolchain's `$BUILD_DIR/bin/lake` is missing, is the
-# tested Lake (`lake_identity`), as in the repository's CI, or has the lazy reader (`has_lazy_reader`)
+# lazy_reference: the Lake that built the group's `rel` start has the lazy reader, so that with the setting on its start
+# left T.B's files at the service: none in the tree, no entry in the Lake cache, as an `rst` start leaves them once its
+# entry is set aside
+lazy_reference() { [ -e "$G/lazy-reference" ]; }
+
+# no_reference_lake: succeeds, printing why, when no Lake other than the tested one is there to build F16's `rel` start:
+# none is named (PRE_LAZY_READER_LAKE, C_SOURCE_REFERENCE_LAKE), and the toolchain's `$BUILD_DIR/bin/lake` is missing, is
+# the tested Lake (`lake_identity`), as in the repository's CI, or has the lazy reader (`has_lazy_reader`), so that it
+# is no older release that somebody chose
 no_reference_lake() {
-  local ref=${BUILD_DIR:+$BUILD_DIR/bin/lake} tested
-  [ -z "${PRE_LAZY_READER_LAKE:-}" ] || return 1
+  local ref=${BUILD_DIR:+$BUILD_DIR/bin/lake} tested unset='PRE_LAZY_READER_LAKE and C_SOURCE_REFERENCE_LAKE are unset'
+  [ -z "${PRE_LAZY_READER_LAKE:-}${C_SOURCE_REFERENCE_LAKE:-}" ] || return 1
   tested=$(command -v "$LAKE")
   if [ -z "$ref" ] || [ ! -x "$ref" ]; then
-    echo "PRE_LAZY_READER_LAKE is unset and no \$BUILD_DIR/bin/lake is an executable (BUILD_DIR ${BUILD_DIR:-unset})"
+    echo "$unset and no \$BUILD_DIR/bin/lake is an executable (BUILD_DIR ${BUILD_DIR:-unset})"
   elif [ "$(lake_identity "$ref")" = "$(lake_identity "$tested")" ]; then
-    echo "PRE_LAZY_READER_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested:" \
+    echo "$unset and \$BUILD_DIR/bin/lake ($ref) is the tested Lake $tested:" \
       "$(lake_identity "$tested" | paste -sd ' ')"
   elif has_lazy_reader "$ref"; then
-    echo "PRE_LAZY_READER_LAKE is unset and \$BUILD_DIR/bin/lake ($ref) has the lazy reader"
+    echo "$unset and \$BUILD_DIR/bin/lake ($ref) has the lazy reader"
   else
     return 1
   fi
@@ -1058,6 +1073,7 @@ assert_command() {
         check "(a) T.B's .olean entry is in the Lake cache before the command" same_value "$(cat "$C/on/entry")" present
       fi
       if [ -d "$C/off/tree" ]; then names+=(--names "$C/off/tree"); fi
+      if [[ $fault:$var == F16:rel* ]] && lazy_reference; then names+=(--lazy-reference); fi
       check_py '(a)(b) the record at c180a1e4' baseline "$id" "$BASELINE" "$on.status" "$on.all" "$on.requests" \
         "$C/on/before.json" "$C/on/after.json" "${full[@]}" "${names[@]}"
       if [ -s "$C/off/before.json" ] && [ -s "$C/off/after.json" ]; then
