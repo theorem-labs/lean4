@@ -37,10 +37,18 @@ once() {
   for m in "$@"; do test_cmd_eq 1 decisions "$f" "$m"; done
 }
 
-# 1. A cold build compiles every module, each after one decision that finds no entry of its identity
+# 1. A cold build compiles every module, each after one decision that finds no entry of its identity. The entry that
+# each compile writes names the build that its decision lines name (`build`).
+usage_indexed cache/usage/v1 > cold.before
 build 0 cold
 once cold.jsonl T.A T.B T.C
 for m in T.A T.B T.C; do test_cmd usage_compiled cold.jsonl "$m" no-entry; done
+test_cmd usage_entries_build cache/usage/v1 cold.before cold.jsonl T.A T.B T.C
+# Its controls: it fails for the same entries with decisions that name another build, and for a build that wrote none
+sed -E 's/"build":"[0-9a-f]+"/"build":"00000000000000000000000000000000"/' cold.jsonl > otherbuild.jsonl
+test_cmd_fails usage_entries_build cache/usage/v1 cold.before otherbuild.jsonl T.A
+usage_indexed cache/usage/v1 > all.before
+test_cmd_fails usage_entries_build cache/usage/v1 all.before cold.jsonl
 
 # 2. Nothing changed: every module's Lake trace is up to date, and no module decides
 build 0 noop

@@ -616,6 +616,61 @@ usage_has_entry() {
   if [ -z "$entries" ]; then echo "FAILURE: $1 holds no entry of $2"; return 1; fi
 }
 
+# usage_indexed STORE: every entry name that an `idx/<identity>` file of the usage store STORE lists, one per line, and
+# nothing for a store that has no `idx` yet: the names before a build, for `usage_entries_build`.
+usage_indexed() {
+  python3 - "$1" <<'EOF'
+import json, os, sys
+idx = os.path.join(sys.argv[1], "idx")
+names = set()
+for ident in sorted(os.listdir(idx)) if os.path.isdir(idx) else []:
+    if ".tmp." not in ident:
+        with open(os.path.join(idx, ident), encoding="utf-8") as f:
+            names.update(json.load(f))
+for name in sorted(names):
+    print(name)
+EOF
+}
+
+# usage_entries_build STORE BEFORE DECISIONS MODULE...: each entry that STORE indexes now and the file BEFORE
+# (`usage_indexed` before the build) does not, the entries that the build wrote, names in its `build` the build id that
+# the build's decision lines in DECISIONS (`LAKE_USAGE_DECISIONS`) name, one id for all of them, also where the build
+# started over. Each MODULE has such an entry. Prints UNKNOWN and fails where the build wrote no entry or its decisions
+# name no build or more than one, so that it cannot pass on a build that wrote nothing.
+usage_entries_build() {
+  echo "? usage_entries_build ${*:4} ($1, $3)"
+  python3 - "$@" <<'EOF'
+import json, os, sys
+store, before, decisions, modules = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+idx = os.path.join(store, "idx")
+if not os.path.isdir(idx):
+    print(f"UNKNOWN: {store} has no idx directory: no build wrote an entry there")
+    sys.exit(1)
+old = set(open(before, encoding="utf-8").read().split())
+new = {}
+for ident in sorted(os.listdir(idx)):
+    if ".tmp." in ident:
+        continue
+    with open(os.path.join(idx, ident), encoding="utf-8") as f:
+        for name in json.load(f):
+            if name not in old:
+                with open(os.path.join(store, "cas", name), encoding="utf-8") as g:
+                    new[name] = json.load(g)
+rows = [json.loads(l) for l in open(decisions, encoding="utf-8") if l.strip()]
+builds = {r.get("build") for r in rows if r.get("record") == "decision"}
+if not new or len(builds) != 1 or None in builds:
+    print(f"UNKNOWN: {len(new)} new entries in {store}; decision builds {sorted(map(str, builds))} in {decisions}")
+    sys.exit(1)
+build = builds.pop()
+wrong = {n: (e.get("module"), e.get("build")) for n, e in new.items() if e.get("build") != build}
+missing = sorted(set(modules) - {e.get("module") for e in new.values()})
+if wrong or missing:
+    print(f"FAILURE: the decisions name build {build}; entries that name another: {wrong}; no new entry of: {missing}")
+    sys.exit(1)
+print(f"ok: {len(new)} new entries ({', '.join(sorted(e['module'] for e in new.values()))}) name build {build}")
+EOF
+}
+
 # usage_trace_kept TRACE: the Lake trace file TRACE was written by a keep (its `usageKeep` field, C4).
 usage_trace_kept() {
   python3 -c 'import json, sys; sys.exit(0 if "usageKeep" in json.load(open(sys.argv[1])) else 1)' "$1"

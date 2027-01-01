@@ -411,6 +411,7 @@ row_before() {
   seed before
   lose T.N3
   edit_m 1
+  usage_indexed "$(usage_store)" > "$W/before-edit.indexed"
   remote_build before-edit "$tree" -v "$LAST:elabArts"
   started_over before-edit T.M T.N3
   match_text 'lost its held output lib/presence/T/N3.olean' "$W/before-edit.out"
@@ -419,10 +420,17 @@ row_before() {
   test_cmd_eq 1 builds_of "$(decisions before-edit)"
   test_cmd_eq compile usage_decision "$(decisions before-edit)" T.N3 verdict
   test_cmd_eq held-records usage_decision "$(decisions before-edit)" T.N3 rule
+  # The entry that the second pass writes for T.N3 names that one build too, as a keep of it later shows
+  test_cmd usage_entries_build "$(usage_store)" "$W/before-edit.indexed" "$(decisions before-edit)" T.N3
   next_build before
   edit_m 2
   remote_build before-again "$tree" -v "$LAST:elabArts"
   all_kept before-again
+  # The keep of T.N3 names, as the build that wrote its entry, the build whose decision lines compiled T.N3
+  test_cmd_eq "$("$PYTHON" -c 'import json, sys
+print({json.loads(l)["build"] for l in open(sys.argv[1]) if l.strip()}.pop())' "$(decisions before-edit)")" \
+    "$PYTHON" -c 'import json, sys; print(json.loads(sys.argv[1])["build"])' \
+    "$(usage_decision "$(decisions before-again)" T.N3 writer)"
 }
 
 row_older() {

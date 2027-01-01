@@ -488,8 +488,8 @@ public structure Entry where
   compiler : Sha256
   reusedCommands : Nat := 0
   writer : String
-  /-- The id of the build of Lake that wrote it (`Internal.runningBuildId`), as that build's decisions name it
-  (`DecisionRecord.build`); `none` where no build of Lake did, but `lake cache usage-record --compile`, and in an entry
+  /-- The id of the build of Lake that wrote it (`Lake.decidingBuildId`: in a second pass the first pass's), as that
+  build's decisions name it (`DecisionRecord.build`); `none` where no build of Lake did, but `lake cache usage-record --compile`, and in an entry
   of version 7. -/
   build : Option String := none
   commit : Option String
@@ -589,7 +589,7 @@ public def Entry.retained (e : Entry) : RetainedEntry where
     (#[("trace", e.trace), ("reads", e.reads), ("times", e.times), ("commands", e.commands)] ++ e.outputs).filterMap
       fun (f, h?) => h?.map (f, ·)
 
-/-- What an entry of the version `v` before `entryVersion` keeps, from its fields. -/
+/-- What an entry of a version `v` outside `usableEntryVersions` keeps, from its fields. -/
 def RetainedEntry.ofFields? (v : Nat) (j : Json) : Except String RetainedEntry := do
   let keys := retainedKeys v
   exactKeys "ENTRY.json" j keys
@@ -853,8 +853,8 @@ of the compile identity, the toolchain's githash and what the compile was handed
 parts it got and its contribution digest), which binds every input of the compile but where its files are, so that `lake
 usage audit sample` recompiles a keep only from the inputs that build decided on, wherever a later build or the audit
 finds their files; `null` for any other record. `route` is the route it was decided on
-(`DecisionRoute`), and `build` the id of the build that decided (`Internal.runningBuildId`), so that a file two builds wrote
-is read as two builds; each is `null` where no build decided (`lake explain`, `lake decide`).
+(`DecisionRoute`), and `build` the id of the build that decided (`Lake.decidingBuildId`: in a second pass the first
+pass's), so that a file two builds wrote is read as two builds; each is `null` where no build decided (`lake explain`, `lake decide`).
 -/
 public structure DecisionRecord where
   record : RecordKind := .decision

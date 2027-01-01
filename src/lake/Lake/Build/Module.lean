@@ -4313,11 +4313,18 @@ def Module.compileSpec (mod : Module) (presetup : ModulePreSetup) (setup : Modul
     platform := System.Platform.target, contribDigests
   }
 
-/-- Appends a decision record, with the running build's id (in a second pass, `HeldQueue.decidedAs?`), to the build's
-sink (`LAKE_USAGE_DECISIONS`), if it has one. Gives the line, or why the sink does not have it. -/
-def appendDecision (record : Lake.Usage.DecisionRecord) : JobM (Except String String) := do
+/-- The build id that the build's decision records and store entries name: in a second pass the first pass's
+(`HeldQueue.decidedAs?`), which the build's decisions named from its start, else the running build's
+(`Internal.runningBuildId`). So a keep's `writer.build` is the `build` of the writing build's decision lines also where
+that build started over. -/
+def decidingBuildId : JobM (Option String) := do
   let first? ← (← getBuildContext).presence.atomically (m := BaseIO) (return (← get).decidedAs?)
-  let build ← if first?.isSome then pure first? else Internal.runningBuildId
+  if first?.isSome then return first? else Internal.runningBuildId
+
+/-- Appends a decision record, with the build's id (`decidingBuildId`), to the build's sink (`LAKE_USAGE_DECISIONS`), if
+it has one. Gives the line, or why the sink does not have it. -/
+def appendDecision (record : Lake.Usage.DecisionRecord) : JobM (Except String String) := do
+  let build ← decidingBuildId
   let record := {record with build}
   let line := record.line
   let some sink := (← getBuildContext).decisionSink? | return .ok line
@@ -5255,11 +5262,12 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
       pure closure
   let some tc := (← (ctx.usage.toolchain.atomically get : BaseIO _)).bind (·.toOption) | return
   if (← (ctx.usage.storeUnwritable.atomically get : BaseIO _)).isSome then return
-  -- The entry names the build that writes it, read here, where the build still runs
-  let build ← Internal.runningBuildId
-  if build.isNone then
+  -- The entry names the build that writes it, as the build's decisions name it (`decidingBuildId`), read here, where the
+  -- build still runs
+  if (← Internal.runningBuildId).isNone then
     logVerbose s!"{mod.name}: no store entry: no build runs that it could name"
     return
+  let build ← decidingBuildId
   -- A store that cannot be written fails no compile: its first failure is kept for the build's one warning at its end
   -- (`settleBuild`), and no entry is written from then on (`writeUsageEntries`, from each checkpoint)
   let replaced ← IO.mkRef false
