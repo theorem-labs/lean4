@@ -10,6 +10,9 @@ public import Lake.Util.Sha256
 public import Lean.Util.ModuleUsage.Basic
 public import Lean.Data.PersistentHashMap
 public import Std.Sync.Mutex
+public import Lake.Build.StampStore
+import Init.Data.String.Legacy
+import Init.Data.String.Search
 import Lean.Util.ReadRecord
 
 /-!
@@ -29,7 +32,19 @@ after it stalled for longer than a stamp takes to settle; a write through a shar
 already, until the system writes the page out; and, after the realtime clock was set back, a change that lands on exactly
 the kept status-change time.
 
-A failed read is not kept, nor is it that a file is absent. No later build takes any of it.
+A failed read is not kept, nor is it that a file is absent.
+
+**Carried between builds.** A build keeps the SHA-256 (and Lake's hash) that a read gave, with the stamp that stood for
+it, in the root package's stamp file `sha256.stamps` (`FileMemo.remember`, `Lake.setStamp`), and a later build takes it
+from there for a path that it has not read itself, under the same test: a `stat` now gives that stamp
+(`FileMemo.find?`). Only a stamp that can stand for the same bytes in a later process is kept: one with a nonzero
+status-change nanosecond field, on a file system that `Lean.ModuleUsage.stampsFine` names (ext4, XFS, Btrfs, tmpfs,
+whose kernel sets the status-change time at every change). Its status-change time lay more than
+`max 50 ms (4 * tick)` before the read began (`stampSettled`'s rule there), which is stricter than the racily-clean
+window of a build output's stamp (`Lake.racyWindowNs`: 20 ms, from the stat after the read). The three changes above
+can then go unseen between builds too, the clock's for as long as the file keeps its stamp. A copy of the tree, a
+restore, or any rename over the file gives another inode or status-change time, so its file is read again. `--rehash`
+takes nothing from the file and keeps what it reads; `--no-build` and a reader's run keep nothing.
 -/
 
 open System Lean Lean.ModuleUsage
@@ -45,20 +60,107 @@ public structure FileDigest where
   fnvs : Array (Nat × UInt64) := #[]
   hash? : Option Hash := none
 
+/-- Where a build keeps the digests it read for later builds (`FileMemo.remember`), with the view of that stamp file as
+the build found it (`Lake.openStamps`). Without `consult` (`--rehash`), lookups take nothing from it. -/
+public structure FileCarry where
+  file : FilePath
+  view : StampView
+  consult : Bool
+
 /-- See the module docstring. -/
 public structure FileMemo where
   digests : IO.Ref (PersistentHashMap String FileDigest)
   /-- A lock for each path, held while its file is read: one job reads it, and the jobs that need it meanwhile wait. -/
   locks : IO.Ref (PersistentHashMap String (Std.Mutex Unit))
+  /-- Where the build keeps what it reads for later builds, if it keeps it ("Carried between builds" above). -/
+  carry : IO.Ref (Option FileCarry)
+  /-- Whether each file system, by device number, is one whose stamps stand in a later process (`stampsFine`). -/
+  fineDevs : IO.Ref (Std.HashMap UInt64 Bool)
+  /-- How many digests the build took from `carry`'s file, and how many it put there. -/
+  carried : IO.Ref Nat
+  kept : IO.Ref Nat
 
 public def FileMemo.new : BaseIO FileMemo :=
-  return {digests := ← IO.mkRef {}, locks := ← IO.mkRef {}}
+  return {
+    digests := ← IO.mkRef {}, locks := ← IO.mkRef {}, carry := ← IO.mkRef none, fineDevs := ← IO.mkRef {}
+    carried := ← IO.mkRef 0, kept := ← IO.mkRef 0 }
 
-/-- What is held of the file at `path`, if the file there now is the one that was read. -/
+/-- Makes the build take digests from the stamp file `file`, as `view` holds it, and keep there what it reads
+("Carried between builds" in the module docstring); with `consult` false (`--rehash`), only keep. -/
+public def FileMemo.carryInto (m : FileMemo) (file : FilePath) (view : StampView) (consult : Bool) : BaseIO Unit :=
+  m.carry.set (some {file, view, consult})
+
+/-- A digest as a record of the stamp file: the SHA-256 and Lake's hash (`-` for none) in hex, then the stamp's fields
+in decimal, separated by spaces. The FNV-1a 64 values are not kept. -/
+def FileDigest.carryValue (d : FileDigest) : String :=
+  let s := d.stamp
+  s!"{d.sha256.hex} {(d.hash?.map (·.hex)).getD "-"} {s.dev} {s.ino} {s.size} {s.mtimeSec} {s.mtimeNsec} \
+    {s.ctimeSec} {s.ctimeNsec} {s.kind}"
+
+/-- The digest of a record that `FileDigest.carryValue` wrote; `none` for any other value. -/
+def FileDigest.ofCarryValue? (v : String) : Option FileDigest := do
+  let [sha, hash, dev, ino, size, ms, mns, cs, cns, kind] := v.splitOn " " | none
+  let n (x : String) : Option UInt64 := x.toNat?.bind fun k => if k < UInt64.size then some k.toUInt64 else none
+  let sha256 ← Sha256.ofHex? sha
+  let hash? ← if hash == "-" then some none else (Hash.ofHex? hash).map some
+  let stamp : FileStamp := {
+    dev := (← n dev), ino := (← n ino), size := (← n size), mtimeSec := (← n ms), mtimeNsec := (← n mns)
+    ctimeSec := (← n cs), ctimeNsec := (← n cns), kind := (← n kind) }
+  return {stamp, sha256, hash?}
+
+/-- Whether the read of the carry file has ended, so that a lookup in it waits for no task: a lookup can run while its
+file's lock in the memo is held, and a worker of the thread pool that waits for a task lends the pool another. Before
+then, lookups find nothing and `remember` writes what it keeps without comparing it first. -/
+def FileCarry.ready (c : FileCarry) : BaseIO Bool := do
+  let some t := c.view.files[c.file]? | return true
+  IO.hasFinished t
+
+/-- The digest that the carry file holds for `key`, where lookups take it. -/
+def FileMemo.carriedDigest? (m : FileMemo) (key : String) : BaseIO (Option FileDigest) := do
+  let some c ← m.carry.get | return none
+  unless c.consult && (← c.ready) do return none
+  return (← c.view.find? c.file key).bind FileDigest.ofCarryValue?
+
+/-- What is held of the file at `path`, if the file there now is the one that was read, in this build or, for a path
+this build has not read, in one whose digest is carried ("Carried between builds" in the module docstring). -/
 public def FileMemo.find? (m : FileMemo) (path : FilePath) : BaseIO (Option FileDigest) := do
-  let some d := (← m.digests.get).find? path.toString | return none
+  let key := path.toString
+  let held? := (← m.digests.get).find? key
+  let carried? ← if held?.isSome then pure none else m.carriedDigest? key
+  let some d := held? <|> carried? | return none
   let .ok (some now) ← (fileStamp path).toBaseIO | return none
-  return if now == d.stamp then some d else none
+  unless now == d.stamp do return none
+  if carried?.isSome then
+    let fresh ← m.digests.modifyGet fun ds => if ds.contains key then (false, ds) else (true, ds.insert key d)
+    if fresh then m.carried.modify (· + 1)
+  return some d
+
+/-- Whether stamps on the file system of the file at `path`, whose device number is `dev`, stand for the same bytes in a
+later process (`stampsFine`), asked once per device. -/
+def FileMemo.fine (m : FileMemo) (path : FilePath) (dev : UInt64) : BaseIO Bool := do
+  if let some b := (← m.fineDevs.get)[dev]? then return b
+  let b := (← (stampsFine path).toBaseIO).toOption.getD false
+  m.fineDevs.modify (·.insert dev b)
+  return b
+
+/-- Holds `d`, which a read of the file at `path` gave with a stamp that stood for its bytes, and keeps it for later
+builds where that stamp can stand for them in a later process too ("Carried between builds" in the module docstring). -/
+public def FileMemo.remember (m : FileMemo) (path : FilePath) (d : FileDigest) : BaseIO Unit := do
+  m.digests.modify (·.insert path.toString d)
+  let some c ← m.carry.get | return
+  if d.stamp.ctimeNsec == 0 then return
+  unless ← m.fine path d.stamp.dev do return
+  let value := d.carryValue
+  if (← c.ready) && (← c.view.find? c.file path.toString) == some value then return
+  setStamp c.file path.toString value
+  m.kept.modify (· + 1)
+
+/-- How many digests the build took from its carry file and put there, for its verbose log; `none` if it keeps none. -/
+public def FileMemo.carrySummary? (m : FileMemo) : BaseIO (Option String) := do
+  let some c ← m.carry.get | return none
+  let carried ← m.carried.get
+  let kept ← m.kept.get
+  return some s!"usage: {carried} files' SHA-256 taken from {c.file}, {kept} kept there for later builds"
 
 /-- `act`, which reads the file at `path`, while no other job does. -/
 def FileMemo.reading (m : FileMemo) (path : FilePath) (act : IO α) : IO α := do
@@ -77,7 +179,7 @@ public def FileMemo.sha256File (m : FileMemo) (path : FilePath) : IO Sha256 := d
     let (hex, stamp?) ← fileSha256Stamped path
     let some sha256 := Sha256.ofHex? hex | throw <| IO.userError s!"{path}: {hex} is not a SHA-256"
     if let some stamp := stamp? then
-      m.digests.modify (·.insert path.toString {stamp, sha256})
+      m.remember path {stamp, sha256}
     return sha256
 
 /-- The SHA-256 and Lake's hash of the file at `path` now. What one read gives is held, with the FNV-1a 64 of all the
@@ -100,10 +202,10 @@ public def FileMemo.digestFile (m : FileMemo) (path : FilePath) : IO (Sha256 × 
     let hash := Hash.ofByteArray bytes
     if let some stamp := stamp? then
       let all := (bytes.size, Lean.ReadRecord.digest bytes bytes.size.toUSize)
-      m.digests.modify fun digests =>
-        let fnvs := ((digests.find? path.toString).filter (·.stamp == stamp)).elim #[] (·.fnvs)
-        let fnvs := if fnvs.any (·.1 == all.1) then fnvs else fnvs.push all
-        digests.insert path.toString {stamp, sha256, fnvs, hash? := some hash}
+      -- The file's lock is held (`reading`), so no other job changes its entry meanwhile
+      let fnvs := (((← m.digests.get).find? path.toString).filter (·.stamp == stamp)).elim #[] (·.fnvs)
+      let fnvs := if fnvs.any (·.1 == all.1) then fnvs else fnvs.push all
+      m.remember path {stamp, sha256, fnvs, hash? := some hash}
     return (sha256, hash)
 
 /-!
@@ -144,7 +246,7 @@ public def FileMemo.checkedPrefix? (m : FileMemo) (path : FilePath) (n : Nat) :
       let d := match fnv? with
         | some fnv => {d with fnvs := d.fnvs.push (n, fnv)}
         | none => d
-      m.digests.modify (·.insert path.toString d)
+      m.remember path d
     return some (bytes.size, fnv?)
 
 end Lake.Usage

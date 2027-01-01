@@ -259,7 +259,7 @@ def Memo.loadContribOnce (m : Memo) (path : FilePath) : DecideM LoadedContrib :=
   let sha256 := sha256Bytes bytes
   let remember : IO Unit := do
     if let some stamp := settled? then
-      m.files.digests.modify (·.insert path.toString {stamp, sha256})
+      m.files.remember path {stamp, sha256}
   let head ← match (← m.heads.get).find? sha256.hex with
     | some head => pure head
     | none =>

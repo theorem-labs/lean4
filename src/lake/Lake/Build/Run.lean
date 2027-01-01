@@ -499,6 +499,11 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   let store ← Lake.Usage.Store.local (usageStoreCache ws.lakeEnv ws.lakeCache) ws.root.dir shared? sharedError?
   let toolchainReal? := (← (IO.FS.realPath ws.lakeEnv.lean.sysroot).toBaseIO).toOption
   let store := {store with image? := ws.lakeEnv.serviceImage?, toolchainReal?}
+  -- The SHA-256 of each file read, kept with its stamp for later builds and taken from earlier ones
+  -- (`Lake.Usage.FileMemo`, "Carried between builds"): a build that promises to write nothing keeps none, and `--rehash`
+  -- takes none
+  unless cfg.heldReader || cfg.noBuild do
+    store.memo.files.carryInto (ws.root.buildDir / "sha256.stamps") (← openStamps #[ws.root.buildDir]) cfg.trustHash
   if let some first := first? then store.memo.compared.set (← first.store.memo.compared.get)
   unless cfg.heldReader || cfg.noBuild do
     Lake.Usage.dailyLocalCollection store.root
@@ -835,6 +840,8 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   if let some why := discard? then
     bctx.usage.checkFailed.atomically (modify (·.orElse fun _ => some why))
   commitCheckpoint bctx warn
+  if let some line ← bctx.usage.store.memo.files.carrySummary? then
+    logger.logEntry (.trace line)
   for w in ← bctx.usage.checkpointWarnings.atomically (modifyGet fun ws => (ws, #[])) do
     warn w
   if let some why ← bctx.usage.storeUnwritable.atomically get then
