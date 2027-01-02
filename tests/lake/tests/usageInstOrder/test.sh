@@ -28,8 +28,9 @@
 #             throws, and in inst-twin R's decision counts the instance question as checked by its rule (the 11th field
 #             of `LAKE_USAGE_DELTA_COUNTS`)
 #   refused   (inst-planted) Lake says that A's record does not hold the bytes its trace records, and removes it
-# PLANT=blindMoves makes every build compare with the rule "order never counts" (`LAKE_USAGE_DELTA_PLANT`): the
-# controls then fail their decision and result rows, which shows that the rows can fail.
+# PLANT=blindMoves, with CHECK=1, makes the swapped build compare with the rule "order never counts"
+# (`LAKE_USAGE_DELTA_PLANT`, which Lake applies only with the delta check on): the controls then fail, which shows that
+# the rows can fail. PLANT without CHECK=1 is refused, as it would change nothing.
 source ../common.sh
 ./clean.sh
 W=$PWD/work
@@ -39,6 +40,10 @@ export LAKE_ARTIFACT_CACHE=false
 unset LAKE_USAGE_DECISIONS LAKE_USAGE_KEEP LAKE_REMOTE_CACHE LAKE_CACHE_TOKEN_CMD LAKE_USAGE_DELTA_PLANT \
   LAKE_USAGE_DELTA_CHECK LAKE_USAGE_DELTA_COUNTS
 PLANT=${PLANT:-} CHECK=${CHECK:-0}
+if [ -n "$PLANT" ] && [ "$CHECK" != 1 ]; then
+  echo "INVALID: PLANT=$PLANT needs CHECK=1: Lake applies a delta plant only with LAKE_USAGE_DELTA_CHECK=1"
+  exit 1
+fi
 failed=0 invalid=0
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; failed=$((failed + 1)); }
