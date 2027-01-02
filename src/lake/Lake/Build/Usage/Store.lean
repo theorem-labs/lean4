@@ -200,6 +200,17 @@ public def InstPaths.reached? (p : InstPaths) (v : View) (cls : UInt64) : Option
   guard !(m.contains 0)
   m[cls]?
 
+/-- Whether a view of the record holds an instance whose root key names no constant (first word `0`). The tree gives
+such an instance to every lookup, so where its module changes places, or joins, leaves or changes, the order of the
+instances that a lookup finds may change for any class, also where the holders of the class's question stand as they
+stood or changed places at no common path (`Lake.Usage.DeltaPlan.rootMoved`). -/
+public def InstPaths.rooted (p : InstPaths) : Bool :=
+  p.byView.any (·.2.contains 0)
+
+/-- `InstPaths.rooted` of record `c`, without the paths. -/
+public def InstPaths.rootedIn (c : Contrib) : Bool :=
+  c.index.any fun (_, x, ws, _) => x == instanceExtName && ws[0]? == some 0
+
 /-- What the comparisons of a build that run now hold of records of modules that left a closure, joined it or moved in it
 (`Memo.enterComparison`). -/
 public structure ComparisonRoom where

@@ -570,14 +570,34 @@ def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (p
       return some s!"{m} and {n} changed places and give one {what}"
   return none
 
+/-- A module of this closure that holds an instance at the root `*` (`InstPaths.rootedIn`) and joined it, or two such
+modules that stand in the other order than in the entry's list, with what they did; from the whole records of this
+closure and the places of the entry's list alone (`wasAt`). A module that left is not in this closure, and the record
+that a module which changed had is not either: the comparison compares those (`Lake.Usage.DeltaPlan.rootMoved`), and not
+this check. -/
+def Answerer.rootMoved? (a : Answerer) (wasAt : Std.HashMap Name Nat) : Option String := Id.run do
+  -- the module with an instance at the root `*` that stood last in the entry's list of those before this one today
+  let mut last : Option (Nat × Name) := none
+  for i in [0:a.closure.modules.size] do
+    let some cm := a.closure.modules[i]? | continue
+    unless (a.records[i]?.map InstPaths.rootedIn).getD true do continue
+    let some w := wasAt[cm.name]?
+      | return some s!"{cm.name}, which holds an instance at the root `*`, joined the closure"
+    if let some (v, m) := last then
+      if w < v then
+        return some s!"{m} and {cm.name}, which hold instances at the root `*`, changed places"
+    if last.all (·.1 < w) then last := some (w, cm.name)
+  return none
+
 /--
 Why the recorded answer `d` to `q` does not hold for the compile over this closure, where the comparison found that
 holders of `q`'s key changed places and its rule `rule` says that the compile's reads are as they were
 (`Lake.Usage.PairOrder.unread`); `none` where that is so. `wasAt` gives each module's place in the list of the entry's
 closure. It is computed from the whole records of this closure alone, with none of the comparison's steps: today's
-holders, put in the order of the entry's list, give `d`, so that their order alone changed; and the rule's condition
-holds for every two of them whose order is not the one they had (`Answerer.orderRuleFault?`). Only a question whose
-answer folds the holders of its own key alone has such a rule.
+holders, put in the order of the entry's list, give `d`, so that their order alone changed; the rule's condition holds
+for every two of them whose order is not the one they had (`Answerer.orderRuleFault?`); and for the instance paths, no
+module with an instance at the root `*` joined or changed places (`Answerer.rootMoved?`). Only a question whose answer
+folds the holders of its own key alone has such a rule.
 -/
 public def Answerer.reorderFault? (a : Answerer) (q : Question) (rule : OrderRule) (d : Digest)
     (wasAt : Std.HashMap Name Nat) : BaseIO (Option String) := do
@@ -595,7 +615,9 @@ public def Answerer.reorderFault? (a : Answerer) (q : Question) (rule : OrderRul
   for h : i in [0:placed.size] do
     for h' : j in [i + 1:placed.size] do
       if placed[j].1 < placed[i].1 then pairs := pairs.push (placed[i].2.1, placed[j].2.1)
-  return a.orderRuleFault? rule q pairs
+  if let some why := a.orderRuleFault? rule q pairs then return some why
+  match rule with
+  | .instPaths => return a.rootMoved? wasAt
 
 /-- The first question of `t`'s table (canonical order) whose answer does not hold the one `t` recorded, with the
 recorded and the current answer. -/

@@ -16,13 +16,19 @@
 #   holds only an instance of `no_index (Inhabited Baz)`, so no item of `Inhabited`. T.X imports T.P, T.B, T.D and T.A,
 #   and the swap gives T.P `import T.A`, so that A passes B and D. R's `default` of `Baz` is A's before the swap and D's
 #   after it. The comparison sees only the pair of A and B. R must compile.
+# - inst-rootpass: A holds `instA` and imports E; B holds `instB : Inhabited Bar`; D and E each hold only an instance of
+#   `no_index (Inhabited Baz)`, so no item of `Inhabited`. T.X imports T.P, T.B, T.D and T.A, and the swap gives T.P
+#   `import T.A`, so that E and A pass B and D. R's `default` of `Baz` is E's before the swap and D's after it. The
+#   pair of A and B share no path and hold none at the root `*`, and no pair of holders shows E and D: the comparison
+#   must see that E, with an instance at the root `*`, moved. R must compile.
 # - inst-planted: the control, with A's record rewritten after the first build so that its instances seem to sit at
 #   another path (`qcontrib.lean moveinst`), its output binding intact. Lake must refuse the record (it is not the one
 #   A's compile wrote), and R must compile.
 # Each row builds the tree, makes the swap and builds again (`swapped`), then builds the swapped tree again from
 # nothing (`fresh`). A row is INVALID where the fresh build of a control gives what the first build gave, or where
 # that of the twin gives something else. Rows:
-#   decision  R compiles (control, planted) or is kept (twin)
+#   decision  R compiles (control, planted) or is kept (twin); where R compiles for the order of the holders, its
+#             decision names the instance question
 #   result    what the swapped build left of R is what the fresh build gives
 #   check     with CHECK=1 the swapped build runs with the delta check on (`LAKE_USAGE_DELTA_CHECK=1`): no decision
 #             throws, and in inst-twin R's decision counts the instance question as checked by its rule (the 11th field
@@ -68,17 +74,23 @@ sources() {
   else
     printf 'import T.S\ninstance instB : Inhabited Foo := ⟨.b⟩\n' > "$d/T/B.lean"
   fi
+  if [ "$kind" = inst-rootpass ]; then
+    printf 'import T.S\nimport T.E\ninstance instA : Inhabited Foo := ⟨.a⟩\n' > "$d/T/A.lean"
+    printf 'import T.S\ninstance instB : Inhabited Bar := ⟨.c⟩\n' > "$d/T/B.lean"
+    printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
+    printf 'import T.S\ninstance instE0 : no_index (Inhabited Baz) := ⟨.e⟩\n' > "$d/T/E.lean"
+  fi
   if [ "$kind" = inst-pass ]; then
     printf 'instance instA0 : no_index (Inhabited Baz) := ⟨.e⟩\n' >> "$d/T/A.lean"
     printf 'import T.S\ninstance instB : Inhabited Bar := ⟨.c⟩\n' > "$d/T/B.lean"
     printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
   fi
-  if [ "$kind" = inst-rooted ] || [ "$kind" = inst-pass ]; then
+  if [ "$kind" = inst-rooted ] || [ "$kind" = inst-pass ] || [ "$kind" = inst-rootpass ]; then
     printf 'import T.X\ndef r : Baz := default\n' > "$d/T/R.lean"
   else
     printf 'import T.X\ndef r : Foo := default\n' > "$d/T/R.lean"
   fi
-  if [ "$kind" = inst-pass ]; then
+  if [ "$kind" = inst-pass ] || [ "$kind" = inst-rootpass ]; then
     printf 'import T.P\nimport T.B\nimport T.D\nimport T.A\n' > "$d/T/X.lean"
   else
     printf 'import T.P\nimport T.A\nimport T.B\n' > "$d/T/X.lean"
@@ -86,7 +98,10 @@ sources() {
 }
 # swap DIR KIND: T.P imports the module that passes the others
 swap() {
-  if [ "$2" = inst-pass ]; then printf 'import T.A\n' > "$1/T/P.lean"; else printf 'import T.B\n' > "$1/T/P.lean"; fi
+  case $2 in
+  inst-pass | inst-rootpass) printf 'import T.A\n' > "$1/T/P.lean";;
+  *) printf 'import T.B\n' > "$1/T/P.lean";;
+  esac
 }
 # build DIR NAME CACHE [VAR=VALUE...]: `lake build -v` in DIR with Lake's cache CACHE, the decisions in $W/NAME.dec and
 # the output in $W/NAME.out; sets RC. With PLANT set, a plant in every build.
@@ -166,9 +181,13 @@ row() {  # row KIND
   inst-twin)
     if usage_kept "$W/$kind-swapped.dec" T.R > /dev/null; then pass "$kind decision" "R is kept"
     else fail "$kind decision" "R is not kept"; show "$kind-swapped"; fi;;
-  *)
+  inst-planted)
     if usage_compiled "$W/$kind-swapped.dec" T.R > /dev/null; then pass "$kind decision" "R compiles"
     else fail "$kind decision" "R is not compiled"; show "$kind-swapped"; fi;;
+  *)
+    if usage_compiled "$W/$kind-swapped.dec" T.R question "inst Inhabited" > /dev/null; then
+      pass "$kind decision" "R compiles for its question inst Inhabited"
+    else fail "$kind decision" "R is not compiled for its question inst Inhabited"; show "$kind-swapped"; fi;;
   esac
   if [ "$swapped" = "$fresh" ]; then pass "$kind result" "R as a fresh build gives it: $fresh"
   else fail "$kind result" "R is $swapped, where a fresh build gives $fresh"; fi
@@ -191,6 +210,6 @@ row() {  # row KIND
   else pass "$kind check" "no decision throws"; fi
 }
 
-for kind in inst-control inst-twin inst-rooted inst-pass inst-planted; do row "$kind"; done
+for kind in inst-control inst-twin inst-rooted inst-pass inst-rootpass inst-planted; do row "$kind"; done
 echo "$failed failed, $invalid invalid (PLANT=${PLANT:-none} CHECK=$CHECK)"
 [ "$failed" = 0 ] && [ "$invalid" = 0 ]
