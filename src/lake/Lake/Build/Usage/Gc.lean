@@ -159,7 +159,9 @@ public def ManifestModule.blobs (m : ManifestModule) : Array Sha256 :=
   | some (.ok entry) => named ++ entry.blobNames
   | _ => named
 
-/-- How many reads of a backend a collection runs at once (`mapBounded`). -/
+/-- How many reads of a backend a collection runs at once (`mapBounded`). Each task parses what it read, so that a
+collection parses the store's files side by side: in a store of twenty thousand entries, one thread parsing every
+entry after the reads took about 25 s. -/
 def readWidth : Nat := 16
 
 /-- `f` of each element of `xs`, in order, running at most `width` of them at once. -/
@@ -202,14 +204,16 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
     | .error e => return ← fail s!"idx/: {e}"
   -- each entry that an index lists, with the names of its indexes
   let mut entries : Std.HashMap String (Sha256 × Array String) := {}
-  for (i, read) in (← mapBounded idx (fun i => do return (i, ← b.read s!"idx/{i.name}"))) do
+  let parseIdx (bytes : ByteArray) : Except String (Array Sha256) :=
+    (String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse >>= fromJson? (α := Array Sha256)
+  for (i, read) in (← mapBounded idx (fun i => do return (i, (← b.read s!"idx/{i.name}").map (·.map parseIdx)))) do
     let path := s!"idx/{i.name}"
     let stop (error : String) : Except GcFailure GcReport := .error {error, files := #[(path, stampOf i)]}
-    let bytes ← match read with
-      | .ok (some bytes) => pure bytes
+    let parsed ← match read with
+      | .ok (some parsed) => pure parsed
       | .ok none => return stop s!"{path}: gone since it was listed"
       | .error e => return stop s!"{path}: {e}"
-    match (String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse >>= fromJson? (α := Array Sha256) with
+    match parsed with
     | .ok names =>
       for n in names do
         entries := entries.insert n.hex (n, ((entries[n.hex]?.map (·.2)).getD #[]).push i.name)
@@ -222,14 +226,15 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
   let mut lists : Std.HashMap String (String → GcFailure) := {}
   let old := manifests.filter fun m => now - m.written > manifestLifetime
   let young := manifests.filter fun m => now - m.written ≤ manifestLifetime
-  for (m, read) in (← mapBounded young (fun m => do return (m, ← b.read s!"manifests/{m.name}"))) do
+  for (m, read) in (← mapBounded young fun m => do
+      return (m, (← b.read s!"manifests/{m.name}").map (·.map Manifest.ofBytes?))) do
     let path := s!"manifests/{m.name}"
     let stop (error : String) : Except GcFailure GcReport := .error {error, files := #[(path, stampOf m)]}
-    let bytes ← match read with
-      | .ok (some bytes) => pure bytes
+    let parsed ← match read with
+      | .ok (some parsed) => pure parsed
       | .ok none => return stop s!"{path}: gone since it was listed"
       | .error e => return stop s!"{path}: {e}"
-    match Manifest.ofBytes? bytes with
+    match parsed with
     | .ok manifest =>
       for (name, row) in manifest.rows do
         -- the row's own digests, and what its entry keeps beside them (its `commands`)
@@ -242,18 +247,19 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
               files := #[(path, stampOf m), stampIn "cas" cas h.hex] }
         | .error e => return stop s!"{path}: {e}{goOnWithout path}"
     | .error e => return stop s!"{path}: {e}{goOnWithout path}"
-  for ((e, n, ids), read) in (← mapBounded entries.toArray (fun x => do return (x, ← b.read s!"cas/{x.1}"))) do
+  for ((e, _, ids), read) in (← mapBounded entries.toArray fun x => do
+      return (x, (← b.read s!"cas/{x.1}").map (·.map (RetainedEntry.ofBytes? x.2.1)))) do
     refs := refs.insert e
     -- the entry cannot be used, which the index `i` lists: `why`, and with `unusable` reading it again cannot help
     let stop (i why : String) : Except GcFailure GcReport :=
       .error {error := s!"entry cas/{e}, which idx/{i} lists: {why}", files := #[stampIn "cas" cas e, stampIn "idx" idx i]}
     let unusable (i why : String) : Except GcFailure GcReport := stop i (why ++ goOnWithout ("idx/" ++ i))
     let i := ids[0]?.getD ""
-    let bytes ← match read with
-      | .ok (some bytes) => pure bytes
+    let parsed ← match read with
+      | .ok (some parsed) => pure parsed
       | .ok none => return unusable i "missing"
       | .error why => return stop i why
-    match RetainedEntry.ofBytes? n bytes with
+    match parsed with
     | .ok kept =>
       if let some i := ids.find? (· != kept.identity.hex) then return unusable i s!"of identity {kept.identity}"
       for (_, h) in kept.named do refs := refs.insert h.hex
@@ -262,13 +268,16 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
           error := s!"entry cas/{e}, which idx/{i} lists: its closure's list {h}: {why}{goOnWithout ("idx/" ++ i)}"
           files := #[stampIn "cas" cas h.hex, stampIn "idx" idx i] }
     | .error why => return unusable i why
-  for ((h, stop), read) in (← mapBounded lists.toArray (fun x => do return (x, ← b.read s!"cas/{x.1}"))) do
-    let bytes ← match read with
-      | .ok (some bytes) => pure bytes
+  -- (each task checks that its list's bytes have the SHA-256 that names it, and reads the blobs the list names)
+  let checkList (h : String) (bytes : ByteArray) := ((sha256Bytes bytes).hex == h, listBlobs? bytes)
+  for ((_, stop), read) in (← mapBounded lists.toArray fun x => do
+      return (x, (← b.read s!"cas/{x.1}").map (·.map (checkList x.1)))) do
+    let (named, blobs?) ← match read with
+      | .ok (some checked) => pure checked
       | .ok none => return .error (stop "missing")
       | .error why => return .error (stop why)
-    unless (sha256Bytes bytes).hex == h do return .error (stop "its bytes do not have the SHA-256 that names it")
-    let some blobs := listBlobs? bytes | return .error (stop "it is not a closure's list")
+    unless named do return .error (stop "its bytes do not have the SHA-256 that names it")
+    let some blobs := blobs? | return .error (stop "it is not a closure's list")
     for r in blobs do refs := refs.insert r.hex
   let markList ← match ← b.list "gc/unreferenced" with
     | .ok l => pure l
