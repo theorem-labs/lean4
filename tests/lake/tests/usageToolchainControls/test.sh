@@ -145,9 +145,22 @@ EOF
 }
 copy_toolchain() {  # copy_toolchain TO: a copy of the toolchain, its files new (no hard link shares the original's inodes)
   rm -rf "$1"; mkdir -p "$1"
+  COPIES+=("$1")
   cp -a "$LEAN_ROOT/bin" "$LEAN_ROOT/lib" "$1/"
   for d in include share; do if [ -d "$LEAN_ROOT/$d" ]; then cp -a "$LEAN_ROOT/$d" "$1/"; fi; done
   "$1/bin/lean" --verify-toolchain > "$WORK/verify-$(basename "$1").log" 2>&1
+}
+# row NAME [KEEP...]: starts the row NAME, after removing the toolchain copies of the rows before it but those named
+# KEEP: each copy is a whole toolchain, and the rows' copies together would need tens of GiB of disk at once
+COPIES=()
+row() {
+  local name=$1 c k keep left=(); shift
+  for c in "${COPIES[@]}"; do
+    keep=0; for k in "$@"; do [ "$c" = "$k" ] && keep=1; done
+    if [ $keep = 1 ]; then left+=("$c"); else rm -rf "$c"; fi
+  done
+  COPIES=("${left[@]}")
+  echo "# ROW $name"
 }
 # unloaded_byte FILE: the offset of a byte of the ELF file FILE that the dynamic loader never reads, the last letter of
 # the section-header string table's own name (`.shstrtab`, in no loaded segment); -1 when FILE has none
@@ -178,7 +191,7 @@ print(f"manifest: {rel} now {sha[:16]}{'' if named else ' (added)'}")
 EOF
 }
 
-echo "# ROW runtime"
+row runtime
 LIBM=$(ldd "$(command -v lean)" | awk '/libm\.so\.6/ {print $3}')
 if [ -z "$LIBM" ] || [ ! -f "$LIBM" ]; then fail "runtime: UNKNOWN: lean loads no libm.so.6 ($(ldd "$(command -v lean)" | tr '\n' ' '))"
 else
@@ -205,7 +218,7 @@ else
   fi
 fi
 
-echo "# ROW runtimekey"
+row runtimekey
 # The module's key binds the runtime its compile identity uses (plan task 4.21): a build on runtime R1 (a copy of the
 # system `libm.so.6` first on the compile's `LD_LIBRARY_PATH`) publishes T.K's Lake cache entry and store entry; on R2
 # (one unloaded byte of that copy changed in place; the same environment, so only the runtime differs), a build from an
@@ -248,7 +261,7 @@ else
   fi
 fi
 
-echo "# ROW interposer"
+row interposer
 # An entry recorded with the system `libm.so.6`; then the same workspace, emptied, built with another `libm.so.6`
 # (other bytes, the same soname) first on the compile's `LD_LIBRARY_PATH`: another runtime digest, so another identity,
 # and the entry is not kept. Control: emptied again and built without it, the entry is kept.
@@ -272,7 +285,7 @@ else
   fi
 fi
 
-echo "# ROW admission"
+row admission
 TA=$WORK/tc-admit
 copy_toolchain "$TA" || fail "admission: the copied toolchain does not verify: $(cat "$WORK/verify-tc-admit.log")"
 pkg "$WORK/adm"
@@ -303,7 +316,7 @@ build "$TA" "$WORK/adm" "$WORK/adm-cache" adm3
 if reused adm3; then fail "admission: a module was reused after bin/lean changed"; fi
 expect_unadmitted adm3 T.K bin/lean
 
-echo "# ROW prefixes"
+row prefixes
 P1=$WORK/tc-p1 P2=$WORK/tc-p2
 copy_toolchain "$P1" || fail "prefixes: the first copy does not verify"
 copy_toolchain "$P2" || fail "prefixes: the second copy does not verify"
@@ -319,7 +332,7 @@ id2=$(usage_decision "$WORK/pre2.dec" T.K identity 2>/dev/null || echo none)
 echo "T.K's identity under the two prefixes: $id1 / $id2"
 [ "$id1" != none ] && [ "$id1" = "$id2" ] || fail "prefixes: T.K's identity differs between the two prefixes"
 
-echo "# ROW verify"
+row verify
 TV=$WORK/tc-verify
 copy_toolchain "$TV" || fail "verify: the copy does not verify: $(cat "$WORK/verify-tc-verify.log")"
 # The cost of each path on this toolchain: a full verification (every file hashed, the identity's files normalized and
@@ -341,7 +354,7 @@ else
   else echo "EXPECT ok: verify: refused: $(head -n 2 "$WORK/verify-bad.log")"; fi
 fi
 
-echo "# ROW corerecord"
+row corerecord
 # A copy of the toolchain keeps from the store the toolchain filled (it is verified again and has the same identity);
 # a copy whose core contribution record was edited, its manifest line edited with it and the manifest replaced by a
 # rename, is admitted (verification checks the files against that manifest) but has another compile identity
@@ -369,7 +382,7 @@ else
   expect cr2 T.K compile no-entry
 fi
 
-echo "# ROW selfcheckmiss"
+row selfcheckmiss
 # A self-check miss publishes nothing (Module.recordEntry, SelfCheck.run): on a copy of the toolchain whose record of
 # `Lean.Data.NameMap.Basic` has `Lean.NameMap.find?`'s exact digest changed (the manifest line rewritten with it, so the
 # copy is admitted), a module that asks about that constant records the compile's own answer, which the copy's record
@@ -402,7 +415,7 @@ rm -rf "$WORK/sm/.lake/build"
 build "$TM" "$WORK/sm" "$WORK/sm-cache" sm1 || fail "selfcheckmiss: the second build failed"
 expect sm1 T.F compile no-entry
 
-echo "# ROW lakeimport"
+row lakeimport
 # A module that imports a Lake module (T.L) has a key and keeps after an unrelated edit (T.K2's source), its outputs
 # emptied so that the build decides: the trace writer reads the toolchain's manifest for the outside mix (C1 R2), and
 # that read is the writer's, not the compile's (`Lean.ReadRecord.mark`), so it leaves no observation without a key.
@@ -418,7 +431,7 @@ build "$LEAN_ROOT" "$WORK/li" "$WORK/li-cache" li1 || fail "lakeimport: the buil
 expect li1 T.L keep
 expect li1 T.K2 compile
 
-echo "# ROW outsiderecord"
+row outsiderecord
 # A copy whose contribution record of a toolchain module outside the compiler's identity (`Lake.Util.Error`) was edited,
 # its manifest line edited with it and the manifest replaced by a rename, is admitted and has the same identity (only
 # core records are in it), but every answer of a compile whose closure holds that module mixes the record's exact
@@ -451,7 +464,7 @@ else
     fail "outsiderecord: the refusal does not say that the toolchain's other modules differ: $(grep -m1 'T\.L' "$WORK/or2.log")"
 fi
 
-echo "# ROW coreoutput"
+row coreoutput
 # A copy whose core output (in compilerDigest's projection) was edited, its manifest's exact and normalized lines
 # rewritten to match and the manifest replaced by a rename: (a) with the manifest's digest kept, full verification
 # derives compilerDigest from the normalized bytes, finds another digest and refuses the copy (`toolchain-unverified`);
@@ -515,7 +528,7 @@ else
   done
 fi
 
-echo "# ROW slices"
+row slices
 # A copy whose `lib/lean/usage-slices.json` lists a slice its `bin/lean` does not register (a name no slice takes),
 # the file's manifest line rewritten to match and the manifest replaced by a rename: copy admission verifies it again
 # (another inode), and full verification compares the file with `bin/lean --usage-slices`, whichever slices that
@@ -552,7 +565,7 @@ pkg "$WORK/sl"
 build "$TS" "$WORK/sl" "$WORK/sl-cache" sl1 || fail "slices: the build with the forged copy failed"
 expect sl1 T.K compile toolchain-unverified
 
-echo "# ROW relocated"
+row relocated
 TR=$WORK/tc-redirect LAKEMOD=Lake/Util/Lift OTHER=Lake/Util/Error
 copy_toolchain "$TR" || fail "relocated: the copy does not verify: $(cat "$WORK/verify-tc-redirect.log")"
 pkg "$WORK/rd"
@@ -567,7 +580,7 @@ rdid1=$(usage_decision "$WORK/rd1.dec" T.L identity 2>/dev/null || echo none)
 [ "$rdid0" != none ] && [ "$rdid0" = "$rdid1" ] && echo "EXPECT ok: relocated: T.L's identity is the same" ||
   fail "relocated: T.L's identity moved ($rdid0 / $rdid1)"
 
-echo "# ROW redirect"
+row redirect "$TR"
 for ext in olean olean.server olean.private ir.sig ir qcontrib; do
   if [ -e "$TR/lib/lean/$OTHER.$ext" ]; then
     rm -f "$TR/lib/lean/$LAKEMOD.$ext"
@@ -607,7 +620,7 @@ print(s.get("importArtsComplete"), s.get("toolchainByName"), len(tc))
 EOF
 }
 
-echo "# ROW norecords"
+row norecords
 TN=$WORK/tc-norecords
 copy_toolchain "$TN" || fail "norecords: the copy does not verify: $(cat "$WORK/verify-tc-norecords.log")"
 drop_records "$TN"
@@ -655,7 +668,7 @@ if [[ $NRE =~ ^[0-9a-f]{64}$ && $NRI =~ ^[0-9a-f]{64}$ ]]; then
   else fail "norecords: the refusal does not name $NRM: $(grep -m1 'Compiling T.K' "$WORK/nr4.log")"; fi
 else fail "norecords: UNKNOWN: no one entry of T.K ('$NRE') or no identity on the copy ('$NRI') to plant it under"; fi
 
-echo "# ROW nodigest"
+row nodigest
 TD=$WORK/tc-nodigest
 copy_toolchain "$TD" || fail "nodigest: the copy does not verify: $(cat "$WORK/verify-tc-nodigest.log")"
 pkg "$WORK/nd"
@@ -673,7 +686,7 @@ if build "$TD" "$WORK/nd" "$WORK/nd-cache" nd1; then
   [ "$(usage_entries "$NDS" T.K)" = "$NDE" ] || fail "nodigest: the build without a digest wrote an entry of T.K"
 else fail "nodigest: the build without a digest failed: $(tail -n 20 "$WORK/nd1.log")"; fi
 
-echo "# ROW olean"
+row olean
 TL=$WORK/tc-olean
 copy_toolchain "$TL" || fail "olean: the copy does not verify: $(cat "$WORK/verify-tc-olean.log")"
 drop_records "$TL"
@@ -697,7 +710,7 @@ read -r flag byname ents <<<"$(setup_flag "$WORK/ol" T/K)"
 if [ "$flag" != True ]; then echo "EXPECT ok: olean: T.K's setup has no importArtsComplete ($flag, $ents toolchain entries)"
 else fail "olean: T.K's setup sets importArtsComplete, its closure listed from an .olean the manifest does not bind"; fi
 
-echo "# ROW entryold"
+row entryold
 # A store entry of version 2 can lack the checks of its library's `needs` files without saying so (`Lake.ReadVerdict.checks`,
 # LINUX-2693): it is refused by the rule `version`, and the module compiles. The workspace's entries written again at
 # version 2 (each under its new name, the index of this Lake's identity pointing at it; an older Lake's own index is of
@@ -741,7 +754,7 @@ if [ "${n:-0}" -gt 0 ]; then
   expect ev2 T.K compile version
 else fail "entryold: UNKNOWN: the store holds no entry of a later version than 2 to write again"; fi
 
-echo "# ROW startadmission"
+row startadmission
 # A toolchain that fails admission when the build starts: a listed file rewritten with its own bytes (a new inode, so
 # its stamp is not its `.verified` line's). The build succeeds, each module compiles (`toolchain-unverified`), and it
 # writes no commit record, no Lake cache mapping and no store entry: its results are local only. With the toolchain
@@ -767,7 +780,7 @@ build "$TS" "$WORK/sa" "$WORK/sa-cache" sa1 LAKE_ARTIFACT_CACHE=true ||
   fail "startadmission: the build after verification failed: $(tail -n 20 "$WORK/sa1.log")"
 grep -q 'Built T\.K' "$WORK/sa1.log" || fail "startadmission: T.K was reused from an unadmitted build"
 
-echo "# ROW waited"
+row waited
 # Lake reads the toolchain's compiler digest when it starts, and admits the toolchain once it has the workspace's lock.
 TW=$WORK/tc-waited TN=$WORK/tc-waited-new
 copy_toolchain "$TW" || fail "waited: the copy does not verify: $(cat "$WORK/verify-tc-waited.log")"
