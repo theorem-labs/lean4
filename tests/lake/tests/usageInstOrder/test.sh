@@ -21,6 +21,13 @@
 #   `import T.A`, so that E and A pass B and D. R's `default` of `Baz` is E's before the swap and D's after it. The
 #   pair of A and B share no path and hold none at the root `*`, and no pair of holders shows E and D: the comparison
 #   must see that E, with an instance at the root `*`, moved. R must compile.
+# - inst-rootjoin: D and E each hold only an instance of `no_index (Inhabited Baz)`; T.X imports T.P and T.E, and the
+#   swap adds `import T.D` after E. R's `default` of `Baz` is E's before the swap and D's after it. No holder of an
+#   item of `Inhabited` moves; the comparison must see that D joined. R must compile.
+# - inst-rootprio: as inst-rootjoin with T.X importing T.P, T.E and T.D, where D's instance has a low priority, and the
+#   swap gives it the default one. R's `default` of `Baz` is E's before the swap and D's after it, so R reads no
+#   constant of D before the swap. Nothing moves; the comparison must see that D, with an instance at the root `*`,
+#   changed. R must compile.
 # - inst-planted: the control, with A's record rewritten after the first build so that its instances seem to sit at
 #   another path (`qcontrib.lean moveinst`), its output binding intact. Lake must refuse the record (it is not the one
 #   A's compile wrote), and R must compile.
@@ -28,7 +35,8 @@
 # nothing (`fresh`). A row is INVALID where the fresh build of a control gives what the first build gave, or where
 # that of the twin gives something else. Rows:
 #   decision  R compiles (control, planted) or is kept (twin); where R compiles for the order of the holders, its
-#             decision names the instance question
+#             decision names the instance question, and where a module with an instance at the root `*` moved, joined
+#             or changed (inst-rooted, inst-pass and the root rows), a question of the kind `inst`
 #   result    what the swapped build left of R is what the fresh build gives
 #   check     with CHECK=1 the swapped build runs with the delta check on (`LAKE_USAGE_DELTA_CHECK=1`): no decision
 #             throws, and in inst-twin R's decision counts the instance question as checked by its rule (the 11th field
@@ -37,9 +45,13 @@
 # PLANT=blindMoves, with CHECK=1, makes the swapped build compare with the rule "order never counts"
 # (`LAKE_USAGE_DELTA_PLANT`, which Lake applies only with the delta check on): the controls then fail, which shows that
 # the rows can fail. PLANT=blindRoots, with CHECK=1, makes the comparison blind to a module with an instance at the
-# root `*` that moved: inst-rootpass then fails its decision and result, and its check names the two modules with such
-# instances that changed places (`Answerer.rootMoved?`), which shows that the check can fail for that reason. PLANT
-# without CHECK=1 is refused, as it would change nothing.
+# root `*` that moved, joined or changed: inst-rootpass, inst-rootjoin and inst-rootprio then fail their decision and
+# result, and the check of the first two names the modules with such instances that changed places or joined
+# (`Answerer.rootMoved?`), which shows that the check can fail for that reason. It cannot see inst-rootprio: the
+# record that D had is not among today's. PLANT without CHECK=1 is refused, as it would change nothing.
+# AUDIT=1 runs the sampled recompile (`lake usage audit sample`) over the swapped build's keeps, before the fresh build,
+# and adds a row: where R was kept and differs from the fresh build, the audit must confirm R's keep as wrong; where R
+# was kept rightly, it must not. On a Lake that keeps R wrongly, this shows whether the audit finds such a keep.
 source ../common.sh
 ./clean.sh
 W=$PWD/work
@@ -48,7 +60,7 @@ mkdir -p "$W"
 export LAKE_ARTIFACT_CACHE=false
 unset LAKE_USAGE_DECISIONS LAKE_USAGE_KEEP LAKE_REMOTE_CACHE LAKE_CACHE_TOKEN_CMD LAKE_USAGE_DELTA_PLANT \
   LAKE_USAGE_DELTA_CHECK LAKE_USAGE_DELTA_COUNTS
-PLANT=${PLANT:-} CHECK=${CHECK:-0}
+PLANT=${PLANT:-} CHECK=${CHECK:-0} AUDIT=${AUDIT:-0}
 if [ -n "$PLANT" ] && [ "$CHECK" != 1 ]; then
   echo "INVALID: PLANT=$PLANT needs CHECK=1: Lake applies a delta plant only with LAKE_USAGE_DELTA_CHECK=1"
   exit 1
@@ -83,26 +95,38 @@ sources() {
     printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
     printf 'import T.S\ninstance instE0 : no_index (Inhabited Baz) := ⟨.e⟩\n' > "$d/T/E.lean"
   fi
+  if [ "$kind" = inst-rootjoin ]; then
+    printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
+    printf 'import T.S\ninstance instE0 : no_index (Inhabited Baz) := ⟨.e⟩\n' > "$d/T/E.lean"
+  fi
+  if [ "$kind" = inst-rootprio ]; then
+    printf 'import T.S\ninstance (priority := low) instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
+    printf 'import T.S\ninstance instE0 : no_index (Inhabited Baz) := ⟨.e⟩\n' > "$d/T/E.lean"
+  fi
   if [ "$kind" = inst-pass ]; then
     printf 'instance instA0 : no_index (Inhabited Baz) := ⟨.e⟩\n' >> "$d/T/A.lean"
     printf 'import T.S\ninstance instB : Inhabited Bar := ⟨.c⟩\n' > "$d/T/B.lean"
     printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
   fi
-  if [ "$kind" = inst-rooted ] || [ "$kind" = inst-pass ] || [ "$kind" = inst-rootpass ]; then
-    printf 'import T.X\ndef r : Baz := default\n' > "$d/T/R.lean"
-  else
-    printf 'import T.X\ndef r : Foo := default\n' > "$d/T/R.lean"
-  fi
-  if [ "$kind" = inst-pass ] || [ "$kind" = inst-rootpass ]; then
-    printf 'import T.P\nimport T.B\nimport T.D\nimport T.A\n' > "$d/T/X.lean"
-  else
-    printf 'import T.P\nimport T.A\nimport T.B\n' > "$d/T/X.lean"
-  fi
+  case $kind in
+  inst-rooted | inst-pass | inst-rootpass | inst-rootjoin | inst-rootprio)
+    printf 'import T.X\ndef r : Baz := default\n' > "$d/T/R.lean";;
+  *) printf 'import T.X\ndef r : Foo := default\n' > "$d/T/R.lean";;
+  esac
+  case $kind in
+  inst-pass | inst-rootpass) printf 'import T.P\nimport T.B\nimport T.D\nimport T.A\n' > "$d/T/X.lean";;
+  inst-rootjoin) printf 'import T.P\nimport T.E\n' > "$d/T/X.lean";;
+  inst-rootprio) printf 'import T.P\nimport T.E\nimport T.D\n' > "$d/T/X.lean";;
+  *) printf 'import T.P\nimport T.A\nimport T.B\n' > "$d/T/X.lean";;
+  esac
 }
-# swap DIR KIND: T.P imports the module that passes the others
+# swap DIR KIND: T.P imports the module that passes the others; or D joins, or D's instance gets the default priority
 swap() {
   case $2 in
   inst-pass | inst-rootpass) printf 'import T.A\n' > "$1/T/P.lean";;
+  inst-rootjoin) printf 'import T.P\nimport T.E\nimport T.D\n' > "$1/T/X.lean";;
+  inst-rootprio)
+    printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$1/T/D.lean";;
   *) printf 'import T.B\n' > "$1/T/P.lean";;
   esac
 }
@@ -171,6 +195,15 @@ row() {  # row KIND
   fi
   swapped=$(outcome "$d" "$kind-swapped")
   decided "$kind-swapped"
+  # AUDIT=1: the sampled recompile of the swapped build's keeps, before anything replaces its outputs
+  local arc=none
+  if [ "$AUDIT" = 1 ]; then
+    arc=0
+    (cd "$d" && exec env LAKE_CACHE_DIR="$W/$kind.cache" "$LAKE" usage audit sample --decisions "$W/$kind-swapped.dec" \
+      --n 400 --seed 1 --report "$W/$kind.audit") > "$W/$kind.audit.out" 2>&1 || arc=$?
+    echo "  $kind-audit: exit $arc: $({ grep -E '^audit: T\.R: |^usage audit: ' "$W/$kind.audit.out" || true; } |
+      tr '\n' ' ' | cut -c1-500)"
+  fi
   rm -rf "$d/.lake"
   build "$d" "$kind-fresh" "$W/$kind.fresh-cache"
   fresh=$(outcome "$d" "$kind-fresh")
@@ -187,6 +220,10 @@ row() {  # row KIND
   inst-planted)
     if usage_compiled "$W/$kind-swapped.dec" T.R > /dev/null; then pass "$kind decision" "R compiles"
     else fail "$kind decision" "R is not compiled"; show "$kind-swapped"; fi;;
+  inst-rooted | inst-pass | inst-rootpass | inst-rootjoin | inst-rootprio)
+    if usage_compiled "$W/$kind-swapped.dec" T.R question "inst " > /dev/null; then
+      pass "$kind decision" "R compiles for a question of the kind inst"
+    else fail "$kind decision" "R is not compiled for a question of the kind inst"; show "$kind-swapped"; fi;;
   *)
     if usage_compiled "$W/$kind-swapped.dec" T.R question "inst Inhabited" > /dev/null; then
       pass "$kind decision" "R compiles for its question inst Inhabited"
@@ -198,6 +235,18 @@ row() {  # row KIND
     if grep -qE "A\.qcontrib' does not hold the bytes its trace records; removed it" "$W/$kind-swapped.out"; then
       pass "$kind refused" "Lake removed A's rewritten record"
     else fail "$kind refused" "Lake did not refuse A's rewritten record"; show "$kind-swapped"; fi
+  fi
+  if [ "$AUDIT" = 1 ]; then
+    if ! usage_kept "$W/$kind-swapped.dec" T.R > /dev/null; then
+      pass "$kind audit" "R was not kept: nothing of R's to recompile"
+    elif [ "$swapped" != "$fresh" ]; then
+      if [ "$arc" = 1 ] && grep -qE '^audit: T\.R: confirmed' "$W/$kind.audit.out"; then
+        pass "$kind audit" "R was kept wrongly, and the sampled recompile confirms it: $(grep -m1 -E '^audit: T\.R: ' \
+          "$W/$kind.audit.out" | cut -c1-200)"
+      else fail "$kind audit" "R was kept wrongly, and the sampled recompile does not confirm it (exit $arc)"; fi
+    elif grep -qE '^audit: T\.R: confirmed' "$W/$kind.audit.out"; then
+      fail "$kind audit" "R was kept rightly, and the sampled recompile confirms a wrong keep"
+    else pass "$kind audit" "R was kept rightly, and the sampled recompile confirms no wrong keep of R (exit $arc)"; fi
   fi
   [ "$CHECK" = 1 ] || return 0
   if grep -q 'LAKE_USAGE_DELTA_CHECK:' "$W/$kind-swapped.out"; then
@@ -213,6 +262,8 @@ row() {  # row KIND
   else pass "$kind check" "no decision throws"; fi
 }
 
-for kind in inst-control inst-twin inst-rooted inst-pass inst-rootpass inst-planted; do row "$kind"; done
-echo "$failed failed, $invalid invalid (PLANT=${PLANT:-none} CHECK=$CHECK)"
+for kind in inst-control inst-twin inst-rooted inst-pass inst-rootpass inst-rootjoin inst-rootprio inst-planted; do
+  row "$kind"
+done
+echo "$failed failed, $invalid invalid (PLANT=${PLANT:-none} CHECK=$CHECK AUDIT=$AUDIT)"
 [ "$failed" = 0 ] && [ "$invalid" = 0 ]
