@@ -9,6 +9,9 @@
 # - inst-control: A and B each declare an instance of `Inhabited Foo`: one path of the instance tree. The later one is
 #   tried first, so after the swap R's `default` is A's value, not B's. R must compile.
 # - inst-twin: B's instance is of `Inhabited Bar`, another path. R finds A's instance either way. R must be kept.
+# - inst-rooted: A and B hold instances at other paths as in the twin, and each also an instance of `no_index (Inhabited
+#   Baz)`, whose root key is `*`: a path that every lookup reaches. R's `default` of `Baz` is B's before the swap and A's
+#   after it. R must compile.
 # - inst-planted: the control, with A's record rewritten after the first build so that its instances seem to sit at
 #   another path (`qcontrib.lean moveinst`), its output binding intact. Lake must refuse the record (it is not the one
 #   A's compile wrote), and R must compile.
@@ -44,14 +47,23 @@ sources() {
   mkdir -p "$d/T"
   printf '%s\n' 'name = "t"' 'defaultTargets = ["T"]' '[[lean_lib]]' 'name = "T"' 'globs = ["T.+"]' > "$d/lakefile.toml"
   printf '/-! Imports nothing until the swap. -/\n' > "$d/T/P.lean"
-  printf '%s\n' 'inductive Foo | a | b' '  deriving Repr' 'inductive Bar | c | d' '  deriving Repr' > "$d/T/S.lean"
+  printf '%s\n' 'inductive Foo | a | b' '  deriving Repr' 'inductive Bar | c | d' '  deriving Repr' \
+    'inductive Baz | e | f' '  deriving Repr' > "$d/T/S.lean"
   printf 'import T.S\ninstance instA : Inhabited Foo := ⟨.a⟩\n' > "$d/T/A.lean"
   if [ "$kind" = inst-twin ]; then
     printf 'import T.S\ninstance instB : Inhabited Bar := ⟨.c⟩\n' > "$d/T/B.lean"
+  elif [ "$kind" = inst-rooted ]; then
+    printf 'instance instA0 : no_index (Inhabited Baz) := ⟨.e⟩\n' >> "$d/T/A.lean"
+    printf 'import T.S\ninstance instB : Inhabited Bar := ⟨.c⟩\ninstance instB0 : no_index (Inhabited Baz) := ⟨.f⟩\n' \
+      > "$d/T/B.lean"
   else
     printf 'import T.S\ninstance instB : Inhabited Foo := ⟨.b⟩\n' > "$d/T/B.lean"
   fi
-  printf 'import T.X\ndef r : Foo := default\n' > "$d/T/R.lean"
+  if [ "$kind" = inst-rooted ]; then
+    printf 'import T.X\ndef r : Baz := default\n' > "$d/T/R.lean"
+  else
+    printf 'import T.X\ndef r : Foo := default\n' > "$d/T/R.lean"
+  fi
   printf 'import T.P\nimport T.A\nimport T.B\n' > "$d/T/X.lean"
 }
 swap() { printf 'import T.B\n' > "$1/T/P.lean"; }
@@ -158,6 +170,6 @@ row() {  # row KIND
   else pass "$kind check" "no decision throws"; fi
 }
 
-for kind in inst-control inst-twin inst-planted; do row "$kind"; done
+for kind in inst-control inst-twin inst-rooted inst-planted; do row "$kind"; done
 echo "$failed failed, $invalid invalid (PLANT=${PLANT:-none} CHECK=$CHECK)"
 [ "$failed" = 0 ] && [ "$invalid" = 0 ]

@@ -1140,8 +1140,9 @@ def orderRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := 
     s!"order, specialization cache, no key in common: moved, no rule: {repr (s.moved, s.reordered, s.changed)}"
 
 /-- The rule of the instance tree's paths (`OrderRule.instPaths`): the twin that it keeps, the control with a path in
-common, which it moves and the rule "order never counts" (`DeltaPlant.blindMoves`) misses, a record without paths (an
-older compiler's) beside a new one, rows that do not stand for the class, and the check's own control. -/
+common, which it moves and the rule "order never counts" (`DeltaPlant.blindMoves`) misses, the same for instances at
+the root `*`, a record without paths (an older compiler's) beside a new one, rows that do not stand for the class, and
+the check's own control. -/
 def instPathRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := do
   let q := ask {kind := .inst, names := #[`C]}
   -- a holder of instances of `C` at `paths` of the instance tree (each after the hash of `C`, as a compile writes them);
@@ -1161,6 +1162,22 @@ def instPathRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit 
   let s ← swapped env q (insts 1 #[#[1, 2]]) (insts 2 #[#[1, 2], #[3, 4]]) (plant := .blindMoves) (rule := .instPaths)
   check failures (!s.moved && s.changed) s!"order, instance paths, control under 'order never counts': kept wrongly: \
     {repr (s.moved, s.changed)}"
+  -- an instance whose root key names no constant (`*`, of a `no_index` type) beside the holder's own: the tree gives it
+  -- to every lookup, so two such instances share a path whatever their classes (written `#[0, 0]`, as a compile does)
+  let rooted (n : Nat) (paths : Array (Array UInt64)) (r : Contrib) : Contrib :=
+    let r := insts n paths r
+    {r with index := r.index.push (View.plain, instanceExtName, #[0, 0], dig 61)}
+  let s ← swapped env q (rooted 1 #[#[1, 2]]) (rooted 2 #[#[3, 4]]) (rule := .instPaths)
+  check failures (s.moved && !s.reordered && s.changed && s.fault?.isSome)
+    s!"order, instance paths, control (both hold an instance at the root `*`): moved, and the check finds the shared \
+      path: {repr (s.moved, s.reordered, s.changed, s.fault?)}"
+  let s ← swapped env q (rooted 1 #[#[1, 2]]) (rooted 2 #[#[3, 4]]) (plant := .blindMoves) (rule := .instPaths)
+  check failures (!s.moved && s.changed) s!"order, instance paths, control at the root `*` under 'order never counts': \
+    kept wrongly: {repr (s.moved, s.changed)}"
+  let s ← swapped env q (rooted 1 #[#[1, 2]]) (insts 2 #[#[3, 4]]) (rule := .instPaths)
+  check failures (!s.moved && s.reordered && s.changed && s.fault?.isNone)
+    s!"order, instance paths, twin (one holder has an instance at the root `*`): kept as reordered, the check finds \
+      the rule's condition: {repr (s.moved, s.reordered, s.changed, s.fault?)}"
   -- an older compiler's record, which holds no paths, beside a new one, and two such records: moved as today
   let s ← swapped env q (insts 1 #[]) (insts 2 #[#[3, 4]]) (rule := .instPaths)
   check failures (s.moved && !s.reordered && s.fault?.isSome) s!"order, instance paths, an older record beside a new \

@@ -529,8 +529,9 @@ public def Answerer.answer (a : Answerer) (q : Question) : BaseIO Answer := do
 the question's answer is another one and what the compile read is as it was (`Lake.Usage.PairOrder.unread`). The check
 of a decision takes each rule's condition from the whole records (`Answerer.reorderFault?`). -/
 public inductive OrderRule where
-  /-- An `inst` question of class `C`: the two holders hold no instance of `C` at one path of the instance tree, and
-  the view that each gives its item in holds a path of `C` (`InstPaths`). -/
+  /-- An `inst` question of class `C`: the two holders hold no instance of `C`, nor one whose root key names no
+  constant, at one path of the instance tree, and the view that each gives its item in holds a path of `C`
+  (`InstPaths.reached?`). -/
   | instPaths
   deriving BEq, Repr
 
@@ -553,7 +554,7 @@ def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (p
     let v ← cm.viewFor q.selector
     let c ← a.record? m
     match rule with
-    | .instPaths => (InstPaths.of c).find? v (hash cls)
+    | .instPaths => (InstPaths.of c).reached? v (hash cls)
   let what := match rule with
     | .instPaths => s!"path of {cls}'s instances"
   -- once per holder

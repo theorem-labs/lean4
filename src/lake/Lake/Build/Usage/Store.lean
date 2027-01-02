@@ -169,7 +169,7 @@ public structure RecordDiff where
   deriving Inhabited
 
 /-- The name of the instance extension, whose `index` rows (`Contrib.index`) are the paths of a module's instances in
-the instance tree: the hash of the class that the root key names, then the key codes. -/
+the instance tree: the hash of the class that the root key names (`0` where it names no constant), then the key codes. -/
 public def instanceExtName : Name := `Lean.Meta.instanceExtension
 
 /-- The paths of a record's instances in the instance tree (the `index` rows of `instanceExtName`), by view and by
@@ -190,10 +190,13 @@ public def InstPaths.of (c : Contrib) : InstPaths := Id.run do
     out := out.modify i fun (v, m) => (v, m.insert cls ((m.getD cls {}).insert ws))
   return {byView := out}
 
-/-- The paths in view `v` of the instances of the classes whose names hash to `cls`; none where the view holds none. -/
-public def InstPaths.find? (p : InstPaths) (v : View) (cls : UInt64) : Option (Std.HashSet (Array UInt64)) := do
+/-- What the order rule of the instance tree compares of a holder of the instances of the classes whose names hash to
+`cls`, in view `v`: their paths, with each path whose root key names no constant (first word `0`: the key `*` of a
+`no_index` type), which the tree gives every lookup, whatever its class; none where the view holds no path of `cls`. -/
+public def InstPaths.reached? (p : InstPaths) (v : View) (cls : UInt64) : Option (Std.HashSet (Array UInt64)) := do
   let (_, m) ← p.byView.find? (·.1 == v)
-  m[cls]?
+  let own ← m[cls]?
+  return (m.getD 0 {}).fold (init := own) fun s ws => s.insert ws
 
 /-- What the comparisons of a build that run now hold of records of modules that left a closure, joined it or moved in it
 (`Memo.enterComparison`). -/
