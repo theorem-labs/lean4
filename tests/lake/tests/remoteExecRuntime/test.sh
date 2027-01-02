@@ -831,15 +831,18 @@ if want nolauncher; then (
   source "$HERE/../remoteExec/toolchain.sh"
   tc="$W/nl-toolchain"
   toolchain "$tc"
-  # A toolchain with a launcher lists it among its verified files, and Lake refuses one that lost it. This one has none
-  sed -i $'/\tbin\\/lake-launch$/d' "$tc/lib/lean/compiler-digest.manifest"
-  rm -f "$tc/bin/lake-launch"
-  cp "$W/reclient/lake-launch" "$tc/bin/lake-launch"
+  # Lake refuses a toolchain with a launcher that the manifest does not list, so this one gets its line, also where the
+  # toolchain of the run has a launcher of its own
+  test_cmd "$PYTHON" "$HERE/../toolchainTrace/setfile.py" --exec "$tc" bin/lake-launch "@$W/reclient/lake-launch"
+  test_cmd env -u LEAN_SYSROOT "$tc/bin/lean" --verify-toolchain
   printf '\ndef again : Nat := 0\n' >> "$tree/T/A.lean"
   LAKE="$tc/bin/lake" FAKE_LAUNCHER_DEFAULT=1 remote_build nl-default "$tree" T.C
   test_cmd check_actions nl-default "$R1" "$W/reclient/lake-launch"
-  # With no override and no launcher beside Lake, the build names the file it looked for
+  # With no override and no launcher beside Lake, the build names the file it looked for. The line goes with the file:
+  # Lake refuses a toolchain that lost a listed one
+  sed -i $'/\tbin\\/lake-launch$/d' "$tc/lib/lean/compiler-digest.manifest"
   rm "$tc/bin/lake-launch"
+  test_cmd env -u LEAN_SYSROOT "$tc/bin/lean" --verify-toolchain
   printf '\ndef again2 : Nat := 0\n' >> "$tree/T/A.lean"
   LAKE="$tc/bin/lake" FAKE_LAUNCHER_DEFAULT=1 remote_status 1 nl-nodefault "$tree" T.C
   match_text "no launcher file at $tc/bin/lake-launch" "$W/nl-nodefault.out"
