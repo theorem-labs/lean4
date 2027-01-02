@@ -191,12 +191,14 @@ public def InstPaths.of (c : Contrib) : InstPaths := Id.run do
   return {byView := out}
 
 /-- What the order rule of the instance tree compares of a holder of the instances of the classes whose names hash to
-`cls`, in view `v`: their paths, with each path whose root key names no constant (first word `0`: the key `*` of a
-`no_index` type), which the tree gives every lookup, whatever its class; none where the view holds no path of `cls`. -/
+`cls`, in view `v`: their paths. None where the view holds no path of `cls`, and none where it holds a path whose root
+key names no constant (first word `0`: the key `*` of a `no_index` type): the tree gives such an instance to every
+lookup, whatever its class, so its order against the instances at the root `*` of any other module reaches the
+reader, also of a module that holds no instance of `cls` under its own key and so is no holder of the question. -/
 public def InstPaths.reached? (p : InstPaths) (v : View) (cls : UInt64) : Option (Std.HashSet (Array UInt64)) := do
   let (_, m) ← p.byView.find? (·.1 == v)
-  let own ← m[cls]?
-  return (m.getD 0 {}).fold (init := own) fun s ws => s.insert ws
+  guard !(m.contains 0)
+  m[cls]?
 
 /-- What the comparisons of a build that run now hold of records of modules that left a closure, joined it or moved in it
 (`Memo.enterComparison`). -/

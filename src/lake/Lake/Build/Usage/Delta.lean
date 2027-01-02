@@ -559,10 +559,11 @@ compile read.
   modules, and a reader gets every path it reaches, in an order that the paths alone fix, each path's instances in that
   order. Two holders that hold no instance of `C` at one path leave every read as it was, though the answer, their
   items in order, is another one (`unread`, `OrderRule.instPaths`). The paths are the `index` rows of the instance
-  extension in the view that each holder gives its item in, whose first word is `C`'s hash, and those whose first word
-  is `0`: an instance whose root key names no constant (`*`, of a `no_index` type) is at a path that every lookup
-  reaches, whatever its class (`InstPaths.reached?`). A holder whose view has no row of `C` counts: an older compiler
-  wrote its record, with no paths.
+  extension in the view that each holder gives its item in, whose first word is `C`'s hash. A holder whose view has no
+  row of `C` counts: an older compiler wrote its record, with no paths. So does a holder whose view has a row whose
+  first word is `0`: an instance whose root key names no constant (`*`, of a `no_index` type) is at a path that every
+  lookup reaches, whatever its class, so its order against such an instance of a module that is no holder of `q`
+  reaches the reader too (`InstPaths.reached?`).
 A `const` question has no rule, though two holders with one item leave its answer: each read of a constant by name also
 asks which module declares it (`resolve`), whose answer is its first holder, and that moves with the pair.
 A record that cannot be read counts, as any pair did before these rules.

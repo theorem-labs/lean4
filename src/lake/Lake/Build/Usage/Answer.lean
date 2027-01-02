@@ -529,9 +529,9 @@ public def Answerer.answer (a : Answerer) (q : Question) : BaseIO Answer := do
 the question's answer is another one and what the compile read is as it was (`Lake.Usage.PairOrder.unread`). The check
 of a decision takes each rule's condition from the whole records (`Answerer.reorderFault?`). -/
 public inductive OrderRule where
-  /-- An `inst` question of class `C`: the two holders hold no instance of `C`, nor one whose root key names no
-  constant, at one path of the instance tree, and the view that each gives its item in holds a path of `C`
-  (`InstPaths.reached?`). -/
+  /-- An `inst` question of class `C`: the two holders hold no instance of `C` at one path of the instance tree, the
+  view that each gives its item in holds a path of `C`, and neither view holds an instance whose root key names no
+  constant (`InstPaths.reached?`). -/
   | instPaths
   deriving BEq, Repr
 
@@ -563,7 +563,8 @@ def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (p
     for x in [m, n] do
       unless known.contains x do known := known.insert x (setOf x)
     let (some (some x), some (some y)) := (known[m]?, known[n]?)
-      | return some s!"{m} and {n} changed places, and the view that one of them gives its item in holds no {what}"
+      | return some s!"{m} and {n} changed places, and the view that one of them gives its item in holds no {what}, \
+          or one at the root `*`"
     let (small, large) := if x.size ≤ y.size then (x, y) else (y, x)
     if small.fold (init := false) fun shared k => shared || large.contains k then
       return some s!"{m} and {n} changed places and give one {what}"

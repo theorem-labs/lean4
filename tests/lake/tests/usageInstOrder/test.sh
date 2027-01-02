@@ -12,6 +12,10 @@
 # - inst-rooted: A and B hold instances at other paths as in the twin, and each also an instance of `no_index (Inhabited
 #   Baz)`, whose root key is `*`: a path that every lookup reaches. R's `default` of `Baz` is B's before the swap and A's
 #   after it. R must compile.
+# - inst-pass: A holds `instA` and an instance of `no_index (Inhabited Baz)`, B holds `instB : Inhabited Bar`, and D
+#   holds only an instance of `no_index (Inhabited Baz)`, so no item of `Inhabited`. T.X imports T.P, T.B, T.D and T.A,
+#   and the swap gives T.P `import T.A`, so that A passes B and D. R's `default` of `Baz` is A's before the swap and D's
+#   after it. The comparison sees only the pair of A and B. R must compile.
 # - inst-planted: the control, with A's record rewritten after the first build so that its instances seem to sit at
 #   another path (`qcontrib.lean moveinst`), its output binding intact. Lake must refuse the record (it is not the one
 #   A's compile wrote), and R must compile.
@@ -59,14 +63,26 @@ sources() {
   else
     printf 'import T.S\ninstance instB : Inhabited Foo := ⟨.b⟩\n' > "$d/T/B.lean"
   fi
-  if [ "$kind" = inst-rooted ]; then
+  if [ "$kind" = inst-pass ]; then
+    printf 'instance instA0 : no_index (Inhabited Baz) := ⟨.e⟩\n' >> "$d/T/A.lean"
+    printf 'import T.S\ninstance instB : Inhabited Bar := ⟨.c⟩\n' > "$d/T/B.lean"
+    printf 'import T.S\ninstance instD0 : no_index (Inhabited Baz) := ⟨.f⟩\n' > "$d/T/D.lean"
+  fi
+  if [ "$kind" = inst-rooted ] || [ "$kind" = inst-pass ]; then
     printf 'import T.X\ndef r : Baz := default\n' > "$d/T/R.lean"
   else
     printf 'import T.X\ndef r : Foo := default\n' > "$d/T/R.lean"
   fi
-  printf 'import T.P\nimport T.A\nimport T.B\n' > "$d/T/X.lean"
+  if [ "$kind" = inst-pass ]; then
+    printf 'import T.P\nimport T.B\nimport T.D\nimport T.A\n' > "$d/T/X.lean"
+  else
+    printf 'import T.P\nimport T.A\nimport T.B\n' > "$d/T/X.lean"
+  fi
 }
-swap() { printf 'import T.B\n' > "$1/T/P.lean"; }
+# swap DIR KIND: T.P imports the module that passes the others
+swap() {
+  if [ "$2" = inst-pass ]; then printf 'import T.A\n' > "$1/T/P.lean"; else printf 'import T.B\n' > "$1/T/P.lean"; fi
+}
 # build DIR NAME CACHE [VAR=VALUE...]: `lake build -v` in DIR with Lake's cache CACHE, the decisions in $W/NAME.dec and
 # the output in $W/NAME.out; sets RC. With PLANT set, a plant in every build.
 build() {
@@ -122,7 +138,7 @@ row() {  # row KIND
   first=$(outcome "$d" "$kind-first")
   if [ "$RC" != 0 ]; then bad "$kind" "the first build fails"; show "$kind-first"; return; fi
   if [ "$kind" = inst-planted ]; then plant "$d" || return; fi
-  swap "$d"
+  swap "$d" "$kind"
   counts=$W/$kind.counts
   : > "$counts"
   if [ "$CHECK" = 1 ]; then
@@ -170,6 +186,6 @@ row() {  # row KIND
   else pass "$kind check" "no decision throws"; fi
 }
 
-for kind in inst-control inst-twin inst-rooted inst-planted; do row "$kind"; done
+for kind in inst-control inst-twin inst-rooted inst-pass inst-planted; do row "$kind"; done
 echo "$failed failed, $invalid invalid (PLANT=${PLANT:-none} CHECK=$CHECK)"
 [ "$failed" = 0 ] && [ "$invalid" = 0 ]
