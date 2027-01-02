@@ -9,9 +9,17 @@ source ../common.sh
 # build keeps the output, whose hash it has just checked, and does not fail the module; the output
 # gets the mode a relink gives it (read-only, and executable for an executable). On Linux, a
 # preload (FailRelink.c) makes the rename from every `.relink` path fail with ESTALE.
+#
+# Where the hard link itself fails (EMLINK: the entry already has as many links as its file system
+# allows, which an entry that thousands of modules share byte for byte reaches within a few trees
+# that use one cache), the output stays a copy of the entry. Once a build has read the copy's bytes,
+# it records the copy in the module's outputs stamp, and later builds take the module by that stamp
+# without reading the copy. A copy with other bytes is not taken, and a copy whose entry left the
+# cache puts the entry back. A second preload (FailLink.c) makes each hard link from a path under
+# the cache's artifacts fail with EMLINK.
 
 if [ "$UNAME" != Linux ]; then
-  echo "SKIPPED: the rename failure is injected with an LD_PRELOAD library (Linux only)"
+  echo "SKIPPED: the rename and link failures are injected with LD_PRELOAD libraries (Linux only)"
   exit 0
 fi
 
@@ -94,3 +102,69 @@ test_cmd cmp exe.genuine "$EXE"
 test_exp "$(stat -c %i "$X_OLEAN")" = "$(stat -c %i "$X_ENTRY")"
 test_exp "$(stat -c %i "$EXE")" = "$(stat -c %i "$EXE_ENTRY")"
 test_cmd_out hello "$EXE"
+
+# The link failures. `nolink` is a verbose build with the preload, its output in nolink.out
+test_cmd cc -shared -fPIC -o fail-link.so ../FailLink.c
+HELPER="$(cd ../.. && pwd)/stamps.lean"
+nolink() {
+  echo "\$ (preload: a hard link from the cache's artifacts fails with EMLINK; lake -v -d t build P.D hello)"
+  rc=0
+  env LD_PRELOAD="$PWD/fail-link.so" FAIL_LINK_UNDER="$LAKE_CACHE_DIR/artifacts/" \
+    "$LAKE" -v -d t build P.D hello > nolink.out 2>&1 || rc=$?
+  cat nolink.out
+  test_exp $rc = 0
+}
+# x_stamped -- whether P.X's record in the outputs stamp names P.X's `.olean` as it is now
+x_stamped() {
+  lean --run "$HELPER" get t/.lake/build/outputs.stamps P.X |
+    grep -Fqx -- "$(cat "$X_OLEAN.hash").olean $(lean --run "$HELPER" stat "$X_OLEAN")"
+}
+REREAD="P/X.olean' changed status since its stamp, so Lake hashed it again"
+
+# An output with the entry's bytes that the build cannot link stays a copy: the build records it
+# with a line that matches no stat; the next build reads it and records it, and the one after it
+# does not read it. (A copy that the build can link is linked, as the cases above show.)
+copies "$X_OLEAN"
+nolink
+test_exp "$(stat -c %h "$X_OLEAN")" = 1
+test_cmd cmp x.genuine "$X_OLEAN"
+test_cmd_fails x_stamped
+nolink
+match_text "$REREAD" nolink.out
+test_cmd x_stamped
+nolink
+no_match_text "$REREAD" nolink.out
+test_cmd x_stamped
+
+# A copy that the restore makes is recorded with a line that matches no stat, since the restore did
+# not read it; the next build reads it and records it, and the one after it does not read it
+test_cmd rm -f "$X_OLEAN"
+nolink
+match_text 'could not hard link artifact, copying from cache instead' nolink.out
+test_exp "$(stat -c %h "$X_OLEAN")" = 1
+test_cmd cmp x.genuine "$X_OLEAN"
+test_cmd_fails x_stamped
+nolink
+match_text "$REREAD" nolink.out
+test_cmd x_stamped
+nolink
+no_match_text "$REREAD" nolink.out
+
+# A copy rewritten in place with its size and modification time put back is read again; its bytes
+# are not the trace's, so it is removed and restored, and the entry keeps its bytes
+test_cmd cp -p "$X_OLEAN" x.times
+test_cmd chmod u+w "$X_OLEAN"
+printf '\001' | dd of="$X_OLEAN" bs=1 seek=39 conv=notrunc status=none
+test_cmd chmod u-w "$X_OLEAN"
+test_cmd touch -r x.times "$X_OLEAN"
+test_cmd_fails cmp -s x.genuine "$X_OLEAN"
+nolink
+match_text "P/X.olean' does not hold the bytes its trace records" nolink.out
+test_cmd cmp x.genuine "$X_OLEAN"
+test_cmd cmp x.genuine "$X_ENTRY"
+
+# A copy whose entry left the cache is no copy of an entry: the full path caches it again
+test_cmd rm -f "$X_ENTRY"
+nolink
+test_exp -f "$X_ENTRY"
+test_cmd cmp x.genuine "$X_ENTRY"

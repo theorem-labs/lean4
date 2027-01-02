@@ -7821,12 +7821,13 @@ def stampLine (name : String) (m : IO.FS.Metadata) : String :=
     {m.statusChanged.nsec}"
 
 /--
-`stampLine`, but for a racily clean file (`isRacy`: its status changed within its file system's tick of the stamp) the
-status-change seconds are `racy`, so that the line matches no stat and the next check reads the file (git's racily
-clean entries): a write within the same tick could leave its stat as stamped.
+`stampLine`, but for a racily clean file (`isRacy`: its status changed within its file system's tick of the stamp), or one
+whose bytes the stamp does not vouch for (`unread`: a copy of its cache entry that a restore kept, `isEntryCopy`), the
+status-change seconds are `racy`, so that the line matches no stat and the next check reads the file (git's racily clean
+entries): a write within the same tick could leave its stat as stamped.
 -/
-def stampLineMarked (name : String) (m : IO.FS.Metadata) : BaseIO String := do
-  if ← isRacy m then
+def stampLineMarked (name : String) (m : IO.FS.Metadata) (unread := false) : BaseIO String := do
+  if unread || (← isRacy m) then
     return s!"{name} {m.device} {m.inode} {m.byteSize} {m.modified.sec} {m.modified.nsec} racy {m.statusChanged.nsec}"
   return stampLine name m
 
@@ -7849,28 +7850,43 @@ def stampLines (stamp? : Option String) : Std.HashMap String String :=
     | _ => m
 
 /--
+Whether the build-directory output `m` is a copy of the artifact cache's entry of `descr` that a restore kept because
+the entry took no more links (`restoreArtifact?`): its only link, while the entry exists as another file. A hard link
+fails so (`EMLINK`) once the entry has as many links as its file system allows, which an entry that thousands of modules
+share byte for byte reaches within a few trees that use one cache; or the cache is on another file system, where every
+output is a copy. The copy's bytes are what a read of it gives, and the entry stays in the cache: a file with one link
+whose entry is gone is no copy, so the full path puts the entry back.
+-/
+def isEntryCopy (cache : Cache) (descr : ArtifactDescr) (m : IO.FS.Metadata) : BaseIO Bool := do
+  unless m.numLinks == 1 do return false
+  let .ok e ← (cache.artifactDir / descr.relPath).metadata.toBaseIO | return false
+  return !(m.device == e.device && m.inode == e.inode)
+
+/--
 The outputs stamp (`Module.outputsStampFile`) of the module's outputs that `descrs` describes, as
 their files in the build directory are now (each file's device, inode, size, and modification and status-change
 times: a file put back with its old size and modification time on a reused inode has another status-change time),
 and each file's description, path and metadata; or none if `ok` rejects a file or a file cannot be
 read. With `hashFiles`, the stamp also records each output's `.hash` file, which
 `Module.computeArtifacts` reads, with its status-change time too. With `markRacy`, a file that is racily clean before
-`ok`, which can read it, has the mark of `stampLineMarked`.
+`ok`, which can read it, or that has one link (as a copy of its entry that a restore kept has, `isEntryCopy`, which
+`ok` can take unread), has the mark of `stampLineMarked`.
 -/
 def Module.stampOutputFiles (mod : Module) (descrs : ModuleOutputDescrs)
     (ok : ArtifactDescr → IO.FS.Metadata → JobM Bool) (hashFiles := false) (markRacy := false) :
     JobM (Option (String × Array (ArtifactDescr × FilePath × IO.FS.Metadata))) := do
-  let line (name : String) (m : IO.FS.Metadata) : BaseIO String :=
-    if markRacy then stampLineMarked name m else pure (stampLine name m)
+  let line (name : String) (m : IO.FS.Metadata) (unread : Bool) : BaseIO String :=
+    if markRacy then stampLineMarked name m unread else pure (stampLine name m)
   let mut stamp := stampChecked ++ "\n"
   let mut files := #[]
   for (descr, path) in (mod.outputArtifacts descrs fun _ => default).2 do
     let .ok m ← path.metadata.toBaseIO | return none
-    stamp := stamp ++ (← line descr.relPath.toString m) ++ "\n"
+    let unread := markRacy && m.numLinks == 1
+    stamp := stamp ++ (← line descr.relPath.toString m unread) ++ "\n"
     unless (← ok descr m) do return none
     if hashFiles then
       let .ok h ← (FilePath.mk (path.toString ++ ".hash")).metadata.toBaseIO | return none
-      stamp := stamp ++ (← line s!"{descr.relPath}.hash" h) ++ "\n"
+      stamp := stamp ++ (← line s!"{descr.relPath}.hash" h false) ++ "\n"
     files := files.push (descr, path, m)
   return some (stamp, files)
 
@@ -7928,7 +7944,8 @@ def Module.outputAtRest (mod : Module) (path : FilePath) (hash : Hash) (reads : 
 
 /--
 `Module.unchangedOutputs?`'s check of the outputs alone, where it cannot take the module (a `.hash` file is missing, or
-an output has one link): each output whose stat is not its stamp's line, or that is racily clean, is read again, and
+an output has one link and is no copy of its entry that the stamp names, `isEntryCopy`): each output whose stat is not
+its stamp's line, or that is racily clean, is read again, and
 other bytes than the trace's are never left to the full path's restore, which takes an output that is its cache entry's
 link as it is (Verification v44's betweenown row): the entry leaves the cache, and the file is removed. An output with
 no stamp line is left to that restore.
@@ -7957,10 +7974,12 @@ def Module.dropRewrittenOutputs (mod : Module) (descrs : ModuleOutputDescrs) (st
 
 /--
 The module's outputs at their files in its build directory, found without the full path's restore
-from the artifact cache: its saved trace describes them for `inputHash`, each file has a second link,
-and each is unchanged since a build found it to be the cache's entry (it has the identity that the
-module's outputs stamp, in `Module.outputsStampFile`, records) or, where the stamp records other
-identities or none (as in a copy of the tree and its cache), is the cache's entry now; its stamp is
+from the artifact cache: its saved trace describes them for `inputHash`, each file has a second link
+or is a copy of its entry that a restore kept (`isEntryCopy`) and that the stamp names (the same device and inode: the
+full path stamps such a copy only where its link failed, and links any other), and each is unchanged since a build found
+it to be the cache's entry, or such a copy with the bytes of its hash (it has the identity that the module's outputs
+stamp, in `Module.outputsStampFile`, records) or, where the stamp records other identities or none (as in a copy of the
+tree and its cache), is the cache's entry now, or is such a copy that Lake reads now with those bytes; its stamp is
 then set again, unless under `--no-build`. The module's cache mapping must exist, so that a cache
 that lost it, or was removed, gets it again on the full path. Replays the trace's log and takes a
 local archive that the trace does not name, as the full path does. Not under `--rehash`, nor in a
@@ -7981,16 +8000,23 @@ def Module.unchangedOutputs? (mod : Module) (savedTrace : SavedTrace) (inputHash
   let some descrs := savedTrace.moduleOutputDescrs? | return none
   let descrs := if hashFiles then {descrs with ltar? := none} else descrs
   let stamp? ← (← getStamps).find? mod.outputsStampFile mod.name.toString
-  let some (now, files) ← mod.stampOutputFiles descrs (fun _ m => pure (m.numLinks ≥ 2)) hashFiles | do
+  let cache ← getLakeCache
+  let old := stampLines stamp?
+  -- A copy of its entry that a restore kept (`isEntryCopy`) is taken only as the file that the stamp names: the full path
+  -- stamps a copy only where its link failed, and links any other
+  let stampedCopy (descr : ArtifactDescr) (m : IO.FS.Metadata) : BaseIO Bool := do
+    let some line := old.get? descr.relPath.toString | return false
+    unless ((line.splitOn " ").drop 1).take 2 == [toString m.device, toString m.inode] do return false
+    isEntryCopy cache descr m
+  let some (now, files) ← mod.stampOutputFiles descrs
+      (fun descr m => return m.numLinks ≥ 2 || (← stampedCopy descr m)) hashFiles | do
     mod.dropRewrittenOutputs descrs stamp?
     return none
-  let cache ← getLakeCache
   unless (← (cache.outputsFile mod.pkg.cacheScope inputHash).pathExists) do return none
   let restamp := stamp? != some now
   -- Each file's object as the stamp stored it with the trace's hash, or as Lake reads it again
   let mut objs : Array (Option FileObj) := files.map fun (_, _, m) => some ((m.device, m.inode), stateOf m)
   if restamp then
-    let old := stampLines stamp?
     for h : i in [0:files.size] do
       let (descr, path, m) := files[i]
       -- A racily clean file (`isRacy`) may have changed within its tick since the stamp, with no change of its stat
@@ -8018,9 +8044,12 @@ def Module.unchangedOutputs? (mod : Module) (savedTrace : SavedTrace) (inputHash
           logWarning s!"{mod.name}: its output '{path}' does not hold the bytes its trace records"
         mod.removeRejected descrs descr path
         return none
-      -- The object read must be the one stamped now, and the cache entry its trace names (the same device and inode);
-      -- any other file takes the full path
-      unless obj == ((m.device, m.inode), stateOf m) && (← isCacheEntry cache descr m) do return none
+      -- The object read must be the one stamped now, and the cache entry its trace names (the same device and inode), or
+      -- a copy of that entry that a restore kept (`isEntryCopy`), whose bytes this read gave; any other file takes the
+      -- full path
+      unless obj == ((m.device, m.inode), stateOf m) &&
+          ((← isCacheEntry cache descr m) || (← isEntryCopy cache descr m)) do
+        return none
       logVerbose s!"{mod.name}: its output '{path}' changed status since its stamp, so Lake hashed it again: its \
         bytes are the ones its trace records ({took})"
       objs := objs.set! i (some obj)
@@ -8045,9 +8074,10 @@ def Module.unchangedOutputs? (mod : Module) (savedTrace : SavedTrace) (inputHash
 Records the module's outputs that `descrs` describes in its outputs stamp (in `Module.outputsStampFile`,
 set for a later write of the stamp queue: `setStamp`) when each build-directory file is the artifact
 cache's entry (the same device and inode), and the entry has the bytes of its hash: its stat is the one that Lake stored
-with it, or Lake reads it (`entryIntact`). Otherwise, and under `--no-build`, it records no stamp for
-the module, and the next build reads its files. That build also reads each file that is racily clean now
-(`stampLineMarked`), so this one does not.
+with it, or Lake reads it (`entryIntact`); or where a file is a copy of its entry that a restore kept because the entry
+took no more links (`isEntryCopy`). Otherwise, and under `--no-build`, it records no stamp for
+the module, and the next build reads its files. That build also reads each file that is racily clean now, and each such
+copy, whose lines have the mark (`stampLineMarked`), so this one does not: from then on its stamp takes the copy.
 
 With `hashFiles` (service mode), the archive of `descrs` is left out, as `unchangedOutputs?` leaves it
 out, and each output that is not the artifact cache's entry is first made that entry where both have
@@ -8083,6 +8113,8 @@ def Module.stampOutputDescrs (mod : Module) (descrs : ModuleOutputDescrs) (hashF
   -- That a file is the entry says nothing of its bytes: a write into it, or into the link before its rename to the file,
   -- changes both. The caller took the stat before this check, so a later write shows in the next one
   let intact (descr : ArtifactDescr) (m : IO.FS.Metadata) : BaseIO Bool := do
+    -- A copy that a restore kept has one link, so its line has the mark, and the next build reads the file
+    if ← isEntryCopy cache descr m then return true
     unless (← isCacheEntry cache descr m) do return false
     -- Its line has the mark, so the next build reads the file
     if (← isRacy m) then return true
