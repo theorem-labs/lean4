@@ -56,6 +56,15 @@
 #   changes. The held build fails, and Th.A's trace, which is the other build's, stays, and that workspace replays it.
 #   The retraction takes the module's publication lock (`retractlock`): the other build is held while it publishes Th.A
 #   (`../usageKeepPush/Interpose.c`), so the held build does not end before the other one goes on.
+# - each file of Lake on a line of the manifest (`Lake.Usage.unlistedLakeFile?`): `compilerDigest` leaves Lake's files
+#   out, and `lean --verify-toolchain` checks only the files that the manifest lists, so Lake checks that it lists each
+#   of them. The copy lists each file of `bin/lake`, `bin/lake-launch`, `lib/libLake*`, `lib/lean/libLake*`,
+#   `lib/lean/Lake*` and `lib/lean/LakeMain.*` (build records left out), and its builds are admitted and reuse
+#   (`again`). With the line of one Lake file taken out (`lib/lean/Lake/Version.olean`, then
+#   `lib/lean/libLake_shared.so`), `lean --verify-toolchain` passes and the compiler digest stays, and a build from the
+#   store reuses nothing: each module compiles by rule `toolchain-unverified`, and the warning names the file and says
+#   that `lean --verify-toolchain` passes here (`unlisted-*`). With the line back, the build is admitted again and the
+#   next one reuses each module (`relisted`, `relisted2`).
 # A build with nothing changed builds nothing (the control).
 source ../common.sh
 
@@ -102,6 +111,86 @@ match_pat 'Built Tt\.WithLake' first.out
 match_pat 'Built Tt\.ReadsLake' first.out
 build again
 no_match_pat 'Built Tt\.' again.out
+no_match_text 'is not the one Lake verified' again.out
+
+# The manifest must list each file of Lake. First the control: the copy's manifest lists each of them, build records
+# left out as `script/usage/compiler-digest.py` leaves them out, so the builds above were admitted with all of them
+MAN=$TC/lib/lean/compiler-digest.manifest
+python3 - "$TC" > "$TEST_DIR/work/lakefiles.txt" <<'EOF' || { cat "$TEST_DIR/work/lakefiles.txt"; exit 1; }
+import os, sys
+root = sys.argv[1]
+lines = open(os.path.join(root, "lib/lean/compiler-digest.manifest"), "rb").read().decode().split("\n")
+listed = {line.split("\t", 2)[2] for line in lines[3:] if line}
+def build_only(name):
+    return name == "temp" or name.endswith((".export", ".hash", ".trace", ".rsp", ".filelist", ".usage"))
+found, missing = [], []
+def walk(rel, take):
+    if not os.path.isdir(os.path.join(root, rel)):
+        return
+    for name in sorted(os.listdir(os.path.join(root, rel))):
+        if build_only(name) or not take(name):
+            continue
+        sub = f"{rel}/{name}"
+        if sub in listed:
+            found.append(sub)
+        elif os.path.isdir(os.path.join(root, sub)):
+            walk(sub, lambda _: True)
+        else:
+            missing.append(sub)
+walk("bin", lambda n: n.removesuffix(".exe") in ("lake", "lake-launch"))
+walk("lib", lambda n: n.startswith("libLake"))
+walk("lib/lean", lambda n: n == "Lake" or n.startswith(("Lake.", "LakeMain.", "libLake")))
+if missing:
+    print(f"FAILURE: UNKNOWN: the copy's manifest leaves out {len(missing)} files of Lake, first {missing[:5]}")
+    sys.exit(1)
+if len(found) < 3 or "lib/lean/Lake/Version.olean" not in found:
+    print(f"FAILURE: UNKNOWN: only {len(found)} files of Lake were found: {found[:5]}")
+    sys.exit(1)
+print(f"the manifest lists each of the {len(found)} files of Lake")
+EOF
+cat "$TEST_DIR/work/lakefiles.txt"
+cp -p "$MAN" "$TEST_DIR/work/manifest.full"
+cp -a "$TEST_DIR/work/ws" "$TEST_DIR/work/wsl"
+WL=$TEST_DIR/work/wsl
+for rel in lib/lean/Lake/Version.olean lib/lean/libLake_shared.so; do
+  n=unlisted-$(basename "$rel")
+  [ -e "$TC/$rel" ] || { echo "FAILURE: UNKNOWN: the copy has no $rel"; exit 1; }
+  python3 - "$MAN" "$rel" <<'EOF'
+import os, sys
+man, rel = sys.argv[1:]
+lines = open(man, "rb").read().split(b"\n")
+body = [line for line in lines[3:-1] if line.split(b"\t", 2)[2] != rel.encode()]
+assert len(body) == len(lines) - 5, f"{len(lines) - 4 - len(body)} lines name {rel}"
+open(man + ".new", "wb").write(b"\n".join(lines[:3] + body) + b"\n")
+os.replace(man + ".new", man)
+EOF
+  # The compiler's own check cannot see it: it checks the files on the manifest's lines, and this file is on none
+  "$TC/bin/lean" --verify-toolchain
+  test_exp "$("$TC/bin/lean" --compiler-digest)" = "$DIGEST"
+  (cd "$WL" && rm -rf .lake/build && export LAKE_USAGE_DECISIONS="$TEST_DIR/work/$n.dec" && build "$n")
+  # Nothing is reused: each module compiles, by rule `toolchain-unverified`
+  no_match_pat 'Replayed Tt\.|Kept Tt\.' "$WL/$n.out"
+  for m in Tt.Core Tt.WithLake Tt.ReadsLake; do
+    match_pat "Built ${m//./\\.}" "$WL/$n.out"
+    test_exp "$(usage_decision "$TEST_DIR/work/$n.dec" "$m" rule)" = toolchain-unverified
+  done
+  # The warning names the file, and does not send its reader to `lean --verify-toolchain`, which passes here
+  match_text "/$rel: the toolchain's manifest does not list it" "$WL/$n.out"
+  match_text 'checks the files the manifest lists, so it passes here' "$WL/$n.out"
+  no_match_text 'if that fails too, install the toolchain again' "$WL/$n.out"
+  cp -p "$TEST_DIR/work/manifest.full" "$MAN"
+  "$TC/bin/lean" --verify-toolchain
+done
+# With the line back (the file unchanged), the build is admitted again, and the next one reuses each module
+(cd "$WL" && rm -rf .lake/build && export LAKE_USAGE_DECISIONS="$TEST_DIR/work/relisted.dec" && build relisted)
+no_match_text 'is not the one Lake verified' "$WL/relisted.out"
+for m in Tt.Core Tt.WithLake Tt.ReadsLake; do
+  r=$(usage_decision "$TEST_DIR/work/relisted.dec" "$m" rule) || r=none
+  test_exp "$r" != toolchain-unverified
+done
+(cd "$WL" && build relisted2)
+no_match_pat 'Built Tt\.' "$WL/relisted2.out"
+rm -rf "$WL"
 
 change TraceProbe.olean "a Lake module file no compile imports"
 build addedmodule
