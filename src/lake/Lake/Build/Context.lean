@@ -113,8 +113,9 @@ public structure BuildConfig extends LogConfig where
   /--
   Whether to leave the build context (`BuildContext`) and the store of the build's jobs (`Workspace.startBuild`)
   allocated after the build (`Runtime.forget`) instead of freeing them. Freeing the caches of a large workspace takes
-  seconds on one thread, and the last job of the build frees the store before the build ends, so a command that exits
-  right after its build sets this (`lake build`). A process that runs more builds must not.
+  seconds on one thread, and the last job of the build frees the store before the build ends, so a command whose process
+  exits after it sets this: every `lake` command (`LakeOptions.mkBuildConfig` with `oneShot`). A process that runs more
+  builds (`Lake.cli` with `oneShot := false`, or `lake usage audit clean`'s fresh compiles) must not.
   -/
   forgetContext : Bool := false
   /--
@@ -461,7 +462,8 @@ public structure UsageContext where
   -/
   runtimes : Std.Mutex (Std.HashMap String RuntimePin)
   /-- The build's checkpoint (`Lake.commitCheckpoint`), which an input lock's release runs when another Lake process
-  waits on the lock (`Lake.InputLock.releasePublishing`); nothing before the build starts its checkpoints. -/
+  waits on the lock (`Lake.InputLock.releasePublishing`); nothing before the build starts its checkpoints, nor after
+  `settleBuild` has run the last one (it lets go of the checkpoint, which holds the build context). -/
   checkpointNow : IO.Ref (BaseIO Unit)
   /-- The toolchain's manifest, read and parsed once per build (`mkBuildContext`), or why it could not be: what the
   toolchain facts, the toolchain traces, the decisions and the read checks take of it. A manifest changed

@@ -190,6 +190,8 @@ def LakeOptions.mkBuildConfig
   outputsIdx := outputsPackage?.elim 0 (·.wsIdx)
   out; showSuccess
   offline := opts.offline
+  -- The process exits after the command, so freeing the build's context and job store would only delay its exit
+  forgetContext := opts.oneShot
 
 export LakeOptions (mkLoadConfig mkBuildConfig)
 
@@ -1280,7 +1282,7 @@ protected def build : CliM PUnit := do
   setMonitorOutput (showsInfo := decide (buildConfig.outLv ≤ .info)) (drawsProgress := false)
   let failure? ← if buildConfig.noBuild then pure none else startRemoteSession ws
   if let some (msg, _) := failure? then logError msg
-  ws.runBuild (buildSpecs specs) {buildConfig with forgetContext := opts.oneShot, admission?}
+  ws.runBuild (buildSpecs specs) {buildConfig with admission?}
   if let some (_, code) := failure? then exit code
 
 protected def checkBuild : CliM PUnit := do
@@ -1465,7 +1467,9 @@ protected def usage : CliM PUnit := do
       let lakeMode? : Option Lake.Usage.CleanLakeMode ← if opts.usage.cleanManifest?.isSome then pure none else do
         match ← loaded with
         | .error why => exit (← unknown why)
-        | .ok ws => pure (some ({ws, cfg := mkBuildConfig opts, lake := ← IO.appPath} : Lake.Usage.CleanLakeMode))
+        -- One build for each fresh compile, all in this process: each frees its context and job store
+        | .ok ws => pure (some ({ws, cfg := {mkBuildConfig opts with forgetContext := false}, lake := ← IO.appPath} :
+            Lake.Usage.CleanLakeMode))
       exit <| ← Lake.Usage.auditUnknownOnError sub json none
         (Lake.Usage.auditCleanCli sel opts.usage opts.usageStore.commit? json lakeMode?)
     | "ingest" =>

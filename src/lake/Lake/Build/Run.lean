@@ -934,6 +934,10 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   if let some why := discard? then
     bctx.usage.checkFailed.atomically (modify (·.orElse fun _ => some why))
   commitCheckpoint bctx warn
+  -- The checkpoint that a lock's release runs (`checkpointNow`, set by `startCheckpoints`) holds the build's context,
+  -- which holds the ref it is in. That cycle kept every build's context, with its caches and usage state, in a process
+  -- that runs more builds (`Lake.cli` with `oneShot := false`). The build's last checkpoint has run, so the ref lets go.
+  bctx.usage.checkpointNow.set (pure ())
   if let some line ← bctx.usage.store.memo.files.carrySummary? then
     logger.logEntry (.trace line)
   for w in ← bctx.usage.checkpointWarnings.atomically (modifyGet fun ws => (ws, #[])) do
@@ -1159,7 +1163,10 @@ def Workspace.runPasses
       else
         let (presence, stats) ← discardPass first.1 first.2.1 refused
         pass presence stats (some first.1.usage)
-  if cfg.forgetContext then Runtime.forget bctx
+  -- The first pass's context as well, when a second pass ran
+  if cfg.forgetContext then
+    Runtime.forget first.1
+    Runtime.forget bctx
   finalizeBuild cfg bctx mctx result
 
 /--
