@@ -1034,7 +1034,7 @@ def Hit.ofText (then_ now : Unit → String) (provider? : Option Name := none) :
   old := {digest := unvouchedDigest, textThunk := Thunk.mk then_}
   new := {digest := unvouchedDigest, provider?, textThunk := Thunk.mk now}
 
-/-- Whether the namespace question `q` still has the answer that the compile got (`Keys.nsAnswer?`), whatever changed
+/-- Whether the namespace question `q` still has the answer that the compile got (`Asked.nsAnswer?`), whatever changed
 under its key. The answer is the strongest visibility that a module gives the namespace (`Answer.strongestVisibility`),
 in no order: another holder that gives no stronger one leaves it, and so does the loss of a holder that gave a weaker
 one, or of any holder where a changed module gives the answer now. The last is one edit in a `module` file: a module
@@ -1044,7 +1044,7 @@ each reader that opens it asks for it. -/
 def DeltaPlan.sameNamespace (p : DeltaPlan) (asked : Asked) (q : Question) : Bool :=
   let give (v : NsVisibility) : Digest := Lean.ModuleUsage.Answer.visibility v
   let items := (p.changed.getD q.itemKey #[]).filter fun x => x.module.viewFor q.selector == some x.view
-  match q.names[0]?.bind asked.keys.nsAnswer? with
+  match q.names[0]?.bind asked.nsAnswer? with
   | none => false
   | some d =>
     if d == give .public then items.any (·.new == give .public) || items.all (·.old != give .public)

@@ -26,6 +26,48 @@ namespace Lake.Usage
 /-- The selectors that a question answered from items can have (`Question.selector`). -/
 public def itemSelectors : Array Selector := #[.publicConst, .privateConst, .provider, .loaded, .ir]
 
+/-- How the key at byte `o` of a section's `keys` compares with `h`, by byte `b` of both, then the bytes below it. The
+keys are little-endian (`Lean.ModuleUsage.keyAt`), so byte 7 is the most significant, and two keys compare as their
+bytes do from byte 7 down. -/
+def keyCompareFrom (keys : ByteArray) (o : Nat) (h : UInt64) : (b : Nat) → Ordering
+  | 0 =>
+    let x := keys.get! o
+    let y := h.toUInt8
+    if x < y then .lt else if y < x then .gt else .eq
+  | b + 1 =>
+    let x := keys.get! (o + (b + 1))
+    let y := (h >>> (8 * (b + 1)).toUInt64).toUInt8
+    if x < y then .lt else if y < x then .gt else keyCompareFrom keys o h b
+
+/-- The search of `sectionHasKey` between key `lo` and key `hi`, for at most `fuel` more steps. -/
+def sectionSearch (keys : ByteArray) (h : UInt64) (lo hi : Nat) : (fuel : Nat) → Bool
+  | 0 => false
+  | fuel + 1 =>
+    if lo ≥ hi then false else
+      let mid := (lo + hi) / 2
+      match keyCompareFrom keys (8 * mid) h 7 with
+      | .eq => true
+      | .lt => sectionSearch keys h (mid + 1) hi fuel
+      | .gt => sectionSearch keys h lo mid fuel
+
+/-- Whether a section's `keys` hold `h`: the answer of `Lean.ModuleUsage.hasKey` for every `keys` and `h`. Each step
+looks at the same key as `hasKey`'s and gets the same order, but it reads the key from its most significant byte and
+stops at the first byte that differs from `h`'s. The keys are hashes, so most steps read one byte, where `keyAt` reads
+eight. -/
+def sectionHasKey (keys : ByteArray) (h : UInt64) : Bool :=
+  -- each step halves `hi - lo`, which is below 2^64, as in `hasKey`
+  sectionSearch keys h 0 (keys.size / 8) 65
+
+/-- Whether section `s` holds question `q`, whose `Question.sectionKey` is `(ext, h)`: `KeySection.asks`, with the
+search of `sectionHasKey`. -/
+def sectionAsks (s : KeySection) (q : Question) (ext : Name) (h : UInt64) : Bool :=
+  s.ext == ext && s.shapes.any fun x =>
+    x.kind == q.kind && x.field == q.field && x.selector == q.selector &&
+      if x.suffix.isEmpty then sectionHasKey s.keys h
+      else match q.names with
+        | #[.str p sfx] => sfx == x.suffix && sectionHasKey s.keys p.hash
+        | _ => false
+
 /-- A key record with its sections by what they ask: each section once for each of its shapes, under the shape's kind,
 field and selector, holding that shape alone. -/
 public structure Asked where
@@ -46,12 +88,20 @@ def Asked.sectionsOf (a : Asked) (k : QKind) (f : Field) (s : Selector) : Array 
 public def Asked.asksKind (a : Asked) (k : QKind) : Bool :=
   a.keys.sections.any fun s => s.keys.size > 0 && s.shapes.any (·.kind == k)
 
-/-- Whether the compile asked `q` (`Keys.asks`). -/
+/-- Whether the compile asked `q` (`Keys.asks`), with the search of `sectionHasKey`. -/
 public def Asked.asks (a : Asked) (q : Question) : Bool :=
   let sections := a.sectionsOf q.kind q.field q.selector
   if sections.isEmpty then false else
     let (ext, key) := q.sectionKey
-    sections.any (·.asks q ext key)
+    sections.any (sectionAsks · q ext key)
+
+/-- The answer to `ns` of `n` that the record holds (`Keys.nsAnswer?`), with the search of `sectionHasKey`. -/
+public def Asked.nsAnswer? (a : Asked) (n : Name) : Option Lean.ModuleUsage.Digest :=
+  match sectionHasKey a.keys.nsPublic n.hash, sectionHasKey a.keys.nsPrivate n.hash with
+  | true, true => none
+  | true, false => some (Lean.ModuleUsage.Answer.visibility .public)
+  | false, true => some (Lean.ModuleUsage.Answer.visibility .private)
+  | false, false => some Lean.ModuleUsage.Digest.absent
 
 /-- How many questions the record stands for. -/
 public def Asked.size (a : Asked) : Nat :=
@@ -80,7 +130,7 @@ public def Asked.readers (a : Asked) (key : Question) (s : Selector) : Array Que
         for selector in itemSelectors do
           for x in a.sectionsOf .entry field selector do
             let q : Question := {kind := .entry, names := #[x.ext, n], field, selector}
-            if x.asks q x.ext n.hash then out := out.push q
+            if sectionAsks x q x.ext n.hash then out := out.push q
   | .entry, #[ext, n] =>
     if key.field == .mapFind && n.isAnonymous then
       for field in #[Field.mapFind, .mapContains] do
