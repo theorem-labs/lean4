@@ -19,6 +19,10 @@ source ../remoteExec/toolchain.sh
 #   before the load fails its check after the lock, and the build admits the toolchain again, which refuses it.
 # - repaired: the same file made whole again while a build waits for the lock: the admission before the load refused
 #   the toolchain, and the build admits it again after the lock, which admits it.
+# - unlisted: a file of Lake that no line of the manifest lists comes while a build of the built tree waits for the lock.
+#   The pin of the admission before the load passes its check again (`admitAgainstSplit` checks the listed files alone),
+#   so only the list of Lake's files after the lock (`unlistedLakeFile?`) sees it: the build refuses the toolchain and
+#   names the file. The control: with the file gone again, the same held build is admitted.
 # - refused: a toolchain with a file changed in place is refused with the same warning as a build that admits after
 #   the load (`LAKE_CACHE_PER_MOUNT` without `LAKE_CACHE_DIR`, where the configuration decides the fallback directory),
 #   and the build ends as that one does.
@@ -111,6 +115,19 @@ match_text "warning: the toolchain at $W/tc is not the one Lake verified" refile
 repair_file() { cp "$W/Core.ilean.orig" "$g"; }
 held repaired repair_file
 no_match_text "is not the one Lake verified" repaired.out
+
+# unlisted
+x="$W/tc/lib/lean/Lake/Extra.olean"
+test_exp ! -e "$x"
+test_exp -d "$W/tc/lib/lean/Lake"
+add_lake_file() { printf 'not an olean\n' > "$x"; }
+held unlisted add_lake_file
+match_text "Lake/Extra.olean: the toolchain's manifest does not list it" unlisted.out
+rm -f "$x"
+nothing() { :; }
+held listed nothing
+no_match_text "does not list it" listed.out
+no_match_text "is not the one Lake verified" listed.out
 
 # refused
 f="$W/tc/lib/lean/Init/Prelude.ilean"

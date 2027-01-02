@@ -301,3 +301,32 @@ sleep 0.2
 test_out "changed status since its stamp" build T -v
 test_not_out "changed status since its stamp" build T -v
 test_out 'reads at rest: the build waited 0 times' build T -v
+
+# A build that reads an output that is its cache entry while the entry's status moves (racily clean: `importAtRest`
+# gives a `racy` state) records no outputs stamp for the module: T.A's record stays the one before the build. A loop
+# links and unlinks T.A's `.olean` entry alone, all through the build. The control: once the loop has stopped and the
+# window has passed, a build reads the output again and records it, so the record changes; a Lake that stamped a racy
+# read would change it in the first build too.
+has_stamp
+r0=$(stamp get)
+python3 - "$(entry)" "$PWD/churn/one" <<'PY' &
+import os, sys
+src, dst = sys.argv[1], sys.argv[2]
+while True:
+    try:
+        os.link(src, dst)
+        os.unlink(dst)
+    except OSError:
+        pass
+PY
+one_pid=$!
+trap 'kill $churn_pid $one_pid 2> /dev/null || true' EXIT
+sleep 0.5
+lake_out build T -v
+kill $one_pid; wait $one_pid 2> /dev/null || true
+match_text "T/A.olean' changed status since its stamp, so Lake hashed it again" produced.out
+test_exp "$(stamp get)" = "$r0"
+sleep 0.2
+lake_out build T -v
+match_text "T/A.olean' changed status since its stamp, so Lake hashed it again" produced.out
+test_exp "$(stamp get)" != "$r0"
