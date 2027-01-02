@@ -270,6 +270,43 @@ public def InstPaths.rooted (p : InstPaths) : Bool :=
 public def InstPaths.rootedIn (c : Contrib) : Bool :=
   c.index.any fun (_, x, ws, _) => x == instanceExtName && ws[0]? == some 0
 
+/-- What a comparison takes of the two records of one module (`Lake.Usage.Memo.moduleChange`): the keys that differ in
+each of its views, in the order of its views, whether its initializers differ, and whether either record holds an
+instance at the root `*` (`InstPaths.rootedIn`). -/
+public structure ModuleChange where
+  diffs : Array (View × RecordDiff) := #[]
+  initsChanged : Bool := false
+  rooted : Bool := false
+  deriving Inhabited
+
+/-- Two changes are the same where each view's keys and items stand in the same order: what a comparison that folds
+them gets from them. -/
+public instance : BEq ModuleChange where
+  beq a b := a.initsChanged == b.initsChanged && a.rooted == b.rooted && a.diffs.size == b.diffs.size &&
+    (a.diffs.zip b.diffs).all fun ((v, d), (w, e)) => v == w && d.keys.toList == e.keys.toList
+
+/-- All that a `ModuleChange` depends on: the SHA-256 of the old and the new record (`noRecordSha` where the module was
+not there or is not there now), the module's name, its views and whether its import is exported, which choose the rows,
+the views of its initializers, and the plant. -/
+public structure ChangeKey where
+  old : String
+  new : String
+  name : Name
+  views : Array View
+  isExported : Bool
+  loadedView : View
+  irView : View
+  plant : String
+  deriving BEq, Hashable
+
+/-- All that the initializers of a record in a closure depend on: the record's SHA-256 and the views that its module is
+loaded and interpreted from. -/
+public structure InitsKey where
+  sha : String
+  loadedView : View
+  irView : View
+  deriving BEq, Hashable
+
 /-- What the comparisons of a build that run now hold of records of modules that left a closure, joined it or moved in it
 (`Memo.enterComparison`). -/
 public structure ComparisonRoom where
@@ -372,6 +409,10 @@ public structure Memo where
   cleanNatives : IO.Ref (PersistentHashMap String Name)
   /-- What the comparison of the build's self-checks found (`SelfCheck.compareForms`). -/
   compared : IO.Ref ComparedChecks
+  /-- What the comparisons take of each module's two records, once per build (`Memo.moduleChange`). -/
+  changes : OnceTable ChangeKey ModuleChange
+  /-- The initializers of each record in the views of a closure module, once per build (`Memo.initsOf`). -/
+  inits : OnceTable InitsKey (Array (Name × Name × Digest × Digest × Bool))
   /-- Whether each value that a `OnceTable` of the build gives is computed again and compared (`LAKE_USAGE_ONCE_CHECK=1`,
   `OnceTable.get`'s `check`). -/
   onceCheck : Bool := false
@@ -395,7 +436,8 @@ public def Memo.new : BaseIO Memo := do
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
     decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {}
-    onceCheck := (← IO.getEnv "LAKE_USAGE_ONCE_CHECK") == some "1", bindTexts := ← OnceTable.new }
+    onceCheck := (← IO.getEnv "LAKE_USAGE_ONCE_CHECK") == some "1", bindTexts := ← OnceTable.new
+    changes := ← OnceTable.new, inits := ← OnceTable.new }
 
 /-- Records `what`, a value of a `OnceTable` of the build that differs from the value computed again, as the build's
 first difference (`ComparedChecks.fault?`), for which the build fails at its end (`Lake.settleBuild`). -/

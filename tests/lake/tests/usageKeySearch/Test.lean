@@ -13,10 +13,13 @@ the old one's answer:
 - `Asked.asks` of random records against the old `Asked.asks` and `Keys.asks`: questions that the compile asked and
   others, of sections of one shape and of two, of a shape with a suffix, under an extension and under another;
 - `Asked.readers` of the records' keys through each selector, against the old `Asked.readers`;
-- `Asked.nsAnswer?` against `Keys.nsAnswer?`, for namespaces held public, private, both and neither.
+- `Asked.nsAnswer?` against `Keys.nsAnswer?`, for namespaces held public, private, both and neither;
+- the filter of a record's keys (`KeyFilter`, `Asked.mayRead`): it holds every key of every section, holds few random
+  keys, and passes over only keys that `Asked.readers` gives no question for through any selector.
 Controls, in the same run: a search that drops each key's low byte, one that compares the bytes from the least
-significant, one that stops after 8 steps, a test of a section that drops the suffix, and a namespace answer that swaps
-public and private all give other answers on these inputs. So each comparison can see the fault that it is for.
+significant, one that stops after 8 steps, a test of a section that drops the suffix, a namespace answer that swaps
+public and private, and a filter of half the sections all give other answers on these inputs. So each comparison can
+see the fault that it is for.
 -/
 
 open Lean Lean.ModuleUsage Lake.Usage
@@ -240,6 +243,49 @@ def recordCases (failures : IO.Ref (Array String)) : IO Unit := do
   expect failures suffixCaught "control: a test of a section that drops the suffix answers as the old one"
   expect failures nsCaught "control: a namespace answer that swaps public and private answers as Keys.nsAnswer?"
 
+/-! ## The filter of a record's keys -/
+
+/-- The keys whose readers the records have, as a comparison's plan names them: of each name of the records and
+another, a `resolve` key, a `const` key of each field with and without the suffix of a section, an `entry` key under
+each extension and one with no name, and an `inst` key. -/
+def filterKeys (n : Name) : Array Question := Id.run do
+  let mut out : Array Question := #[{kind := .resolve, names := #[n]}, {kind := .inst, names := #[n]}]
+  for f in QKind.const.fields do
+    for x in #[n, n.str "_cstage2"] do out := out.push {kind := .const, names := #[x], field := f}
+  for ext in #[`Ext.a, `Ext.b, `Ext.c, `Ext.d] do
+    for f in QKind.entry.fields do
+      out := out.push {kind := .entry, names := #[ext, n], field := f}
+      out := out.push {kind := .entry, names := #[ext, .anonymous], field := f}
+  return out
+
+/-- `Asked.mayRead` says no only for a key whose readers are none through every selector, and the filter holds each key
+of each section; of random keys, it holds few. Control: a filter of half the sections says no for a key with readers. -/
+def filterCases (failures : IO.Ref (Array String)) : IO Unit := do
+  let mut plantedCaught := false
+  let mut passed := 0
+  let mut absent := 0
+  let mut held := 0
+  for seed in [0:20] do
+    let keys := recordOf seed
+    let a := Asked.of keys
+    for s in keys.sections do
+      for i in [0:s.keys.size / 8] do
+        expect failures (a.filter.get.mayHold (keyAt s.keys i)) s!"seed {seed}: the filter drops a key of a section"
+    let half : Asked := {a with filter := Thunk.pure (KeyFilter.of (keys.sections.extract 0 (keys.sections.size / 2)))}
+    for n in namePool.push `Other do
+      for key in filterKeys n do
+        let read := itemSelectors.any fun s => !(a.readers key s).isEmpty
+        if !a.mayRead key then
+          passed := passed + 1
+          expect failures (!read) s!"seed {seed}: mayRead passes over {repr key}, which a question reads"
+        plantedCaught := plantedCaught || (read && !half.mayRead key)
+    for h in randoms (500 + seed) 1000 do
+      absent := absent + 1
+      if a.filter.get.mayHold h then held := held + 1
+  expect failures (passed > 0) "mayRead passed over no key: the filter tests nothing"
+  expect failures (held * 10 ≤ absent) s!"the filter holds {held} of {absent} random keys"
+  expect failures plantedCaught "control: a filter of half the sections passes over no key that a question reads"
+
 /-! ## Time, printed and not checked -/
 
 /-- How many of `lookups`, each xor `salt`, `search` finds in `keys`. The caller's `salt` is read at run time, so that no
@@ -273,6 +319,7 @@ public def main : IO UInt32 := do
   let failures ← IO.mkRef (#[] : Array String)
   searchCases failures
   recordCases failures
+  filterCases failures
   timeCases failures
   let fs ← failures.get
   for f in fs do IO.eprintln s!"FAILURE: {f}"

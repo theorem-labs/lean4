@@ -459,8 +459,64 @@ public structure ChangedItem where
   view : View
   old : Digest
   new : Digest
-  /-- Its record today; an empty one where it left. -/
-  record : Contrib
+  /-- Its record today, none where it left: read where the text of an answer needs it (`DeltaPlan.moves`). -/
+  record? : Option LoadedContrib
+
+/-- `compute`, once per build under `key` in table `t` (`OnceTable.get`). A failure is not kept, and each job that gets
+it gets its reason. -/
+def Memo.once {κ α : Type} [BEq κ] [Hashable κ] [BEq α] (m : Memo) (t : OnceTable κ α) (key : κ) (what : String)
+    (compute : ExceptT Reason IO α) : ExceptT Reason IO α := do
+  let failed ← IO.mkRef (none : Option Reason)
+  let run : IO α := do
+    match ← compute.run with
+    | .ok a => return a
+    | .error r =>
+      failed.set (some r)
+      throw <| IO.userError r.render
+  match ← (t.get key run (check := m.onceCheck) (fault := m.onceFault) (what := what)).toBaseIO with
+  | .ok a => return a
+  | .error e =>
+    match ← failed.get with
+    | some r => throw r
+    | none => throw {rule := .binding, detail := toString e}
+
+/-- What a comparison takes of closure module `cm`'s record `old?` then and `new?` now (`none` where it was not there,
+or is not there now): the keys that differ in each of its views (`recordDiff`), whether its initializers differ, and
+whether either record holds an instance at the root `*` (`InstPaths.rootedIn`).
+Once per build for the two records and all else that chooses their rows (`ChangeKey`), shared by every decision that
+finds this change. A module that stays keeps its records in the build (`Memo.whole`); of one that left or joined, the
+build keeps what differs, as `Memo.keysOf` keeps the keys of one that moved, and not the record. -/
+def Memo.moduleChange (m : Memo) (cm : ClosureModule) (old? new? : Option LoadedContrib) (plant : DeltaPlant) :
+    ExceptT Reason IO ModuleChange := do
+  let stays := old?.isSome && new?.isSome
+  let shaOf (l? : Option LoadedContrib) : String := (l?.map (·.sha256.hex)).getD noRecordSha
+  let key : ChangeKey := {
+    old := shaOf old?, new := shaOf new?, name := cm.name, views := cm.views, isExported := cm.isExported
+    loadedView := cm.loadedView, irView := cm.irView, plant := toString (repr plant) }
+  m.once m.changes key s!"the change of {cm.name}" do
+    let record : Option LoadedContrib → ExceptT Reason IO (String × Contrib)
+      | some l => return (l.sha256.hex, ← if stays then m.whole l else m.wholeOnce l)
+      | none => return (noRecordSha, noRecord cm.name)
+    let x ← record old?
+    let y ← record new?
+    let mut diffs := #[]
+    for view in cm.views do
+      let d ← if stays then m.viewDiff x.1 y.1 x.2 y.2 view cm.isExported plant
+        else pure (recordDiff x.2 y.2 view cm.isExported plant)
+      diffs := diffs.push (view, d)
+    let initsOf (c : Contrib) := c.initsRows cm.loadedView cm.irView
+    let rooted := InstPaths.rootedIn x.2 || InstPaths.rootedIn y.2
+    return {diffs, initsChanged := initsOf x.2 != initsOf y.2, rooted}
+
+/-- The initializers of closure module `cm`'s record in the views it is loaded and interpreted from
+(`Contrib.initsRows`), once per build for the record and these views (`InitsKey`). With `keep` the build keeps the
+record (`Memo.whole`). -/
+public def Memo.initsOf (m : Memo) (cm : ClosureModule) (keep : Bool) :
+    ExceptT Reason IO (Array (Name × Name × Digest × Digest × Bool)) :=
+  m.once m.inits {sha := cm.loaded.sha256.hex, loadedView := cm.loadedView, irView := cm.irView}
+    s!"the initializers of {cm.name}" do
+    let c ← if keep then m.whole cm.loaded else m.wholeOnce cm.loaded
+    return c.initsRows cm.loadedView cm.irView
 
 /-- A module of both lists, with the same flags, that is not one of those that stay (`stayingModules`). -/
 public structure MovedModule where
@@ -884,7 +940,6 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
   let mut p : DeltaPlan := {
     blind := plant == .blind, blindRoots := plant == .blindRoots, modules := c.modules, listed := old
     githash? := if githashThen == githash then none else some (githashThen, githash) }
-  let initsOf (cm : ClosureModule) (c : Contrib) := c.initsRows cm.loadedView cm.irView
   -- module `cm` changed from record `old?` to `new?`, `none` where it was not there or is not there now
   let change (p : DeltaPlan) (cm : ClosureModule) (old? new? : Option LoadedContrib) :
       ExceptT Reason IO DeltaPlan := do
@@ -895,23 +950,16 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
         | some d => d != unvouchedDigest && y.head.moduleDigest? v == some d
         | none => false
       if x.head.provenance == y.head.provenance && views.all same then return p
-    let stays := old?.isSome && new?.isSome
-    let record : Option LoadedContrib → ExceptT Reason IO (String × Contrib)
-      | some l => return (l.sha256.hex, ← if stays then memo.whole l else memo.wholeOnce l)
-      | none => return (noRecordSha, noRecord cm.name)
-    let x ← record old?
-    let y ← record new?
+    let change ← memo.moduleChange cm old? new? plant
     -- the map leaves `p` while it grows, and each array leaves the map: one that both hold is copied whole at each step
     let mut changed := p.changed
     let mut p := {p with changed := {}}
-    for view in views do
-      let d ← if stays then memo.viewDiff x.1 y.1 x.2 y.2 view cm.isExported plant
-        else pure (recordDiff x.2 y.2 view cm.isExported plant)
+    for (view, d) in change.diffs do
       changed := d.keys.fold (init := changed) fun changed key (old, new) =>
-        changed.alter key fun items? => some ((items?.getD #[]).push {module := cm, view, old, new, record := y.2})
+        changed.alter key fun items? => some ((items?.getD #[]).push {module := cm, view, old, new, record? := new?})
     p := {p with changed}
-    if p.rooted?.isNone && (InstPaths.rootedIn x.2 || InstPaths.rootedIn y.2) then p := {p with rooted? := some cm.name}
-    if p.inits?.isNone && initsOf cm x.2 != initsOf cm y.2 then p := {p with inits? := some cm.name}
+    if p.rooted?.isNone && change.rooted then p := {p with rooted? := some cm.name}
+    if p.inits?.isNone && change.initsChanged then p := {p with inits? := some cm.name}
     return p
   -- whether something that the import's check for conflicts reads is not as it was: the list, or of a module that stays
   -- what it declares in the view the closure loads, its import lines and whether it is a `module` file
@@ -979,11 +1027,11 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
           m.alter k fun places? => some ((places?.getD #[]).push (place, view))
         p := {p with movedKeys}
       if p.inits?.isNone && cm.loaded.head.initialized.size != 0 &&
-          !(initsOf cm (← memo.wholeOnce cm.loaded)).isEmpty then
+          !(← memo.initsOf cm false).isEmpty then
         for j in passed.get do
           let some x := c.modules[j]? | continue
           if x.loaded.head.initialized.size == 0 then continue
-          unless (initsOf x (← memo.whole x.loaded)).isEmpty do
+          unless (← memo.initsOf x true).isEmpty do
             p := {p with inits? := some cm.name}
             break
   unless p.sameList do
@@ -1000,7 +1048,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
       let names := cm.loaded.head.initialized
       if names.size == 0 || cm.initRuntime c.inServer then continue
       if p.moved.isEmpty && !(Array.range names.size).any fun i => resolved.get.contains (names.get i) then continue
-      for (n, _) in initsOf cm (← memo.whole cm.loaded) do
+      for (n, _) in ← memo.initsOf cm true do
         let declarers : Question := {kind := .resolve, names := #[n], selector := .provider}
         let by_? ← match p.touched? declarers with
           | some x => pure (some x.module.name)
@@ -1095,8 +1143,9 @@ def DeltaPlan.listMoves (p : DeltaPlan) (asked : Asked) : Array (Question × Hit
 that reads an item that changed, or an order that did, and those that the rules of the kinds that read more than keys
 give. A question can be there more than once. Each question whose holders changed places where its rule says that the
 compile's reads are as they were, though its answer is another one (`PairOrder.unread`), goes to `reordered?` with that
-rule. -/
-public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
+rule. `filter?` says whether keys that the compile cannot read are passed over (`Asked.mayRead`); by default, where the
+keys are many beside the record's. -/
+public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) (filter? : Option Bool := none)
     (reordered? : Option (IO.Ref (Array (Question × OrderRule))) := none) :
     ExceptT Reason IO (Array (Question × Hit)) := do
   if p.blind then return #[]
@@ -1120,7 +1169,12 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
   if let some m := root? then
     out := out.push ({kind := .inst}, .ofText (fun _ => "as compiled")
       (fun _ => s!"{m}, which holds an instance at the root `*`, left, joined, changed or moved") (some m))
+  -- A key that no question of the compile can read gives no question through any selector (`Asked.mayRead`). The test
+  -- costs a pass over the record's keys once, so it is taken only where the keys to look at are many beside them.
+  let filtered := filter?.getD (8 * (p.changed.size + p.movedKeys.size) ≥ asked.keyCount)
+  let mut records : Std.HashMap String Contrib := {}
   for (key, items) in p.changed do
+    if filtered && !asked.mayRead key then continue
     for x in items do
       for s in itemSelectors do
         unless x.module.serves key.kind s x.view do continue
@@ -1130,15 +1184,22 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
           let mut new := itemAnswer q x.new m
           -- the new declarer of a name, as a full answer prints it (`answerText`)
           if q.kind == .resolve && x.new != .absent then
-            if let some r := x.record.constRow? x.view q.names[0]! then
-              new := {new with textThunk := Thunk.mk fun _ => s!"{m} ({kindsLabel r.kinds})"}
+            if let some l := x.record? then
+              -- a record that the build does not keep is read once for this comparison
+              let mut c? := records[l.sha256.hex]?
+              if c?.isNone then
+                let c ← memo.wholeOnce l
+                records := records.insert l.sha256.hex c
+                c? := some c
+              if let some r := c?.bind (·.constRow? x.view q.names[0]!) then
+                new := {new with textThunk := Thunk.mk fun _ => s!"{m} ({kindsLabel r.kinds})"}
           out := out.push (q, {provider? := some m, old := itemAnswer q x.old m, new})
   let passed ← IO.mkRef ({} : Passed)
   let unread ← IO.mkRef (none : Option OrderRule)
   let mut seen : Std.HashSet Question := {}
   for (key, holders) in p.movedKeys do
     -- the strongest visibility of a namespace has no order
-    if key.kind == .ns then continue
+    if key.kind == .ns || (filtered && !asked.mayRead key) then continue
     for (i, view) in holders do
       let some m := p.moved[i]? | continue
       for s in itemSelectors do
@@ -1177,7 +1238,7 @@ public def compareClosure (store : Store) (adm : Admission) (was : StoredList) (
     | .error r => return .error r
     | .ok plan =>
       let reordered ← IO.mkRef (#[] : Array (Question × OrderRule))
-      let moves ← (plan.moves store.memo asked (some reordered)).run
+      let moves ← (plan.moves store.memo asked (reordered? := some reordered)).run
       let rules : Std.HashMap Question OrderRule := (← reordered.get).foldl (init := {}) fun m (q, r) => m.insert q r
       let wasAt : Std.HashMap Name Nat := if rules.isEmpty then {} else
         plan.listed.foldl (init := {}) fun m x => m.insert x.name m.size

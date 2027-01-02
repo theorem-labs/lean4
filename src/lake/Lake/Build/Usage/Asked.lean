@@ -68,17 +68,65 @@ def sectionAsks (s : KeySection) (q : Question) (ext : Name) (h : UInt64) : Bool
         | #[.str p sfx] => sfx == x.suffix && sectionHasKey s.keys p.hash
         | _ => false
 
+/-- Key `i` of a section's `keys`, as `Lean.ModuleUsage.keyAt` reads it, in one expression. -/
+def sectionKeyAt (keys : ByteArray) (i : Nat) : UInt64 :=
+  let o := 8 * i
+  (keys.get! o).toUInt64 ||| ((keys.get! (o + 1)).toUInt64 <<< 8) ||| ((keys.get! (o + 2)).toUInt64 <<< 16) |||
+    ((keys.get! (o + 3)).toUInt64 <<< 24) ||| ((keys.get! (o + 4)).toUInt64 <<< 32) |||
+    ((keys.get! (o + 5)).toUInt64 <<< 40) ||| ((keys.get! (o + 6)).toUInt64 <<< 48) |||
+    ((keys.get! (o + 7)).toUInt64 <<< 56)
+
+/-- The keys of all sections of a key record, as a bit array: each key sets two bits, chosen by its low bits and by its
+bits from bit 32 on. A key that no section holds may find both its bits set, but a key that a section holds always
+does (`KeyFilter.mayHold`). -/
+public structure KeyFilter where
+  bits : ByteArray
+  /-- The number of bits less one, a power of two less one. -/
+  mask : UInt64
+
+/-- Whether bit `i` of `bits` is set. -/
+@[inline] def KeyFilter.bit (bits : ByteArray) (i : UInt64) : Bool :=
+  (bits.get! (i >>> 3).toNat) &&& ((1 : UInt8) <<< (i &&& 7).toUInt8) != 0
+
+/-- Whether a section may hold key `h`: true for each key of each section. -/
+public def KeyFilter.mayHold (f : KeyFilter) (h : UInt64) : Bool :=
+  KeyFilter.bit f.bits (h &&& f.mask) && KeyFilter.bit f.bits ((h >>> 32) &&& f.mask)
+
+/-- The filter of the keys of `sections`: sixteen bits for each key, and at least 4096, so that about one key in seventy
+that no section holds finds its two bits set. -/
+public def KeyFilter.of (sections : Array KeySection) : KeyFilter := Id.run do
+  let count := sections.foldl (init := 0) fun n s => n + s.keys.size / 8
+  let size := max 4096 (Nat.nextPowerOfTwo (16 * count))
+  -- zeros, doubled until they fill the array
+  let mut bits := ByteArray.empty.push 0
+  while bits.size < size / 8 do bits := bits ++ bits
+  let mask := (size - 1).toUInt64
+  let set (bits : ByteArray) (i : UInt64) : ByteArray :=
+    let at_ := (i >>> 3).toNat
+    bits.set! at_ (bits.get! at_ ||| ((1 : UInt8) <<< (i &&& 7).toUInt8))
+  for s in sections do
+    for i in [0:s.keys.size / 8] do
+      let h := sectionKeyAt s.keys i
+      bits := set (set bits (h &&& mask)) ((h >>> 32) &&& mask)
+  return {bits, mask}
+
 /-- A key record with its sections by what they ask: each section once for each of its shapes, under the shape's kind,
 field and selector, holding that shape alone. -/
 public structure Asked where
   keys : Keys
   sections : Std.HashMap (UInt8 × UInt8 × UInt8) (Array KeySection)
+  /-- The filter of the keys of all sections (`Asked.mayRead`), made when a comparison first needs it. -/
+  filter : Thunk KeyFilter
+  /-- How many keys the sections hold together. -/
+  keyCount : Nat
 
 public def Asked.of (keys : Keys) : Asked where
   keys
   sections := keys.sections.foldl (init := {}) fun m s => s.shapes.foldl (init := m) fun m x =>
     let slot := (x.kind.tag, x.field.tag, x.selector.tag)
     m.insert slot ((m.getD slot #[]).push {s with shapes := #[x]})
+  filter := Thunk.mk fun _ => KeyFilter.of keys.sections
+  keyCount := keys.sections.foldl (init := 0) fun n s => n + s.keys.size / 8
 
 /-- The sections that ask questions of kind `k` with field `f` through selector `s`. -/
 def Asked.sectionsOf (a : Asked) (k : QKind) (f : Field) (s : Selector) : Array KeySection :=
@@ -143,6 +191,18 @@ public def Asked.readers (a : Asked) (key : Question) (s : Selector) : Array Que
         if a.asks all then out := out.push all
   | _, _ => if a.asks own then out := out.push own
   return out
+
+/-- Whether a question of the compile may read `key` through some selector: false only where `readers` gives no
+question for `key` through any selector, so that a comparison can pass over the key. Each question that `readers`
+gives is looked up in the sections under the key of `key` (`Question.sectionKey`; a selector or field does not change
+it, and a `resolve` key's is its name's, as is the key of each question about the name), or, in a section with a
+suffix, under the prefix of its one name. A search of an extension's array is looked up by the sections alone. -/
+public def Asked.mayRead (a : Asked) (key : Question) : Bool :=
+  if key.kind == .entry && key.field == .mapFind then true else
+    let f := a.filter.get
+    f.mayHold key.sectionKey.2 || match key.names with
+      | #[.str p _] => f.mayHold p.hash
+      | _ => false
 
 /-- Whether `q` is one of `qs`, questions that `Asked.readers` gave, where a search stands for each search of its
 extension. -/

@@ -157,11 +157,12 @@ def admitted (root : FilePath) (files : Array (String × ByteArray) := #[]) : IO
   | .error (file, why) => throw <| IO.userError s!"{file}: {why}"
 
 /-- What the rows compare in: a store, an admitted toolchain without a file, and the answer to `importConflicts` that
-every compile got that ended. -/
+every compile got that ended; and how many comparisons a filter that holds no key moved otherwise (`compareDelta`). -/
 structure DeltaEnv where
   store : Store
   adm : Admission
   noConflict : Digest
+  plantedFilter : IO.Ref Nat
 
 /-- What a compile that asked `questions` and got these answers wrote of them: each in a section of its own. -/
 def askedOf (questions : Array (Question × Digest)) : Asked :=
@@ -209,6 +210,44 @@ def moved (env : DeltaEnv) (p : DeltaPlan) (table : Array (Question × Digest)) 
   let moves ← movesOf env.store.memo p table
   return (Array.range table.size).filter fun i => table[i]?.any fun (q, _) => isMoved moves q
 
+/-- A plan as the comparison uses it: the text, the modules that left, joined and moved, each changed key with its
+items in order, the moved keys with their holders, and what moves the initializers and the import's conflicts. -/
+def renderPlan (p : DeltaPlan) : String :=
+  let items := p.changed.toList.map fun ((k : Question), (xs : Array ChangedItem)) =>
+    (k.render, xs.map fun (x : ChangedItem) =>
+      (x.module.name, x.view.label, x.old.hex, x.new.hex, x.record?.map fun (r : LoadedContrib) => r.sha256.hex))
+  let holders := p.movedKeys.toList.map fun ((k : Question), (hs : Array (Nat × View))) =>
+    (k.render, hs.map fun ((i : Nat), (v : View)) => (i, v.label))
+  s!"{p.text} {p.left} {p.joined} {p.moved.map (·.module.name)} {p.inits?} {p.conflict?.map (·.1)} {items} {holders}"
+
+/-- The moves of a plan in order, each question with its hit's module, digests and texts. -/
+def renderMoves (moves : Except Reason (Array (Question × Hit))) : Array String := match moves with
+  | .ok moves => moves.map fun (q, h) =>
+    s!"{q.render} {h.provider?} {h.old.digest.hex} {h.new.digest.hex} {h.old.text} {h.new.text}"
+  | .error why => #[s!"error: {why.render}"]
+
+/-- What the build's memo and the filter of the compile's keys change in a comparison: the plan with a memo of its own,
+which has compared no other module of the same name, and the moves where the keys that the compile cannot read are
+passed over and where they are not, must each be the same. A filter that holds no key counts where it moves otherwise
+(`DeltaEnv.plantedFilter`). -/
+def memoAndFilter (env : DeltaEnv) (was now : Closure) (plan : DeltaPlan) (table : Array (Question × Digest)) :
+    IO (Array String) := do
+  let mut wrong := #[]
+  let fresh : Store := {env.store with memo := ← Memo.new}
+  match ← planDelta fresh env.adm (← stored fresh was) now (listOf now) "g" "g" with
+  | .ok p => unless renderPlan p == renderPlan plan do
+      wrong := wrong.push s!"with a fresh memo the plan is {renderPlan p}, with the build's {renderPlan plan}"
+  | .error why => wrong := wrong.push s!"with a fresh memo, no comparison: {why.render}"
+  let asked := askedOf table
+  let movesWith (a : Asked) (filter? : Option Bool) : IO (Array String) := do
+    return renderMoves (← (plan.moves env.store.memo a filter?).run)
+  let all ← movesWith asked (some false)
+  let passing ← movesWith asked (some true)
+  unless passing == all do wrong := wrong.push s!"passing over keys, the moves are {passing}, else {all}"
+  let empty : KeyFilter := {bits := ByteArray.empty.push 0, mask := 7}
+  if (← movesWith {asked with filter := Thunk.pure empty} (some true)) != all then env.plantedFilter.modify (· + 1)
+  return wrong
+
 /-- What is wrong with the comparison of two trees: an answer that changed and that no hit names, a question of the
 closure's list or `importConflicts` with a hit though its answer is the same (both are compared exactly), a hit of a
 question that was not asked or by a module that is in neither closure, or no comparison. A tree whose own imports
@@ -222,7 +261,7 @@ def compareDelta (env : DeltaEnv) (old new : Tree) : IO (Array String × Nat × 
   | .ok plan =>
     let label (i : Nat) : String := (table[i]?.map (·.1.render)).getD ""
     let hits ← moved env plan table
-    let mut wrong := #[]
+    let mut wrong ← memoAndFilter env was now plan table
     let refused := table.any fun (q, d) => q.kind == .importConflicts && d != env.noConflict
     let judged (i : Nat) : Bool := !refused || table[i]?.any (·.1.kind != .importConflicts)
     let missed := differ.filter fun i => judged i && !hits.contains i
@@ -631,6 +670,9 @@ def largeChanges (failures : IO.Ref (Array String)) (adm : Admission) (dir : Fil
   let one ← closureOf store {recs := #[a]}
   let two ← closureOf store {recs := #[a, b]}
   let three ← closureOf store {recs := #[a, b, c]}
+  -- the build keeps what it compared of a record by its SHA-256, as it keeps the record itself (`Memo.whole`): a row
+  -- that must read a record that is another one takes a `C` whose bytes the build has not read
+  let unread ← closureOf store {recs := #[a, b, {record `C with consts := #[{constRow 2 .exact with name := `Y}]}]}
   let turned ← closureOf store {recs := #[b, a]}
   let edited ← closureOf store {recs := #[a, {b with consts := #[constRow 2 .exact]}]}
   let compare (was now : Closure) : IO String := do
@@ -653,7 +695,7 @@ def largeChanges (failures : IO.Ref (Array String)) (adm : Admission) (dir : Fil
     | .error r => return r.rule.toString
   for (what, was, now, want) in #[("joins", one, two, "applied:0:1:0"),
       ("is refused", one, sized two #[(`B, more)], "large-import-change"),
-      ("joins with C, whose record is another", one, sized three #[(`C, half)], "binding")] do
+      ("joins with C, whose record is another", one, sized unread #[(`C, half)], "binding")] do
     let got ← compared was now
     check failures (got == want) s!"delta, compared, B {what}: '{want}', got '{got}'"
     check failures ((← used) == 0) s!"delta, compared, B {what}: {← used} bytes are not given back"
@@ -668,7 +710,7 @@ def largeChanges (failures : IO.Ref (Array String)) (adm : Admission) (dir : Fil
   check failures ((← ends same 60000) == "applied") s!"delta, no room, no module joined: {← ends same 0}"
   let first ← IO.asTask (prio := .dedicated) (compared one two)
   check failures ((← ends first 500) == "waits") s!"delta, no room, B joins: {← ends first 0}"
-  let second ← IO.asTask (prio := .dedicated) (compared one (sized three #[(`C, half)]))
+  let second ← IO.asTask (prio := .dedicated) (compared one (sized unread #[(`C, half)]))
   check failures ((← ends second 500) == "waits") s!"delta, no room, a record is another: {← ends second 0}"
   store.memo.endComparison comparedAtOnce
   check failures ((← ends first 60000) == "applied:0:1:0") s!"delta, room again, B joins: {← ends first 0}"
@@ -931,6 +973,44 @@ def staying (failures : IO.Ref (Array String)) : IO Unit := do
     s!"the modules that stay: {lists} lists, {bad} not a longest common subsequence"
   let other := stayingModules (listed old) (listed old fun x => if x == 2 then 1 else 0) (positions old)
   check failures (other == #[(0, 0), (1, 1), (3, 3), (4, 4), (5, 5)]) "the modules that stay: none with other flags"
+
+/-- The build's memos of changes and of initializers key each value by the SHA-256 of the records that it reads
+(`ChangeKey`, `InitsKey`). In one build, each comparison below gets the plan that a memo of its own gives
+(`memoAndFilter`), for each way to hold an item: a second module `A` with other bytes, which the build compares after
+the first, and `A` compiled again in the middle of the build, whose old record is the one that the build compared
+before; each as a record that stays and as one that moves. The initializers of each `A` are those that a memo of its
+own reads, and differ between the two, so a memo that gives the first `A`'s gives other rows. -/
+def memoKeys (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := do
+  let env := {env with store := {env.store with memo := ← Memo.new}}
+  let (b, c) := (record `B, record `C)
+  let mut wrong := #[]
+  for (what, put) in variants do
+    let a (n : Nat) : Contrib := put n (record `A)
+    let steps : Array (String × Tree × Tree) := #[
+      ("the first A", {recs := #[a 0, b]}, {recs := #[a 1, b]}),
+      ("a second A with other bytes", {recs := #[a 2, b]}, {recs := #[a 1, b]}),
+      ("A compiled again", {recs := #[a 0, b]}, {recs := #[a 2, b]}),
+      ("the first A moves", {recs := #[a 0, put 0 c]}, {recs := #[put 0 c, a 0]}),
+      ("a second A with other bytes moves", {recs := #[a 1, put 0 c]}, {recs := #[put 0 c, a 1]}),
+      ("A compiled again moves", {recs := #[a 0, put 0 c]}, {recs := #[put 0 c, a 2]})]
+    for (step, old, new) in steps do
+      let (faults, _, _, _) ← compareDelta env old new
+      wrong := wrong ++ faults.map fun f => s!"{what}, {step}: {f}"
+  let initsOf (memo : Memo) (n : Nat) : IO String := do
+    let a := {record `A with inits := #[(.plain, `I, .anonymous, dig n, .absent, false)]}
+    let some cm := (← closureOf env.store {recs := #[a]}).modules.find? (·.name == `A) | return "no module A"
+    return match ← (memo.initsOf cm true).run with
+      | .ok rows => toString (rows.map fun (n, m, d, e, b) => (n, m, d.hex, e.hex, b))
+      | .error why => why.render
+  let memo ← Memo.new
+  let mut seen := #[]
+  for n in [1, 2, 1] do
+    let got ← initsOf memo n
+    let alone ← initsOf (← Memo.new) n
+    unless got == alone do wrong := wrong.push s!"initializers {n}: {got}, with a memo of their own {alone}"
+    seen := seen.push got
+  unless seen[0]? != seen[1]? do wrong := wrong.push s!"the initializers of two records are the same: {seen}"
+  check failures wrong.isEmpty s!"the build's memo of a second module of one name, and of one compiled again: {wrong}"
 
 /-- Random trees and random edits of them, from a fixed seed: no answer that changed is missed. -/
 def randomEdits (failures : IO.Ref (Array String)) (env : DeltaEnv) (trials : Nat) : IO Unit := do
@@ -1211,7 +1291,8 @@ def main : IO UInt32 := do
     let alone ← answererOf store (← closureOf store {recs := #[record `A]})
     let env : DeltaEnv := {
       store, adm := ← admitted (dir / "toolchain")
-      noConflict := (← alone.answer (ask {kind := .importConflicts})).digest }
+      noConflict := (← alone.answer (ask {kind := .importConflicts})).digest
+      plantedFilter := ← IO.mkRef 0 }
     sharedAnswers failures store
     recordEdits failures env
     listEdits failures env
@@ -1228,8 +1309,13 @@ def main : IO UInt32 := do
     lists failures store
     records failures dir
     staying failures
+    memoKeys failures env
     randomEdits failures env 400
     randomConflicts failures env 1500
+    let planted ← env.plantedFilter.get
+    check failures (planted > 0)
+      s!"control: a filter that holds no key moves otherwise in {planted} comparisons, where a comparison passes over \
+        the keys that the compile cannot read"
   let fs ← failures.get
   if fs.isEmpty then
     IO.println "usageAnswer delta: all checks passed"
