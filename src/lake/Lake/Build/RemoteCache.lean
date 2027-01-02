@@ -97,7 +97,9 @@ that checkpoint writes the build's commit record before it, so no build sees a r
 toolchain was not admitted at its start.
 -/
 public def publishAfterAdmission (what : String) (publish : IO Unit) (abort : IO Unit := pure ()) : JobM Unit := do
-  (← getBuildContext).usage.pending.atomically (m := BaseIO) (modify (·.push {what, publish, abort}))
+  let usage := (← getBuildContext).usage
+  usage.pending.atomically (m := BaseIO) (modify ({what, publish, abort} :: ·))
+  usage.queued.modify (· + 1)
 
 /--
 The read status after a read of the shared remote cache that was sent at `sentAt` and ended at

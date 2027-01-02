@@ -613,7 +613,7 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   let entryWork ← Std.Mutex.new ({ writers := EntryWork.writersFor (← buildSlotCount) } : EntryWork)
   return {
     store, start, pin := ← first?.elim (IO.mkRef (start.bind (·.toOption))) (pure ·.pin), toolchain := ← Std.Mutex.new none, verifiedFallback
-    contribs := ← Std.Mutex.new {}, entries := ← Std.Mutex.new #[], pending := ← Std.Mutex.new #[]
+    contribs := ← Std.Mutex.new {}, entries := ← Std.Mutex.new [], pending := ← Std.Mutex.new [], queued := ← IO.mkRef 0
     entryWork
     storeUnwritable := ← Std.Mutex.new none, checkFailed := ← Std.Mutex.new none
     stopCheckpoints := ← IO.mkRef false, checkpointWarnings := ← Std.Mutex.new #[], runtimes := ← Std.Mutex.new {}
@@ -834,12 +834,13 @@ def commitCheckpoint (bctx : BuildContext) (warn : String → BaseIO Unit) : Bas
     if (← Internal.openSegmentEmpty) && (← (bctx.usage.pending.atomically get : BaseIO _)).isEmpty &&
         (← (bctx.usage.entries.atomically get : BaseIO _)).isEmpty then
       return
-    let pending ← bctx.usage.pending.atomically (modifyGet fun ps => (ps, #[]))
-    let entries ← bctx.usage.entries.atomically (modifyGet fun es => (es, #[]))
+    -- Each queue holds the newest first, and is written oldest first
+    let pending := (← bctx.usage.pending.atomically (modifyGet fun ps => (ps, []))).reverse
+    let entries := (← bctx.usage.entries.atomically (modifyGet fun es => (es, []))).reverse
     let some (_, seg) ← Internal.closeSegment | return
     let putBack : BaseIO Unit := do
-      bctx.usage.pending.atomically (modify (pending ++ ·))
-      bctx.usage.entries.atomically (modify (entries ++ ·))
+      bctx.usage.pending.atomically (modify (· ++ pending.reverse))
+      bctx.usage.entries.atomically (modify (· ++ entries.reverse))
     if let some (.error _) := bctx.usage.start then
       putBack
       return
@@ -856,7 +857,7 @@ def commitCheckpoint (bctx : BuildContext) (warn : String → BaseIO Unit) : Bas
     for p in pending do
       if let .error e ← p.publish.toBaseIO then
         warn s!"could not write {p.what}: {e}"
-    writeUsageEntries bctx entries
+    writeUsageEntries bctx entries.toArray
 
 /-- The interval between two checkpoints of a build (`startCheckpoints`), in milliseconds. -/
 def checkpointIntervalMs : Nat := 60000
@@ -940,14 +941,19 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   bctx.usage.checkpointNow.set (pure ())
   if let some line ← bctx.usage.store.memo.files.carrySummary? then
     logger.logEntry (.trace line)
+  -- A build that takes every module by its outputs stamp (`Module.unchangedOutputs?`) queues none
+  let queued ← bctx.usage.queued.get
+  unless queued == 0 do
+    logger.logEntry (.trace s!"publications: the build queued {queued} writes outside the workspace (Lake cache \
+      mappings, remote cache queue lines)")
   for w in ← bctx.usage.checkpointWarnings.atomically (modifyGet fun ws => (ws, #[])) do
     warn w
   if let some why ← bctx.usage.storeUnwritable.atomically get then
     warn s!"the usage store cannot be written ({why}), so this build wrote no store entry from then on: no later \
       build keeps a module from those compiles"
   let commit? ← Internal.endBuildCommit
-  let pending ← bctx.usage.pending.atomically (modifyGet fun ps => (ps, #[]))
-  let entries ← bctx.usage.entries.atomically (modifyGet fun es => (es, #[]))
+  let pending := (← bctx.usage.pending.atomically (modifyGet fun ps => (ps, []))).reverse
+  let entries ← bctx.usage.entries.atomically (modifyGet fun es => (es, []))
   for p in pending do
     discard <| p.abort.toBaseIO
   let some why ← bctx.usage.checkFailed.atomically get | return compared.fault?
@@ -956,7 +962,7 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
     | none => pure 0
   if discard?.isSome then return some why
   return some s!"{why}: the toolchain changed during the build, so Lake retracted every result of this build after its \
-    last passing check ({traces} traces deleted; {pending.size} publications and {entries.size} store entries not \
+    last passing check ({traces} traces deleted; {pending.length} publications and {entries.length} store entries not \
     written)"
 
 def Workspace.startBuild

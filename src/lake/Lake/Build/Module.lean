@@ -5349,7 +5349,7 @@ def Module.recordEntry (mod : Module) (spec : Lake.Usage.CompileSpec) (files : A
   match ← put.toBaseIO with
   | .ok entry =>
     if let some (srcName, printed) := printed? then Lake.Usage.recordAccepted entry srcName printed
-    (ctx.usage.entries.atomically (modify (·.push entry)) : BaseIO Unit)
+    (ctx.usage.entries.atomically (modify (entry :: ·)) : BaseIO Unit)
   | .error e =>
     if ← replaced.get then
       logVerbose s!"{mod.name}: no store entry: {e}"

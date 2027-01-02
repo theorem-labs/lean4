@@ -437,11 +437,16 @@ public structure UsageContext where
   verifiedFallback : FilePath
   toolchain : Std.Mutex (Option (Except String UsageToolchain))
   contribs : Std.Mutex (Lean.NameMap Sha256)
-  /-- Each entry to write. -/
-  entries : Std.Mutex (Array Lake.Usage.Entry)
-  /-- The build's publications outside the workspace but its store entries, in the order the build made them
-  (`Lake.publishAfterAdmission`); a checkpoint takes those queued before it (`Lake.commitCheckpoint`). -/
-  pending : Std.Mutex (Array PendingPublication)
+  /-- Each entry to write, the newest first. A list, as `pending` is. -/
+  entries : Std.Mutex (List Lake.Usage.Entry)
+  /-- The build's publications outside the workspace but its store entries, the newest first
+  (`Lake.publishAfterAdmission`); a checkpoint takes those queued before it, in the order the build made them
+  (`Lake.commitCheckpoint`). A list: the runtime never changes in place an object that it marked as reachable from
+  several threads, as everything held here is, so each push onto an array held here would copy the whole array, under
+  the mutex, in a build that queues a publication for each module. -/
+  pending : Std.Mutex (List PendingPublication)
+  /-- How many publications the build queued (`Lake.publishAfterAdmission`), which a verbose build says at its end. -/
+  queued : IO.Ref Nat
   /-- The store entries behind their modules' jobs, which the build's end waits for (`Lake.settleBuild`). -/
   entryWork : Std.Mutex EntryWork
   /-- The first failure to write the store (its path and why), after which the build writes no entry; reported once, at
