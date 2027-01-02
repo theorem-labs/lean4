@@ -366,8 +366,18 @@ def userPostDSimprocs (s : SimprocsArray) : DSimproc := fun e => do
   unless simprocs.get (← getOptions) do return .continue
   dsimprocArrayCore (post := true) s e
 
+/-- The `index` path of a simproc set's entry (`ModuleUsage.IndexedExtension.entryPaths?`): its key codes in its tree,
+after the word that names the tree. -/
+private unsafe def simprocEntryPathsUnsafe (e : EnvExtensionEntry) : Array (Array UInt64) :=
+  match (unsafeCast e : ScopedEnvExtension.Entry SimprocOLeanEntry) with
+  | .global a | .scoped _ a =>
+    #[#[if a.post then ModuleUsage.indexWordPost else ModuleUsage.indexWordPre] ++ a.keys.map (·.usageCode)]
+
+@[implemented_by simprocEntryPathsUnsafe]
+private opaque simprocEntryPaths (e : EnvExtensionEntry) : Array (Array UInt64)
+
 def mkSimprocExt (name : Name := by exact decl_name%) (ref? : Option (IO.Ref Simprocs)) : IO SimprocExtension := do
-  ModuleUsage.registerIndexedExtension { name }
+  ModuleUsage.registerIndexedExtension { name, entryPaths? := some simprocEntryPaths }
   registerScopedEnvExtension {
     name          := name
     -- the tag the usage data records this set's queries with, kept by every update of the state (LINUX-4034)

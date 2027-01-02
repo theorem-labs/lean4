@@ -142,6 +142,20 @@ def InstanceModuleSummary.addImported (d : Instances)
     instanceNames.imported := ImportedDeclKeyedMap.ofModules (← read).env.toKernelEnv.constants.map₁
       (mods.map (·.1.map (·.owned) |>.getD (#[], #[]))) (idxs.map (·.foreign)) }
 
+/-- The `index` path of an instance entry the `.olean` exports: the hash of the class its root key names (`0` where the
+root key names no constant), which a reader of the class's `inst` question can find it by, then its key codes, where
+the tree keeps it. -/
+private unsafe def instanceEntryPathsUnsafe (e : EnvExtensionEntry) : Array (Array UInt64) :=
+  match (unsafeCast e : ScopedEnvExtension.Entry InstanceEntry) with
+  | .global a | .scoped _ a =>
+    let cls : UInt64 := match a.keys[0]? with
+      | some (DiscrTree.Key.const c _) => hash c
+      | _ => 0
+    #[#[cls] ++ a.keys.map (·.usageCode)]
+
+@[implemented_by instanceEntryPathsUnsafe]
+private opaque instanceEntryPaths (e : EnvExtensionEntry) : Array (Array UInt64)
+
 -- Registered as indexed where it is made, from the new extension itself: an initializer that named
 -- `instanceExtension` would be one more reader of its imported state for the read-site census.
 builtin_initialize instanceExtension : SimpleScopedEnvExtension InstanceEntry Instances ← do
@@ -154,7 +168,8 @@ builtin_initialize instanceExtension : SimpleScopedEnvExtension InstanceEntry In
       else ⟨none, none, some e⟩
     trackGen := true
   }
-  ModuleUsage.registerIndexedExtension { name := ext.ext.name, classReads := true }
+  ModuleUsage.registerIndexedExtension
+    { name := ext.ext.name, classReads := true, entryPaths? := some instanceEntryPaths }
   return ext
 
 private def mkInstanceKey (e : Expr) : MetaM (Array InstanceKey) := do

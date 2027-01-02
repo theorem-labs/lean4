@@ -884,11 +884,27 @@ private builtin_initialize simpRegistration : FixedRegistration Name SimpExtensi
       else .uniform (some e)
   }
 
+/-- The `index` paths of a simp set's entry (`ModuleUsage.IndexedExtension.entryPaths?`): a theorem's key codes in its
+tree, after the word that names the tree, and its origin's key, where adding it erases its converse
+(`eraseFwdIfBwd`); a declaration to unfold, its name. -/
+private def simpEntryPaths : SimpEntry → Array (Array UInt64)
+  | .thm t =>
+    #[#[if t.post then ModuleUsage.indexWordPost else ModuleUsage.indexWordPre] ++ t.keys.map (·.usageCode),
+      #[ModuleUsage.indexWordDecl, hash t.origin.key]]
+  | .toUnfold n | .toUnfoldThms n _ => #[#[ModuleUsage.indexWordUnfold, hash n]]
+
+private unsafe def simpExtEntryPathsUnsafe (e : EnvExtensionEntry) : Array (Array UInt64) :=
+  match (unsafeCast e : ScopedEnvExtension.Entry SimpEntry) with
+  | .global a | .scoped _ a => simpEntryPaths a
+
+@[implemented_by simpExtEntryPathsUnsafe]
+private opaque simpExtEntryPaths (e : EnvExtensionEntry) : Array (Array UInt64)
+
 /-- The extension of a simp set, registered as indexed (LINUX-4034). A workspace's set keeps its precision
 (`simpRegistration`). -/
 @[noinline, nospecialize]
 def mkSimpExt (name : Name := by exact decl_name%) : IO SimpExtension := do
-  ModuleUsage.registerIndexedExtension { name }
+  ModuleUsage.registerIndexedExtension { name, entryPaths? := some simpExtEntryPaths }
   simpRegistration.register name
 
 abbrev SimpExtensionMap := Std.HashMap Name SimpExtension
