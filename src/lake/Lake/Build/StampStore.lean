@@ -26,8 +26,9 @@ records a build changes are written after it reports its result (`writeStamps`),
 in the background each time no record has changed for a tenth of a second or a change has waited a
 second, so that the stamps it sets before it compiles are written while it compiles, and most of
 those of a build that changes records all along are written while it runs. Adding a change takes
-no lock either. A write reads the file again while it holds a lock on `<file>.lock`, merges the
-changes into it and replaces it, so that records other processes wrote are kept.
+no lock either. A write reads the file again while it holds a lock on `<file>.lock` (unless the file is still the one
+this process last wrote there), merges the changes into it and replaces it, so that records other processes wrote are
+kept.
 
 Format (integers are little-endian `UInt64`s): the magic `LKSTAMP1`; the count `n` of records; the
 file's size; `n` index entries, each the key's hash and the record's offset, in the order of the
@@ -328,13 +329,27 @@ can hold) before it writes without it.
 -/
 def stampLockWaitMs : Nat := 5000
 
+/-- A file's device, inode, size and modification time, by which a stamp writer knows its own last write again. -/
+def stampFileSig? (file : FilePath) : BaseIO (Option String) := do
+  let .ok m ← file.metadata.toBaseIO | return none
+  let sec := m.modified.sec
+  return some s!"{m.device} {m.inode} {m.byteSize} {if sec < 0 then "-" else ""}{sec.natAbs} {m.modified.nsec}"
+
+/--
+Each stamp file as this process last wrote it under its lock (`writeStampChanges`): the file's `stampFileSig?` and its
+records. Where the file still has that signature under the lock, no other process has replaced it since (a write
+renames a new file into place, with another inode), so the next write merges into these records without reading the
+file again, which a build that stamps every module writes many times.
+-/
+builtin_initialize stampWritten : IO.Ref (Std.HashMap FilePath (String × StampData)) ← IO.mkRef {}
+
 /--
 Writes the stamp file `file` with the changes `changes` (one per key) to its records, unless no
 change sets or removes a record. It holds a lock on `file` with `.lock` added while it reads the
 file, merges the changes and replaces the file, so that writes from other processes are not lost;
 where the lock cannot be taken (a filesystem without advisory locks, or another process holds it
-for `stampLockWaitMs`), it writes without it. Errors are ignored, as the records only let a later
-build skip work.
+for `stampLockWaitMs`), it writes without it. Under the lock, a file that is still this process's last write
+(`stampWritten`) is not read again. Errors are ignored, as the records only let a later build skip work.
 -/
 def writeStampChanges (file : FilePath) (changes : Std.HashMap String StampChange) :
     BaseIO Unit := do
@@ -351,7 +366,12 @@ def writeStampChanges (file : FilePath) (changes : Std.HashMap String StampChang
         pure (some lock)
       catch _ => pure none
     try
-      let old ← readStamps file
+      let old ← do
+        if lock?.isSome then
+          if let some (sig, data) := (← stampWritten.get)[file]? then
+            if (← stampFileSig? file) == some sig then pure data else readStamps file
+          else readStamps file
+        else readStamps file
       writeFileFlushed tmp ""
       let fileData ← tmp.metadata
       let mut new := #[]
@@ -370,8 +390,14 @@ def writeStampChanges (file : FilePath) (changes : Std.HashMap String StampChang
       let pieces := mergeStamps old changes.contains hashes new
       let bytes := encodeStamps old.bytes pieces
       writeBinFileFlushed tmp bytes
+      -- The signature of the file that the rename puts in place (a rename keeps its inode and modification time)
+      let sig? ← if lock?.isSome then stampFileSig? tmp else pure none
       IO.FS.rename tmp file
-      stampFiles.atomically <| modify (·.insert file (.pure {bytes, count := pieces.size}))
+      let data : StampData := {bytes, count := pieces.size}
+      stampFiles.atomically <| modify (·.insert file (.pure data))
+      match sig? with
+      | some sig => stampWritten.modify (·.insert file (sig, data))
+      | none => stampWritten.modify (·.erase file)
     finally
       if let some lock := lock? then lock.unlock
   if let .error _ ← write.toBaseIO then
