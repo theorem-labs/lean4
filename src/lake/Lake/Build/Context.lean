@@ -41,6 +41,19 @@ public structure AuditGather where
   /-- Each module that was not up to date, with why. -/
   stops : IO.Ref (Array GatherStop)
 
+/--
+The admission of the build's toolchain (`Lake.Usage.admitToolchain`) as `lake build` starts it before it loads the
+workspace (`Lake.startAdmission`), so that the admission runs beside the load of the configuration: the toolchain and
+the fallback directory that it admits with, the stamp of the toolchain's manifest before the admission read it, and the
+admission. The build takes its answer in place of admitting the toolchain itself (`mkUsageContext`) when it would admit
+the same toolchain with the same fallback directory and the manifest still has that stamp.
+-/
+public structure StartedAdmission where
+  sysroot : FilePath
+  fallback : FilePath
+  manifestStamp? : Option String
+  admission : Task (Except (FilePath × String) Lean.Toolchain.Pin)
+
 /-- Configuration options for a Lake build. -/
 public structure BuildConfig extends LogConfig where
   /-- Whether to use modification times for trace checking. -/
@@ -114,6 +127,8 @@ public structure BuildConfig extends LogConfig where
   offline : Bool := false
   /-- Set by the gather of `lake usage audit sample` alone (`AuditGather`). -/
   auditGather? : Option AuditGather := none
+  /-- The admission of the toolchain that `lake build` started before it loaded the workspace (`Lake.startAdmission`). -/
+  admission? : Option StartedAdmission := none
 
 /--
 Whether the build should show progress information.

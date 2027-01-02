@@ -447,6 +447,29 @@ def admittedSinceStart (lean : LeanInstall) (pin : Lean.Toolchain.Pin) :
     .error (lean.sysroot / Lean.Toolchain.digestFile, s!"it was replaced after this Lake started (its compilerDigest is \
       {pin.digest}, and was {lean.compilerDigest}), so run the build again")
 
+/-- The directory where a build's admission writes the toolchain's verification when the toolchain's own directory
+cannot be written (`Lean.Toolchain.admitPinned`'s `fallback`), in the cache `cache`. -/
+def verifiedFallbackOf (cache : Cache) : FilePath :=
+  cache.dir / "usage" / "toolchain-verified"
+
+/--
+Starts the admission of the toolchain of `lakeEnv` (`Lake.Usage.admitToolchain`) on a thread of its own, for a build
+that loads its workspace first (`lake build`), so that the admission runs beside the load (`StartedAdmission`). The
+build waits for it where it would admit the toolchain itself (`mkUsageContext`), before its first job. `none` where the
+build admits nothing (a toolchain without `compilerDigest`) and where the workspace's configuration decides the fallback
+directory (no cache in the environment, or `LAKE_CACHE_PER_MOUNT` without `LAKE_CACHE_DIR`): such a build admits the
+toolchain after the load, as before.
+-/
+public def startAdmission (lakeEnv : Lake.Env) : BaseIO (Option StartedAdmission) := do
+  let lean := lakeEnv.lean
+  if lean.compilerDigest.isEmpty then return none
+  let some cache := lakeEnv.lakeCache? | return none
+  if lakeEnv.cachePerMount && !lakeEnv.cacheDirSet then return none
+  let fallback := verifiedFallbackOf cache
+  let manifestStamp? ← Lean.Toolchain.stampOf (lean.sysroot / Lean.Toolchain.manifestFile)
+  let admission ← BaseIO.asTask (prio := .dedicated) (Lake.Usage.admitToolchain lean.sysroot fallback)
+  return some {sysroot := lean.sysroot, fallback, manifestStamp?, admission}
+
 /-- The SHA-256 of the shared library that holds the code of this build's Lake, for what only the same Lake may reuse
 (`HandedLoads.lake?`). The toolchain's own Lake is a file of its admitted `manifest`; the file of another is read. `none`
 without an admission, when nothing is kept, or where the file cannot be read. -/
@@ -507,14 +530,21 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   if let some first := first? then store.memo.compared.set (← first.store.memo.compared.get)
   unless cfg.heldReader || cfg.noBuild do
     Lake.Usage.dailyLocalCollection store.root
-  let verifiedFallback := ws.lakeCache.dir / "usage" / "toolchain-verified"
+  let verifiedFallback := verifiedFallbackOf ws.lakeCache
   let lean := ws.lakeEnv.lean
   -- The manifest's stamp across the admission's read of it, which the read checks' cache of its files takes
   let manifestFile := lean.sysroot / Lean.Toolchain.manifestFile
   let before ← Lean.Toolchain.stampOf manifestFile
+  -- The admission that `lake build` started beside the load of the workspace (`startAdmission`), where it admits this
+  -- toolchain with this fallback directory and the manifest has the stamp it had when that admission started: a build
+  -- that waited for the workspace's lock while the toolchain was replaced admits the new one here, as before
+  let started? := if first?.isSome || before.isNone then none else cfg.admission?.filter fun s =>
+    s.sysroot == lean.sysroot && s.fallback == verifiedFallback && s.manifestStamp? == before
   let start ← if let some first := first? then pure first.start else
     if lean.compilerDigest.isEmpty then pure none else
-    let admitted ← Lake.Usage.admitToolchain lean.sysroot verifiedFallback
+    let admitted ← match started? with
+      | some s => IO.wait s.admission
+      | none => Lake.Usage.admitToolchain lean.sysroot verifiedFallback
     pure (some (admitted.bind (admittedSinceStart lean)))
   -- The build's one read of the manifest is its admission's: the toolchain traces, the decisions, the toolchain
   -- facts (`usageToolchain`) and the read checks' listed files take it; a failed admission, or none, gives

@@ -1255,6 +1255,8 @@ protected def build : CliM PUnit := do
   processOptions lakeOption
   let opts ← getThe LakeOptions
   let config ← mkLoadConfig opts
+  -- The toolchain's admission runs beside the load of the workspace; the build waits for it before its first job
+  let admission? ← startAdmission config.lakeEnv
   let ws ← loadWorkspace config
   let targetSpecs ← takeArgs
   let specs ← parseTargetSpecs ws targetSpecs
@@ -1278,7 +1280,7 @@ protected def build : CliM PUnit := do
   setMonitorOutput (showsInfo := decide (buildConfig.outLv ≤ .info)) (drawsProgress := false)
   let failure? ← if buildConfig.noBuild then pure none else startRemoteSession ws
   if let some (msg, _) := failure? then logError msg
-  ws.runBuild (buildSpecs specs) {buildConfig with forgetContext := opts.oneShot}
+  ws.runBuild (buildSpecs specs) {buildConfig with forgetContext := opts.oneShot, admission?}
   if let some (_, code) := failure? then exit code
 
 protected def checkBuild : CliM PUnit := do
