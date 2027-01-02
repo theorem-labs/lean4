@@ -16,7 +16,9 @@ DECISION.json's one wire form (task 1.18, C5). Each record a producer writes goe
   writer's build is that Lake's text for none, is read back;
 - a line of version 2, of an older Lake, without `store` and `writer`: read, and printed back as version 2;
 - a keep's `compile`, the compile binding it was decided on (`compileBinding`: its identity and the closure's
-  contribution digests), which the parser reads back; a compile's record has none;
+  contribution digests), which the parser reads back; a compile's record has none; a build makes each closure fragment
+  of it once (`Memo.compileBinding`) and gets `compileBindingOf`'s bytes, after a module is compiled again too, and
+  with the check finds a kept fragment that is not the one its key makes;
 - a build's record (`appendDecision`): its `route`, on the build's machine or on a build service, and its `build`; a
   record of no build has `null` for both.
 - `hexIs`, with which the closure check compares a part's SHA-256 with its record's binding: it holds exactly where
@@ -212,6 +214,56 @@ def main : IO UInt32 := do
       s!"{what}: the compile binding is the one COMPILE.json's guard gave ({(now.map (·.hex)).getD "none"})"
   check failures ((reference spec).isSome && (reference {spec with module := spec.module.num 3}).isNone)
     "the reference binds the spec, and binds no module whose name has a number"
+  -- `Memo.compileBinding` makes each closure fragment once per build (`Memo.bindTexts`) and gives the binding of
+  -- `compileBindingOf` for each spec above, with one memo for all of them, as one build's decisions share it; and so
+  -- after a closure module is compiled again in the build (another contribution digest under its name) and for another
+  -- module of the same name with other parts. A planted table that keeps fragments by the module's name alone gives
+  -- the first binding again after the recompile, so the row can fail.
+  let memo ← Memo.new
+  for (what, c) in variants do
+    let id := compileIdentity c
+    check failures ((← memo.compileBinding c id) == compileBindingOf c id)
+      s!"{what}: the binding from fragments made once per build is compileBindingOf's"
+  let rebuilt? := spec.contribDigests.toList.head?.map fun (n, _) =>
+    {spec with contribDigests := spec.contribDigests.insert n (sha256Bytes "compiled again".toUTF8)}
+  let reparted? := (spec.setup.importArts.toList.find? fun (_, a) => (a.toArrays[0]?.map (·.size != 0)).getD false).map
+    fun (n, a) => {spec with setup := {spec.setup with
+      importArts := spec.setup.importArts.insert n {a with toArrays := a.toArrays.modify 0 (·.pop)}}}
+  match rebuilt?, reparted? with
+  | some rebuilt, some reparted =>
+    for (what, c) in [("a closure module compiled again in the build", rebuilt),
+        ("another module of the same name with other parts", reparted)] do
+      let id := compileIdentity c
+      let b ← memo.compileBinding c id
+      check failures (b == compileBindingOf c id && b != compileBindingOf spec (compileIdentity spec))
+        s!"{what}: the binding from fragments made once per build is compileBindingOf's, not the first one"
+    let byName ← IO.mkRef ({} : Std.HashMap Name String)
+    let planted (c : CompileSpec) : IO Sha256 := do
+      let texts ← c.setup.importArts.foldlM (init := #[]) fun acc n a => do
+        if let some t := (← byName.get)[n]? then return acc.push t
+        let t := canonicalJson (bindFragment n a (c.contribDigests.find? n))
+        byName.modify (·.insert n t)
+        return acc.push t
+      return bindingOfTexts c (compileIdentity c) texts
+    discard <| planted spec
+    check failures (some (← planted rebuilt) != compileBindingOf rebuilt (compileIdentity rebuilt))
+      "a planted table that keeps fragments by the module's name alone gives a stale binding after the recompile"
+  | _, _ => check failures false "UNKNOWN: COMPILE.json has no contribution digest or hands no import a part"
+  -- with `Memo.onceCheck` a kept fragment that is not the one its key makes is made again, the binding is right and the
+  -- build fails at its end (`ComparedChecks.fault?`); without it, the kept fragment is taken
+  let poisoned (onceCheck : Bool) : IO (Option Sha256 × Option String) := do
+    let m := {← Memo.new with onceCheck}
+    let id := compileIdentity spec
+    discard <| m.compileBinding spec id
+    m.bindTexts.cells.modify fun cells => cells.foldl (fun acc k _ => acc.insert k (Task.pure (.ok "{}"))) cells
+    return (← m.compileBinding spec id, (← m.compared.get).fault?)
+  let (withCheck, fault?) ← poisoned true
+  let (without, none?) ← poisoned false
+  let whole := compileBindingOf spec (compileIdentity spec)
+  check failures (withCheck == whole && fault?.isSome)
+    "with the check, a poisoned fragment is made again and the build fails at its end"
+  check failures (without != whole && none?.isNone)
+    "without the check, the poisoned fragment is taken (the check is what finds it)"
   for r in Rule.all.filter (·.isDecision) do
     let d := recordOf spec.module (some identity) (.compile {rule := r, detail := "why"}) 2 17 1234 3
     roundTrip failures s!"a compile with rule {r.label}" d

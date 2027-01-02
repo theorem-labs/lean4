@@ -376,6 +376,9 @@ public structure Memo where
   /-- Whether each value that a `OnceTable` of the build gives is computed again and compared (`LAKE_USAGE_ONCE_CHECK=1`,
   `OnceTable.get`'s `check`). -/
   onceCheck : Bool := false
+  /-- The canonical JSON of each closure fragment of a compile binding that a decision of the build made
+  (`bindFragment`), by all that the fragment holds (`BindKey`), so each is made once (`Memo.compileBinding`). -/
+  bindTexts : OnceTable BindKey String
 
 public def Memo.new : BaseIO Memo := do
   return {
@@ -393,12 +396,32 @@ public def Memo.new : BaseIO Memo := do
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
     decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {}
-    onceCheck := (← IO.getEnv "LAKE_USAGE_ONCE_CHECK") == some "1" }
+    onceCheck := (← IO.getEnv "LAKE_USAGE_ONCE_CHECK") == some "1", bindTexts := ← OnceTable.new }
 
 /-- Records `what`, a value of a `OnceTable` of the build that differs from the value computed again, as the build's
 first difference (`ComparedChecks.fault?`), for which the build fails at its end (`Lake.settleBuild`). -/
 public def Memo.onceFault (m : Memo) (what : String) : BaseIO Unit :=
   m.compared.modify fun c => {c with fault? := c.fault?.orElse fun _ => some what}
+
+/--
+`compileBindingOf c identity`, with the canonical JSON of each closure fragment made once per build (`Memo.bindTexts`):
+the fragment of a module holds its name, where its files are, the names of the parts it was handed and its contribution
+digest, and its key holds each of them (`BindKey`), so a module compiled again in the build, or another module of the same
+name, has another digest and another fragment. With `Memo.onceCheck`, the binding is made again whole
+(`compileBindingOf`), and a difference fails the build.
+-/
+public def Memo.compileBinding (m : Memo) (c : CompileSpec) (identity : Sha256) : IO (Option Sha256) := do
+  unless bindable c.module do return none
+  let texts ← c.setup.importArts.foldlM (init := #[]) fun acc n a => do
+    let contrib? := c.contribDigests.find? n
+    let text ← m.bindTexts.get (bindKey n a contrib?) (pure (canonicalJson (bindFragment n a contrib?)))
+      (check := m.onceCheck) (fault := m.onceFault) (what := s!"the compile binding's fragment of {n}")
+    return acc.push text
+  let b := some (bindingOfTexts c identity texts)
+  if m.onceCheck then
+    unless b == compileBindingOf c identity do
+      m.onceFault s!"usage: the compile binding of {c.module} from fragments made once differs from the whole one"
+  return b
 
 /-- The path of `mod`'s file with extension `ext` relative to a toolchain's `lib/lean`, `/`-separated. -/
 public def libRelPath (mod : Name) (ext : String) : FilePath :=

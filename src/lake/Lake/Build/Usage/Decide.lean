@@ -1081,7 +1081,7 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   out.log opts store.memo spec.module
   if let some ref := out? then ref.set out
   let questions := reported?.elim 0 (·.asked.size)
-  let compile? := if bindCompile && verdict matches .keep _ then compileBindingOf handed identity else none
+  let compile? ← if bindCompile && verdict matches .keep _ then store.memo.compileBinding handed identity else pure none
   let held? ← kept?.mapM fun cand => do return (← store.holds cand.name, cand.entry.writtenBy)
   return (verdict, recordOf spec.module (some identity) verdict names.size questions answerNs generation compile? held?)
 

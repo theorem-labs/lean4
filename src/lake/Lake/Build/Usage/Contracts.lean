@@ -883,6 +883,50 @@ public def handedParts (arts : ImportArtifacts) : Array String :=
     acc ++ (row.zipIdx.map fun (_, j) => (handedPartNames[i]?.bind (·[j]?)).getD s!"part{i}.{j}")
   if arts.contrib?.isSome then parts.push "qcontrib" else parts
 
+/-- Whether COMPILE.json can name the module `n`: each component of its name is a string (`CompileSpec.toJson`). -/
+public def bindable (n : Name) : Bool := (nameComponents n).toOption.isSome
+
+/-- What a closure fragment of a compile binding is made of (`bindFragment`): the module, where its files are, the shape
+of its `importArts` entry, which says which parts it was handed (`handedParts`), and its contribution digest. A build
+makes each fragment once (`compileBindingIn`). -/
+public structure BindKey where
+  module : Name
+  /-- `ImportArtifacts.origin?`: 0 none, 1 workspace, 2 toolchain. -/
+  origin : UInt8
+  /-- The sizes of `ImportArtifacts.toArrays`' rows. -/
+  sizes : Array Nat
+  hasContrib : Bool
+  contrib? : Option String
+  deriving BEq, Hashable, Inhabited
+
+public def bindKey (n : Name) (a : ImportArtifacts) (contrib? : Option Sha256) : BindKey := {
+  module := n, sizes := a.toArrays.map (·.size), hasContrib := a.contrib?.isSome
+  origin := match a.origin? with | none => 0 | some .workspace => 1 | some .toolchain => 2
+  contrib? := contrib?.map (·.hex) }
+
+/-- What a compile binding holds of the closure module `n`: where its files are, the names of the parts it was handed
+(`handedParts`) and its contribution digest. It holds all that `BindKey` holds, and nothing else. -/
+public def bindFragment (n : Name) (a : ImportArtifacts) (contrib? : Option Sha256) : Json :=
+  Json.mkObj [("module", Lean.toJson n.toString), ("origin", Lean.toJson a.origin?),
+    ("parts", Lean.toJson (handedParts a)), ("contrib", optJson contrib?)]
+
+/-- The compile binding of `c` whose closure fragments are `closure`, in `importArts` order (`compileBindingOf`). -/
+public def bindingOfFragments (c : CompileSpec) (identity : Sha256) (closure : Array Json) : Sha256 :=
+  sha256Bytes (canonicalJson (Json.mkObj [("identity", Lean.toJson identity),
+    ("githash", Lean.toJson c.toolchainGithash), ("closure", .arr closure)])).toUTF8
+
+/-- `bindingOfFragments c identity closure`, from the canonical JSON of each fragment (`texts`, in order) without making
+the whole JSON: canonical JSON writes an object's keys in their order (`closure`, `githash`, `identity`), with no space,
+and each value as its own canonical JSON. `usageDecisionWire` compares the two. -/
+public def bindingOfTexts (c : CompileSpec) (identity : Sha256) (texts : Array String) : Sha256 := Id.run do
+  let mut s := "{\"closure\":["
+  for h : i in [0:texts.size] do
+    if i > 0 then s := s.push ','
+    s := s ++ texts[i]
+  s := s ++ "],\"githash\":" ++ canonicalJson (Lean.toJson c.toolchainGithash) ++ ",\"identity\":" ++
+    canonicalJson (Lean.toJson identity) ++ "}"
+  return sha256Bytes s.toUTF8
+
 /--
 The compile binding of `c` (`DecisionRecord.compile`, `compileBinding`), where `identity` is the compile identity of `c`
 (`compileIdentity c`), which a decision has computed already (`Lake.Usage.decide`). COMPILE.json can be made exactly when
@@ -890,12 +934,10 @@ each component of the module's name is a string: that is the one failure of `Com
 no COMPILE.json is made.
 -/
 public def compileBindingOf (c : CompileSpec) (identity : Sha256) : Option Sha256 := do
-  discard <| (nameComponents c.module).toOption
+  guard (bindable c.module)
   let closure := c.setup.importArts.foldl (init := #[]) fun acc n a =>
-    acc.push <| Json.mkObj [("module", Lean.toJson n.toString), ("origin", Lean.toJson a.origin?),
-      ("parts", Lean.toJson (handedParts a)), ("contrib", optJson (c.contribDigests.find? n))]
-  return sha256Bytes (canonicalJson (Json.mkObj [("identity", Lean.toJson identity),
-    ("githash", Lean.toJson c.toolchainGithash), ("closure", .arr closure)])).toUTF8
+    acc.push <| bindFragment n a (c.contribDigests.find? n)
+  return bindingOfFragments c identity closure
 
 /--
 The compile binding of `c` (`DecisionRecord.compile`): the SHA-256 of canonical JSON of
