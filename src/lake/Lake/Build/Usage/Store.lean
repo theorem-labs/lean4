@@ -14,7 +14,6 @@ public import Lake.Build.Usage.Control
 public import Lake.Build.Usage.Files
 public import Lake.Build.Usage.NameTable
 public import Lake.Build.Usage.Closure
-public import Lake.Build.Usage.Once
 public import Lean.Data.PersistentHashMap
 public import Lean.Data.PersistentHashSet
 public import Std.Sync.Mutex
