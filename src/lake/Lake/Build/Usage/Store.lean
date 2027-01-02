@@ -158,7 +158,7 @@ A file of the toolchain's Lake that its manifest `m` does not list, or `none`: t
 files of Lake's modules. `compilerDigest` leaves these files out, so it is no evidence that the manifest lists them all,
 as it is for the compiler's own.
 -/
-def unlistedLakeFile? (root : FilePath) (m : Lean.Toolchain.Manifest) : IO (Option String) := do
+public def unlistedLakeFile? (root : FilePath) (m : Lean.Toolchain.Manifest) : IO (Option String) := do
   let library (name : String) :=
     name == "Lake" || name.startsWith "Lake." || name.startsWith "LakeMain." || name.startsWith "libLake"
   let program (name : String) := #["lake", "lake-launch"].contains (name.dropSuffix ".exe").copy

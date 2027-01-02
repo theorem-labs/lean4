@@ -484,6 +484,38 @@ def lakeDigest? (ws : Workspace) (manifest : Except String Lean.Toolchain.Manife
   let file := if (← lake.sharedLib.pathExists) then lake.sharedLib else lake.lake
   return (← (memo.sha256File file).toBaseIO).toOption.map (·.hex)
 
+/--
+`Lean.Toolchain.admitAgainst pin`, with its common case checked on several threads: the toolchain unchanged since the
+build pinned it. There, `Lean.Toolchain.checkText` takes the stamp of every file the pin names, one after the other
+(about twelve thousand in a release toolchain), which is most of a small build's last checkpoint. Here the file lines
+of the pin's `.verified` text are cut into `parts` parts, each with the text's first two lines, and `checkText` checks
+each part on its own thread: the stamps of the part's files, the manifest's stamp and the manifest's bytes. When the
+compiler digest is the pinned one and every part passes, every check of `admitAgainst`'s first step passed, and its
+answer is the pin. Any other outcome (a part that fails, an error, a text of another form) runs `admitAgainst` itself,
+and its answer is the answer: the same first file and reason, and the same new pin where only status-change times
+moved.
+-/
+def admitAgainstSplit (pin : Lean.Toolchain.Pin) (parts : Nat := 8) :
+    IO (Except (FilePath × String) Lean.Toolchain.Pin) := do
+  let whole := Lean.Toolchain.admitAgainst pin outputProc
+  let lines := pin.text.splitOn "\n"
+  unless parts > 1 && lines.length > 2 && lines.getLast? == some "" do return (← whole)
+  match ← (Lean.Toolchain.readCompilerDigest pin.root).toBaseIO with
+  | .ok (.ok digest) => unless digest == pin.digest do return (← whole)
+  | _ => return (← whole)
+  let head := lines.take 2
+  let files := (lines.drop 2).dropLast.toArray
+  let size := (files.size + parts - 1) / parts
+  let mut checks : Array (Task (Except IO.Error (Except (FilePath × String) String))) := #[]
+  for i in [0:parts] do
+    let part := files.extract (i * size) ((i + 1) * size)
+    if part.isEmpty && i > 0 then break
+    let text := "\n".intercalate (head ++ part.toList) ++ "\n"
+    checks := checks.push (← IO.asTask (prio := .dedicated) (Lean.Toolchain.checkText pin.root pin.verified text))
+  for check in checks do
+    unless ((← IO.wait check) matches .ok (.ok _)) do return (← whole)
+  return .ok pin
+
 /-- The decision's per-build state (`BuildContext.usage`): the local store in the cache root every toolchain shares
 (`usageStoreCache`), read through to the shared store Lake's configuration names (`Lake.Usage.sharedStore?`; none under
 `offline`), which reads nothing until a decision or a kept module's trace needs it, its memo with the toolchain's manifest; the
@@ -535,16 +567,35 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   -- The manifest's stamp across the admission's read of it, which the read checks' cache of its files takes
   let manifestFile := lean.sysroot / Lean.Toolchain.manifestFile
   let before ← Lean.Toolchain.stampOf manifestFile
-  -- The admission that `lake build` started beside the load of the workspace (`startAdmission`), where it admits this
-  -- toolchain with this fallback directory and the manifest has the stamp it had when that admission started: a build
-  -- that waited for the workspace's lock while the toolchain was replaced admits the new one here, as before
+  -- The admission that `lake build` started beside the load of the workspace (`startAdmission`). The build waits for
+  -- it in every case before it admits the toolchain itself, so that two admissions of one process never run at once
+  -- (both write the same temporary file beside the `.verified` file). Its answer is taken only where it admitted this
+  -- toolchain with this fallback directory, the manifest has the stamp it had when that admission started, and the pin
+  -- it gave passes its check again now (`admitAgainstSplit`, the same pin where nothing changed): the load of the
+  -- workspace, the service's handshake and the wait for the workspace's lock came after that admission, and a file of
+  -- the toolchain can change during them. Any other case (a refusal, an error, a changed manifest or file) admits the
+  -- toolchain here, as a build that started no admission does: a toolchain repaired during the wait is admitted, and
+  -- one changed during it is refused, as before.
   let started? := if first?.isSome || before.isNone then none else cfg.admission?.filter fun s =>
     s.sysroot == lean.sysroot && s.fallback == verifiedFallback && s.manifestStamp? == before
   let start ← if let some first := first? then pure first.start else
     if lean.compilerDigest.isEmpty then pure none else
-    let admitted ← match started? with
-      | some s => IO.wait s.admission
-      | none => Lake.Usage.admitToolchain lean.sysroot verifiedFallback
+    let early? ← match cfg.admission? with
+      | some s => some <$> IO.wait s.admission
+      | none => pure none
+    let late := Lake.Usage.admitToolchain lean.sysroot verifiedFallback
+    -- The early pin's check again also lists the files of Lake again (`Lake.Usage.admitToolchain`): one that no line
+    -- of the manifest lists may have come during the wait, and `admitAgainstSplit` checks only the listed files
+    let admitted ← match started?, early? with
+      | some _, some (.ok pin) => do
+        match ← (admitAgainstSplit pin).toBaseIO with
+        | .ok (.ok now) =>
+          if now.text != pin.text then late else
+          match ← (Lake.Usage.unlistedLakeFile? lean.sysroot pin.manifest).toBaseIO with
+          | .ok none => pure (.ok pin)
+          | _ => late
+        | _ => late
+      | _, _ => late
     pure (some (admitted.bind (admittedSinceStart lean)))
   -- The build's one read of the manifest is its admission's: the toolchain traces, the decisions, the toolchain
   -- facts (`usageToolchain`) and the read checks' listed files take it; a failed admission, or none, gives
@@ -728,38 +779,6 @@ def writeUsageEntries (bctx : BuildContext) (entries : Array Lake.Usage.Entry) :
     if let .error err ← (store.write e).toBaseIO then
       bctx.usage.storeUnwritable.atomically (modify (·.orElse fun _ => some s!"{store.root}: {err}"))
       return
-
-/--
-`Lean.Toolchain.admitAgainst pin`, with its common case checked on several threads: the toolchain unchanged since the
-build pinned it. There, `Lean.Toolchain.checkText` takes the stamp of every file the pin names, one after the other
-(about twelve thousand in a release toolchain), which is most of a small build's last checkpoint. Here the file lines
-of the pin's `.verified` text are cut into `parts` parts, each with the text's first two lines, and `checkText` checks
-each part on its own thread: the stamps of the part's files, the manifest's stamp and the manifest's bytes. When the
-compiler digest is the pinned one and every part passes, every check of `admitAgainst`'s first step passed, and its
-answer is the pin. Any other outcome (a part that fails, an error, a text of another form) runs `admitAgainst` itself,
-and its answer is the answer: the same first file and reason, and the same new pin where only status-change times
-moved.
--/
-def admitAgainstSplit (pin : Lean.Toolchain.Pin) (parts : Nat := 8) :
-    IO (Except (FilePath × String) Lean.Toolchain.Pin) := do
-  let whole := Lean.Toolchain.admitAgainst pin outputProc
-  let lines := pin.text.splitOn "\n"
-  unless parts > 1 && lines.length > 2 && lines.getLast? == some "" do return (← whole)
-  match ← (Lean.Toolchain.readCompilerDigest pin.root).toBaseIO with
-  | .ok (.ok digest) => unless digest == pin.digest do return (← whole)
-  | _ => return (← whole)
-  let head := lines.take 2
-  let files := (lines.drop 2).dropLast.toArray
-  let size := (files.size + parts - 1) / parts
-  let mut checks : Array (Task (Except IO.Error (Except (FilePath × String) String))) := #[]
-  for i in [0:parts] do
-    let part := files.extract (i * size) ((i + 1) * size)
-    if part.isEmpty && i > 0 then break
-    let text := "\n".intercalate (head ++ part.toList) ++ "\n"
-    checks := checks.push (← IO.asTask (prio := .dedicated) (Lean.Toolchain.checkText pin.root pin.verified text))
-  for check in checks do
-    unless ((← IO.wait check) matches .ok (.ok _)) do return (← whole)
-  return .ok pin
 
 /--
 The check of the toolchain against the build's start pin (`UsageContext.pin`, `admitAgainstSplit`), and of each Lean

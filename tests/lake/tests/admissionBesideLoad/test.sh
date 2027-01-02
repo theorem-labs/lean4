@@ -14,6 +14,11 @@ source ../remoteExec/toolchain.sh
 #   the toolchain is admitted (no warning).
 # - relock: a build that waits for the workspace's lock while the toolchain's manifest changes admits the toolchain
 #   again once it has the lock, and does not take the answer of the admission that it started before the load.
+# - refile: a build of a tree that is built already (every module replays, so its last checkpoint checks nothing)
+#   waits for the lock while a file of the toolchain other than the manifest changes in place: the pin of the admission
+#   before the load fails its check after the lock, and the build admits the toolchain again, which refuses it.
+# - repaired: the same file made whole again while a build waits for the lock: the admission before the load refused
+#   the toolchain, and the build admits it again after the lock, which admits it.
 # - refused: a toolchain with a file changed in place is refused with the same warning as a build that admits after
 #   the load (`LAKE_CACHE_PER_MOUNT` without `LAKE_CACHE_DIR`, where the configuration decides the fallback directory),
 #   and the build ends as that one does.
@@ -28,7 +33,23 @@ mkdir -p "$W/t/T"
 cd "$W/t"
 printf 'def a : Nat := 1\n' > T/A.lean
 printf 'import T.A\ndef b : Nat := a + 1\n' > T/B.lean
-config() { printf 'name = "t"\n[[lean_lib]]\nname = "T"\nglobs = ["T.+"]\n' > lakefile.toml; }
+config() { printf 'name = "t"\ndefaultTargets = ["T"]\n[[lean_lib]]\nname = "T"\nglobs = ["T.+"]\n' > lakefile.toml; }
+# held NAME CHANGE: a build that waits for the workspace's lock, which another process holds for 4 s; CHANGE runs 2 s
+# after the build started, while it waits, long after its admission before the load ended
+held() {
+  local name=$1 change=$2 holder build
+  flock .lake/build.lock sleep 4 &
+  holder=$!
+  sleep 0.5
+  "$LK" build -v > "$name.out" 2>&1 &
+  build=$!
+  sleep 2
+  "$change"
+  wait $build || true
+  wait $holder
+  cat "$name.out"
+  match_text "waiting for another Lake process building this workspace to finish" "$name.out"
+}
 # each line of the input with the time it came, in seconds
 stamp() { while IFS= read -r l; do printf '%s %s\n' "$(date +%s.%N)" "$l"; done; }
 later() { awk -v a="$1" -v b="$2" 'BEGIN {print (b > a) ? "later" : "not later"}'; }
@@ -74,6 +95,22 @@ no_match_text "is not the one Lake verified" relock.out
 after=$(date -r "$V" +%s.%N)
 echo ".verified when the manifest changed: $before; after the build: $after"
 test_exp "$(later "$before" "$after")" = later
+
+# refile
+g="$W/tc/lib/lean/Init/Core.ilean"
+test_exp -f "$g"
+cp -p "$g" "$W/Core.ilean.orig"
+# The control: the tree is built, and a build of it with nothing changed is admitted
+"$LK" build -v > replay.out 2>&1 || { cat replay.out; echo "FAILURE: the build of the built tree fails"; exit 1; }
+no_match_text "is not the one Lake verified" replay.out
+change_file() { printf ' ' >> "$g"; }
+held refile change_file
+match_text "warning: the toolchain at $W/tc is not the one Lake verified" refile.out
+
+# repaired
+repair_file() { cp "$W/Core.ilean.orig" "$g"; }
+held repaired repair_file
+no_match_text "is not the one Lake verified" repaired.out
 
 # refused
 f="$W/tc/lib/lean/Init/Prelude.ilean"
