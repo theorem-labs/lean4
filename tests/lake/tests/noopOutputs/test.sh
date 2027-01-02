@@ -295,6 +295,7 @@ trap 'kill $churn_pid 2> /dev/null || true' EXIT
 sleep 0.5
 lake_out build T -v
 kill $churn_pid; wait $churn_pid 2> /dev/null || true
+trap - EXIT
 match_text "T/A.olean' changed status since its stamp, so Lake hashed it again" produced.out
 match_text 'reads at rest: the build waited 0 times' produced.out
 sleep 0.2
@@ -307,23 +308,44 @@ test_out 'reads at rest: the build waited 0 times' build T -v
 # links and unlinks T.A's `.olean` entry alone, all through the build. The control: once the loop has stopped and the
 # window has passed, a build reads the output again and records it, so the record changes; a Lake that stamped a racy
 # read would change it in the first build too.
+# Lake may stamp an output whose status did not move for 50 ms (`racyWindowNs`), so a run in which the loop stalled
+# for 40 ms or more (the kernel's time can lag by a tick of up to 10 ms) proves nothing: the loop records its longest
+# gap between two links, and such a run is made again, at most 5 times. No plain retry: it would hide a Lake that
+# stamps a racy read only some of the time.
 has_stamp
-r0=$(stamp get)
-python3 - "$(entry)" "$PWD/churn/one" <<'PY' &
-import os, sys
-src, dst = sys.argv[1], sys.argv[2]
-while True:
+tries=0
+while :; do
+  tries=$((tries + 1))
+  r0=$(stamp get)
+  rm -f churn/one churn/gap
+  python3 - "$(entry)" "$PWD/churn/one" "$PWD/churn/gap" <<'PY' &
+import os, signal, sys, time
+src, dst, out = sys.argv[1:4]
+stop = []
+signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+last, gap = time.monotonic(), 0.0
+while not stop:
     try:
         os.link(src, dst)
         os.unlink(dst)
+        now = time.monotonic()
+        gap, last = max(gap, now - last), now
     except OSError:
         pass
+gap = max(gap, time.monotonic() - last)
+print(int(gap * 1000), file=open(out, "w"))
 PY
-one_pid=$!
-trap 'kill $churn_pid $one_pid 2> /dev/null || true' EXIT
-sleep 0.5
-lake_out build T -v
-kill $one_pid; wait $one_pid 2> /dev/null || true
+  one_pid=$!
+  trap 'kill $one_pid 2> /dev/null || true' EXIT
+  sleep 0.5
+  lake_out build T -v
+  kill $one_pid; wait $one_pid 2> /dev/null || true
+  trap - EXIT
+  gap=$(< churn/gap)
+  echo "the link loop's longest gap: $gap ms (run $tries)"
+  [ "$gap" -lt 40 ] && break
+  [ $tries -lt 5 ] || { echo "FAILURE: UNKNOWN: the link loop stalled for 40 ms or more in each of 5 runs"; exit 1; }
+done
 match_text "T/A.olean' changed status since its stamp, so Lake hashed it again" produced.out
 test_exp "$(stamp get)" = "$r0"
 sleep 0.2

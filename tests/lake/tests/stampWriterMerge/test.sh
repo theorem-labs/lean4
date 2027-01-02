@@ -10,7 +10,8 @@ rm -rf work
 mkdir -p work
 W=$PWD/work
 lake_plugin
-# run CASE MODE: the two writers at once on a new file; prints the records that the file holds after both
+# run CASE MODE: the two writers at once on a new file; prints the records that the file holds after both. A failure's
+# text and the writers' output go to standard error, so that they reach the log when the records go to a file
 run() {
   local d="$W/$1" a b
   mkdir -p "$d"
@@ -18,11 +19,11 @@ run() {
   a=$!
   lean "${LAKE_PLUGIN_ARGS[@]}" --run Writer.lean b "$d/s.stamps" "$d" > "$d/b.out" 2>&1 &
   b=$!
-  wait $b || { cat "$d/b.out"; echo "FAILURE: $1: the second writer failed"; exit 1; }
+  wait $b || { cat "$d/b.out" >&2; echo "FAILURE: $1: the second writer failed" >&2; exit 1; }
   if wait $a; then :; else
-    rc=$?; cat "$d/a.out"
-    [ $rc = 3 ] && { echo "FAILURE: UNKNOWN: $1 did not run as it must"; exit 1; }
-    echo "FAILURE: $1: the first writer failed"; exit 1
+    rc=$?; cat "$d/a.out" >&2
+    [ $rc = 3 ] && { echo "FAILURE: UNKNOWN: $1 did not run as it must" >&2; exit 1; }
+    echo "FAILURE: $1: the first writer failed" >&2; exit 1
   fi
   for k in K1 K2 K3; do
     if lean --run ../stamps.lean get "$d/s.stamps" $k > /dev/null; then echo "$1: $k"; fi
