@@ -403,6 +403,36 @@ reference_lake() {
 # entry is set aside
 lazy_reference() { [ -e "$G/lazy-reference" ]; }
 
+# record_version TREE: the version of T.A's read record in TREE, or `none` where TREE has no such record
+record_version() {
+  if [ -f "$1/$OUT/A.reads.json" ]; then
+    "$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$1/$OUT/A.reads.json"
+  else
+    echo none
+  fi
+}
+
+# reference_kind START AFTER: the kind of the Lake that built F16's `rel` start, in the group's `reference-kind`, told
+# from T.A's read record: its version in the start (START) against its version once this Lake has built that start
+# (AFTER). `same`: one version, so this Lake reads the start's records. `older`: this Lake wrote a newer version, as it
+# does where it does not read the start's records by design, so the start's modules compile once in the first build
+# after it (`older_reference`). A reference with a newer version, or no record, fails the group's start.
+reference_kind() {
+  local kind
+  setup_check "T.A's read record has a version in the start ($1) and after this Lake's builds ($2)" \
+    "$PYTHON" -c 'import sys; a, b = map(int, sys.argv[1:]); sys.exit(0 if a <= b else 1)' "$1" "$2"
+  if [ "$1" = "$2" ]; then kind=same; else kind=older; fi
+  if [ -e "$G/reference-kind" ]; then
+    setup_check "the reference's kind is $(cat "$G/reference-kind") for one reference of the group, $kind for another" \
+      same_value "$(cat "$G/reference-kind")" "$kind"
+  fi
+  echo "$kind" > "$G/reference-kind"
+  echo "reference kind $kind: T.A's read record has version $1 in the start, $2 after this Lake's builds" >&2
+}
+
+# older_reference: the Lake that built the group's `rel` start writes older read records (`reference_kind`)
+older_reference() { [ "$(cat "$G/reference-kind" 2> /dev/null)" = older ]; }
+
 # no_reference_lake: succeeds, printing why, when no Lake other than the tested one is there to build F16's `rel` start:
 # none is named (PRE_LAZY_READER_LAKE, C_SOURCE_REFERENCE_LAKE), and the toolchain's `$BUILD_DIR/bin/lake` is missing, is
 # the tested Lake (`lake_identity`), as in the repository's CI, or has the lazy reader (`has_lazy_reader`), so that it
@@ -763,8 +793,11 @@ prep_group() {
     fi
   fi
   cp -a "$src" "$R"
+  local start_version=''
+  if [[ $fault:$gvar == F16:rel* ]]; then start_version=$(record_version "$R/tree"); fi
   revert_sources "$R"
   LAKE_CACHE_DIR="$R/cache" FAKE_CAS="$R/cas" LAKE_REMOTE_EXEC_LAZY=$lazy after_builds "g/$key/$ref" "$R/tree"
+  if [ -n "$start_version" ]; then reference_kind "$start_version" "$(record_version "$R/tree")"; fi
   final_snapshot "$R/tree" "$G/$ref-final.json"
   touch "$G/$ref-ready"
 }
@@ -1074,6 +1107,7 @@ assert_command() {
       fi
       if [ -d "$C/off/tree" ]; then names+=(--names "$C/off/tree"); fi
       if [[ $fault:$var == F16:rel* ]] && lazy_reference; then names+=(--lazy-reference); fi
+      if [[ $fault:$var == F16:rel* ]] && older_reference; then names+=(--older-reference); fi
       check_py '(a)(b) the record at c180a1e4' baseline "$id" "$BASELINE" "$on.status" "$on.all" "$on.requests" \
         "$C/on/before.json" "$C/on/after.json" "${full[@]}" "${names[@]}"
       if [ -s "$C/off/before.json" ] && [ -s "$C/off/after.json" ]; then
@@ -1106,6 +1140,7 @@ assert_command() {
     [ "$EXP" = success ] || bargs+=(--fails)
     if [ "$fault" = F11 ]; then case $cmd in pack | upload) bargs+=(--archive) ;; esac; fi
     if [ "$cmd" = shake ]; then bargs+=(--check-build); fi
+    if [[ $fault:$var == F16:rel* ]] && older_reference; then bargs+=(--older-reference); fi
     if [ "$fault" = F15 ] && [[ $var == present.* ]] && entry_expected olean; then
       bargs+=("--f15-cache-stat=$C/on")
     fi
@@ -1135,7 +1170,7 @@ assert_command() {
 # `setup-file-nobuild`, whose commands run outside reader mode and restore T.A from the mock as the setting off's do, are
 # judged against the setting off's builds after that command.
 assert_builds() {
-  local tree=$C/on/tree i lb held
+  local tree=$C/on/tree i lb copts
   if [[ $cmd == *-off ]]; then return; fi
   if [ "$fault" = F12 ] || [ "$fault" = F18 ]; then
     if [ "$fault" = F18 ]; then
@@ -1174,9 +1209,10 @@ assert_builds() {
     final_snapshot "$C/off/tree" "$refb-final.json"
   fi
   for i in 1 2 3; do
-    held=()
-    if [ "$i:$fault:$var" = 1:F14:native ]; then held=(--held-native T.A); fi
-    check_py "(d) build $i" compare "b$i" "$refb-b$i.facts" "$W/$L/on-b$i.facts" "${held[@]}"
+    copts=()
+    if [ "$i:$fault:$var" = 1:F14:native ]; then copts=(--held-native T.A); fi
+    if [ "$i" = 1 ] && [[ $fault:$var == F16:rel.lost* ]] && older_reference; then copts=(--older-lost); fi
+    check_py "(d) build $i" compare "b$i" "$refb-b$i.facts" "$W/$L/on-b$i.facts" "${copts[@]}"
   done
   final_snapshot "$tree" "$C/on-final.json"
   check_py '(d) the final traces' compare final "$refb-final.json" "$C/on-final.json"

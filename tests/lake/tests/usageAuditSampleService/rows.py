@@ -685,9 +685,11 @@ def wrong_image():
 # The file checks of a real keep: the `reads` blob (409 bytes, byte for byte) of the entries that the build service's
 # worker wrote for two modules of a real project, which that run's sample called not comparable (`REAL_OUTSIDE`). They
 # name the worker's toolchain path and expect the digest of the worker's image, which that run's route named
-# (LAKE_REMOTE_EXEC_TOOLCHAIN); nothing else of the run is in them. The rows below put them in V's keep in place of V's
-# own checks: in the tree `bvr`, whose builds ran with that digest, as that run's did, and in the tree `bvo`, whose
-# builds ran with another digest, as a build does once the worker's image has changed.
+# (LAKE_REMOTE_EXEC_TOOLCHAIN); nothing else of the run is in them. The blob is a set of version 1 (`"v":1`). The rows
+# below put its checks in V's keep in place of V's own, in the version of V's own checks, which the tested Lake wrote
+# (`real_keep`): in the tree `bvr`, whose builds ran with that digest, as that run's did, and in the tree `bvo`, whose
+# builds ran with another digest, as a build does once the worker's image has changed. `real_version` puts the blob in
+# as it is.
 REAL_READS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "real-reads.json")
 REAL_SHA = "30d23032ecc190d1a6f750b7755790ce7a47e0816420e3d47e9c9d20a3b8b5fb"
 REAL_IMAGE = "sha256:1df0f4230f414642198813f79fad92431ade340d758910258e72ae86f2d62653"
@@ -707,28 +709,39 @@ def report(r):
     return found[-1] if found else {}
 
 
-def real_keep(row, label):
-    """V's keep of the tree `label` with the real file checks (`REAL_READS`) in its entry. `None`, with the row failed
-    as UNKNOWN, when the file holds other bytes or a path it names exists on this machine: the row would say nothing."""
+def real_keep(row, label, as_read=False):
+    """V's keep of the tree `label` with the real file checks (`REAL_READS`) in its entry. They go in with the version of
+    V's own checks: version 2 of a set differs from version 1 only by the start of a file that the compile wrote itself
+    (`Lake.readChecksVersion`), and each real check expects a file of the worker's image, which no compile writes. With
+    `as_read`, the blob goes in as it is, version 1. `None`, with the row failed as UNKNOWN, when the file holds other
+    bytes, a path it names exists on this machine, or the blob or V's entry is not of the form that this relies on: the
+    row would say nothing."""
     data = open(REAL_READS, "rb").read()
     if not check(sha(data) == REAL_SHA, f"{row}: the checks are the real ones, byte for byte", f"UNKNOWN: SHA-256 {sha(data)}"):
         return None
-    paths = sorted({c[0] for c in json.loads(data)["checks"]})
+    real = json.loads(data)
+    paths = sorted({c[0] for c in real["checks"]})
     if not check(not any(map(os.path.lexists, paths)), f"{row}: no path of the real checks is a path of this machine",
                  f"UNKNOWN: {paths}"):
         return None
     e = entry_of("V", f"{label}2")
-    e["reads"] = blob(data)
+    own = json.load(open(f"{STORE}/cas/{e['reads']}", encoding="utf-8")) if e.get("reads") else {}
+    if not check(real["v"] == 1 and text(real).encode() == data and all(c[2].startswith("image:") for c in real["checks"])
+                 and isinstance(own.get("v"), int) and own["v"] >= 1,
+                 f"{row}: the real checks are a canonical set of version 1, each of a file of the image, and V's own "
+                 "checks have a version", f"UNKNOWN: real {real}, V's own {own}"):
+        return None
+    e["reads"] = blob(data if as_read else text(dict(real, v=own["v"])).encode())
     return dict(keep_of("V", f"{label}2"), entry=blob(text(e).encode()))
 
 
-def in_real_tree(row, act, label="bvr", image=REAL_IMAGE):
+def in_real_tree(row, act, label="bvr", image=REAL_IMAGE, as_read=False):
     """`act` of V's keep with the real checks (`real_keep`), in the tree `label`, whose builds ran with the worker image
     `image`."""
     global TREE
     was, TREE = TREE, f"{W}/{label}"
     try:
-        if bv_tree(label, LAKE_REMOTE_EXEC_TOOLCHAIN=image) and (keep := real_keep(row, label)):
+        if bv_tree(label, LAKE_REMOTE_EXEC_TOOLCHAIN=image) and (keep := real_keep(row, label, as_read)):
             act(keep)
     finally:
         TREE = was
@@ -784,6 +797,17 @@ def real_selector():
         judged(r, 2, NOT_COMPARABLE % ("V", OTHER_SELECTOR) + "$", [])
         check(not r.line("audit: V: same"), "real_selector: it is never equal", r.said)
     in_real_tree("real_selector", act)
+
+
+def real_version():
+    """The keep of `real_same` with the real blob as it is, a set of version 1: the audit cannot read it, says so with the
+    version, compares nothing and sends nothing; `real_same` differs from it only by the set's version."""
+    def act(keep):
+        r = audit("real_version", keep, LAKE_REMOTE_EXEC_TOOLCHAIN=REAL_IMAGE).end()
+        judged(r, 2, NOT_COMPARABLE % ("V", "the file checks of its entry [0-9a-f]{64} cannot be read: read checks of "
+                                       "version 1$"), [])
+        check(not r.line("audit: V: same"), "real_version: it is never equal", r.said)
+    in_real_tree("real_version", act, as_read=True)
 
 
 def real_decision():
@@ -843,7 +867,7 @@ BUILT = [a["action"] for r in (first, second) for a in r.answers if a.get("outpu
 ALL = (right, wrong_c, wrong_messages, unread_messages, needs_mode, cached_wrong, clock, down_first, down_third, source_edited,
        need_edited, exec_bit, runtime_gone, runtime_again, import_lost, import_no_record, import_edited, build_starts,
        plugin_no_record, vary_right, vary_wrong, image_path, image_other, outside_path, wrong_image, real_same, real_changed,
-       wrong_real, real_selector, real_decision)
+       wrong_real, real_selector, real_version, real_decision)
 names = os.environ.get("ROWS", "").split() or [f.__name__ for f in ALL]
 unknown = set(names) - {f.__name__ for f in ALL}
 if unknown:

@@ -22,8 +22,15 @@ source ../common.sh
 #   (`ModuleOutputArtifacts.cacheIfMade`).
 # - rebuilt-replaced: the same with the artifact cache off, where the compile replaced an output whose bytes had changed.
 # - replay-replaced: in a replay, with the artifact cache off: after it checked that the outputs are the ones its trace
-#   describes (`Module.outputsAtRest`), and before it reads them again. They are the second build's then, and its trace
-#   describes them: the first one gives no `-o` entry (`cacheIfMade` with the trace that it replays).
+#   describes (`Module.outputsAtRest`), and before it takes the module's publication lock to pack them for `-o`
+#   (`PROBE_LOCK`). In between it reads neither the outputs nor the trace: each output's hash and object are the ones
+#   that the check found (`Module.replayTrusted`), so `cacheIfMade` compares the trace with itself. The second build
+#   publishes, and the trace then describes its outputs: the first one gives no `-o` entry and says why
+#   (`Module.archiveSource`). Together the facts place the hold: the first build replayed, so its check found its own
+#   outputs, and its refusal found the second one's trace. Control: replay-unseen, the same with a first build that,
+#   from the hold on, reads the trace and the contribution record as they were at the hold (`PROBE_STALE`), as a Lake
+#   that does not read them again under the lock would: it packs the second build's outputs for an entry under its own
+#   input, and says nothing (`o=second said=no`), which replay-replaced finds BAD.
 # - kept-save: after it saved the first output of a module that the cutoff kept (`Module.publishKept`), under the lock:
 #   the second build waits, and the mapping names the kept outputs alone.
 # - failed-save: the first one is held as in kept-save, and the second one's compile fails. A compile that fails before it
@@ -65,8 +72,10 @@ source ../common.sh
 # Facts: `second`: whether the second build published while the first one was held (`published`) or not (`waited`, 20
 # seconds after it was ready to); for a compile that fails, whether it removed the outputs then (`removed`), or ended and
 # left them (`ended`). `archive`,
-# `o`: whose `.olean` the archive holds, or the archive that the `-o` entry names (`none`: no entry). `map`: whose outputs
-# the first build's mappings of the module name (`mixed`: of both builds; `nomap`: there is none).
+# `o`: whose `.olean` the archive holds, or the archive that the `-o` entry names (`none`: no entry; in replay-replaced
+# and replay-unseen `second`: the second build's). `said`: whether the first build says that another build replaced the
+# outputs, and so gives no `-o` entry. `map`: whose outputs the first build's mappings of the module name (`mixed`: of
+# both builds; `nomap`: there is none).
 
 if [ "$UNAME" != Linux ]; then
   echo "SKIPPED: the builds are held with an LD_PRELOAD library (Linux only)"
@@ -78,7 +87,8 @@ W="$HERE/work"
 SYSROOT=$(lean --print-prefix)
 mkdir -p "$W"
 unset LAKE_REMOTE_CACHE LAKE_REMOTE_CACHE_QUEUE LAKE_REMOTE_EXEC LAKE_TEST_HOLD_PUBLISH LD_PRELOAD
-unset PROBE_PART PROBE_OPEN PROBE_READ PROBE_UNLOCK PROBE_COUNT PROBE_ARM PROBE_READY PROBE_RELEASE
+unset PROBE_PART PROBE_OPEN PROBE_READ PROBE_UNLOCK PROBE_LOCK PROBE_COUNT PROBE_ARM PROBE_READY PROBE_RELEASE
+unset PROBE_STALE
 test_cmd cc -shared -fPIC -o "$W/interpose.so" ../usageKeepPush/Interpose.c -ldl
 
 rows_bad=0
@@ -282,15 +292,25 @@ rebuilt_replaced() {
 rebuilt_replaced
 
 echo "# ROW replay-replaced"
+# replay_replaced NAME WANT [STALE]: the first build replays `Solo`, with `-o`, and is held where it takes the lock of
+# `Solo` first, to pack it. With STALE, a directory, it then reads the trace and the contribution record as they were
+# at the hold
 replay_replaced() {
-  local name=replay-replaced tree="$W/replay-replaced" cache="$W/replay-replaced.cache"
+  local name=$1 want=$2 stale=${3:-} tree="$W/$1" cache="$W/$1.cache" vars=(PROBE_LOCK=/stage/Solo.lock) said=no o
   solo "$tree" 1
   if ! LAKE_CACHE_DIR="$cache" LAKE_ARTIFACT_CACHE=false test_run --dir "$tree.one" build Solo; then
     invalid "$name" "the build before the two failed"; return
   fi
-  # The check reads the `.hash` file of each output (`hashFilesHold`), then the job reads them (`computeArtifacts`)
-  first "$name" "$tree" Solo PROBE_READ=/Solo.olean.hash PROBE_COUNT=2 LAKE_CACHE_DIR="$cache" \
-    LAKE_ARTIFACT_CACHE=false LAKE_RESTORE_ARTIFACTS=false -- -o "$W/$name.o.jsonl" --package=solo Solo
+  if [ -n "$stale" ]; then rm -rf "$stale"; mkdir -p "$stale"; vars+=(PROBE_STALE="$stale"); fi
+  # The check reads the `.hash` file of each output (`hashFilesHold`). The replay takes the hashes and objects that it
+  # found (`Module.replayTrusted`), and reads the trace and the outputs again only under the lock, which the `-o` entry
+  # takes (`trackOutputsIfEnabled`)
+  first "$name" "$tree" Solo "${vars[@]}" LAKE_CACHE_DIR="$cache" LAKE_ARTIFACT_CACHE=false \
+    LAKE_RESTORE_ARTIFACTS=false -- -o "$W/$name.o.jsonl" --package=solo Solo
+  if [ -z "$WHY" ] && [ -n "$stale" ]; then
+    cp "$tree/.lake/build/lib/lean/Solo.trace" "$tree/.lake/build/lib/lean/Solo.qcontrib" "$stale/" ||
+      WHY="the first build published no trace or no contribution record before it was held"
+  fi
   solo "$tree" 2
   second "$name" "$tree" Solo Solo
   if [ -z "$WHY" ] && [ "$SECOND" = waited ]; then WHY="the second build waited for the first, which held no lock"; fi
@@ -298,14 +318,18 @@ replay_replaced() {
       grep -Eq 'Built Solo( |$)' "$W/$name.first.log"; }; then
     WHY="the first build did not replay Solo: it was held before its check"
   fi
-  # Outputs that the first build read before the second one published are refused for another reason, and say so
-  if [ -z "$WHY" ] && grep -qF 'Solo: no `-o` entry' "$W/$name.first.log"; then
-    WHY="the first build was held after it read its outputs again"
-  fi
   if [ -n "$WHY" ]; then invalid "$name" "$WHY"; return; fi
-  row "$name" "o=none" "o=$(entry_of "$name" "$tree" "$cache")"
+  if grep -qF 'Solo: no `-o` entry: another build replaced its outputs' "$W/$name.first.log"; then said=yes; fi
+  o=$(entry_of "$name" "$tree" "$cache")
+  # `archive_of` left the archive's files in $W/NAME.unpacked
+  if [ "$o" = other ] && cmp -s "$W/$name.unpacked/lib/Solo.olean" "$tree/.lake/build/lib/lean/Solo.olean"; then
+    o=second
+  fi
+  row "$name" "$want" "o=$o said=$said"
 }
-replay_replaced
+replay_replaced replay-replaced "o=none said=yes"
+echo "# ROW replay-unseen"
+replay_replaced replay-unseen "o=second said=no" "$W/replay-unseen.stale"
 
 kept() {  # kept DIR A B: the package `kept` in DIR, whose module `Kept.B` imports `Kept.A` and asks for `Kept.a` alone,
           # in the states A and B
@@ -725,4 +749,4 @@ ir_import ir-import 2 "second=published first=refused c=none"
 ir_import ir-import-same same "second=published first=again c=made"
 
 if [ "$rows_bad" != 0 ]; then echo "FAILURE: a row above is BAD or INVALID"; exit 1; fi
-echo "the seventeen rows hold"
+echo "the rows hold"

@@ -5,19 +5,33 @@
 # The update that users make: from the release before this one (C_SOURCE_REFERENCE_LAKE, a Lake with the lazy reader)
 # to this Lake, with an output lost at the build service in between. The release builds the chain T.A, T.B, T.C through
 # the build service, lazily (LAKE_REMOTE_EXEC_LAZY=1) and with usage entries, so that only the service holds T.B's
-# `.olean`. This Lake then builds T.C in the same tree, with the same Lake cache, usage store and service. Each row has a
-# start of its own:
-#   c-lost     The service lost T.B's `.olean`, and T.C has a new definition. The build succeeds: it runs T.B's action
-#              again, and T.C's. No line of it is a warning or an error, or names a usage entry, but those of T.B's lost
-#              output.
-#   a-lost     The service lost T.B's `.olean`, and T.A has a new definition that T.B does not use. The build keeps T.B
-#              by the release's entry, finds the output lost, retires that entry, starts over once and compiles T.B; its
-#              lines as in c-lost. The next build, with nothing changed, compiles nothing and names no usage entry.
+# `.olean`. This Lake then builds T.C in the same tree, with the same Lake cache, usage store and service.
+#
+# Two kinds of reference, told apart by data, not by what Lake prints: the version of the read record that the release
+# wrote for T.A, against the version that this Lake writes in a build from nothing (`fresh`).
+#   same   The release writes this Lake's version: this Lake reads the release's records and entries.
+#   older  The release writes an older version, which this Lake does not read by design: each module of the chain sends
+#          its action once, and the build says so once (the older-Lake notice). The rows check what holds over such a
+#          tree: the outputs, the one-time cost, and that a second build sends nothing.
+# A release that writes a newer version than this Lake fails the test.
+#
+# Each row has a start of its own:
+#   c-lost     The service lost T.B's `.olean`, and T.C has a new definition. The build succeeds. same: it runs T.B's
+#              action again, and T.C's. older: it sends each module's action once and prints the notice once. No line
+#              of it is a warning or an error, or names a usage entry, but those of T.B's lost output. The next build,
+#              with nothing changed, sends no module action.
+#   a-lost     The service lost T.B's `.olean`, and T.A has a new definition that T.B does not use. same: the build
+#              keeps T.B by the release's entry, finds the output lost, retires that entry, starts over once and compiles
+#              T.B. older: it sends each module's action once, starts over never and retires nothing, and prints the
+#              notice once. Its lines as in c-lost. The next build, with nothing changed, compiles nothing and names no
+#              usage entry.
 #   Then each of the two fetches every output of the three modules (`.olean`, `.ilean`, `.c`), and each file equals the
 #   one of a build from nothing of the same text with this Lake.
-#   c-control, a-control  The same starts and edits with nothing lost: this Lake sends no module action that the release
-#              itself does not send in a second start of its own.
+#   c-control, a-control  The same starts and edits with nothing lost. same: this Lake sends no module action that the
+#              release itself does not send in a second start of its own. older: this Lake sends each module's action
+#              once, and its next build sends none.
 #   plant      The comparison of c-lost with a build from nothing whose T.B has one more definition fails.
+# In the `same` kind the notice must not appear in any build of this Lake.
 # Without C_SOURCE_REFERENCE_LAKE the test prints `REFERENCE NOT RUN` and why.
 source ../common.sh
 ./clean.sh
@@ -75,9 +89,18 @@ lose_b() {
 # compiled LABEL: the modules whose action the build LABEL sent, each once, sorted, on one line
 compiled() { module_runs "$1" | sed 's/!$//' | LC_ALL=C sort -u | paste -sd ' '; }
 
+# sent LABEL: how many module actions the build LABEL sent, a module sent twice counting twice
+sent() { module_runs "$1" | awk 'END {print NR}'; }
+
 # other_lines LABEL: the lines of the build LABEL that are a warning or an error, or name a usage entry, but for those
 # that name T.B and its loss
 other_lines() { awk '/warning|error|usage entry/ && !(/T\.B/ && /lost/)' "$W/$1.out"; }
+
+# notices LABEL: how many lines of the build LABEL are the older-Lake notice
+notices() {
+  awk '/^lake: [0-9]+ modules? (were|was) not reused from (their|its) last build: an older Lake wrote/ {n++} END {print n + 0}' \
+    "$W/$1.out"
+}
 
 # restarts LABEL: how many times the build LABEL started over
 restarts() { awk 'index($0, "the build starts over once") {n++} END {print n + 0}' "$W/$1.out"; }
@@ -87,6 +110,20 @@ retired() {
   local dir
   dir=$(usage_store)/service-retired
   if [ -d "$dir" ]; then find "$dir" -type f | awk 'END {print NR}'; else echo 0; fi
+}
+
+# facts LABEL: what the build LABEL did, printed before the checks so that a failed check leaves them in the log
+facts() {
+  echo "$1: sent [$(compiled "$1")] ($(sent "$1") actions), restarts $(restarts "$1"), notices $(notices "$1"), retired $(retired)"
+}
+
+# record_version TREE: the version of T.A's read record in TREE, or `none` where TREE has no such record
+record_version() {
+  if [ -f "$1/$OUT/A.reads.json" ]; then
+    "$PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$1/$OUT/A.reads.json"
+  else
+    echo none
+  fi
 }
 
 # same_outputs TREE1 TREE2: the `.olean`, `.ilean` and `.c` of each module are in both trees, with the same bytes
@@ -126,16 +163,50 @@ subset() {
   done
 }
 
-echo '== c-lost'
+# the reference's kind, from the read records: the release's start against this Lake's build from nothing
+fresh c-fresh edit_c
 start c-lost
+REF_VERSION=$(record_version "$tree")
+OWN_VERSION=$(record_version "$W/c-fresh")
+if [ "$REF_VERSION" = none ] || [ "$OWN_VERSION" = none ]; then
+  echo "UNKNOWN: no read record of T.A to tell the reference's kind (release $REF_VERSION, this Lake $OWN_VERSION)"
+  exit 1
+elif [ "$REF_VERSION" = "$OWN_VERSION" ]; then
+  KIND=same
+elif [ "$REF_VERSION" -lt "$OWN_VERSION" ]; then
+  KIND=older
+else
+  echo "FAILURE: the release writes read records of version $REF_VERSION, newer than this Lake's $OWN_VERSION"
+  exit 1
+fi
+echo "KIND $KIND: the release writes read records of version $REF_VERSION, this Lake $OWN_VERSION"
+if [ "$KIND" = older ]; then
+  echo "NOT COMPARABLE by design: this Lake does not read the release's records or entries of version $REF_VERSION;" \
+    "the rows check the outputs, the one-time cost and the builds after it"
+fi
+
+# want_notices LABEL: the build LABEL printed the notice once with an older reference, never with a same one
+want_notices() { test_cmd_eq "$([ "$KIND" = older ] && echo 1 || echo 0)" notices "$1"; }
+
+echo '== c-lost'
 lose_b
 edit_c "$tree"
 remote_build c-lost-next "$tree" T.C
-test_cmd_eq 'T.B T.C' compiled c-lost-next
+facts c-lost-next
+if [ "$KIND" = same ]; then
+  test_cmd_eq 'T.B T.C' compiled c-lost-next
+else
+  test_cmd_eq 'T.A T.B T.C' compiled c-lost-next
+fi
+want_notices c-lost-next
 echo "the lines of T.B's loss:"; awk '/T\.B/ && /lost/' "$W/c-lost-next.out"
 test_cmd_eq '' other_lines c-lost-next
+remote_build c-lost-again "$tree" T.C
+facts c-lost-again
+test_cmd_eq '' compiled c-lost-again
+test_cmd_eq 0 notices c-lost-again
+test_cmd_eq '' awk '/warning|error|usage entry/' "$W/c-lost-again.out"
 remote_build c-lost-all "$tree" "${OUTPUTS[@]}"
-fresh c-fresh edit_c
 test_cmd same_outputs "$W/c-lost" "$W/c-fresh"
 
 echo '== a-lost'
@@ -143,20 +214,31 @@ start a-lost
 lose_b
 edit_a "$tree"
 remote_build a-lost-next "$tree" T.C
-test_cmd_eq 'T.A T.B' compiled a-lost-next
-test_cmd_eq 1 restarts a-lost-next
-test_cmd_eq 1 retired
+facts a-lost-next
+if [ "$KIND" = same ]; then
+  test_cmd_eq 'T.A T.B' compiled a-lost-next
+  test_cmd_eq 1 restarts a-lost-next
+  test_cmd_eq 1 retired
+else
+  test_cmd_eq 'T.A T.B T.C' compiled a-lost-next
+  test_cmd_eq 0 restarts a-lost-next
+  test_cmd_eq 0 retired
+fi
+want_notices a-lost-next
 echo "the lines of T.B's loss:"; awk '/T\.B/ && /lost/' "$W/a-lost-next.out"
 test_cmd_eq '' other_lines a-lost-next
 remote_build a-lost-again "$tree" T.C
+facts a-lost-again
 test_cmd_eq '' compiled a-lost-again
+test_cmd_eq 0 notices a-lost-again
 test_cmd_eq '' awk '/warning|error|usage entry/' "$W/a-lost-again.out"
 remote_build a-lost-all "$tree" "${OUTPUTS[@]}"
 fresh a-fresh edit_a
 test_cmd same_outputs "$W/a-lost" "$W/a-fresh"
 
-# control ROW EDIT MODULE: two starts with EDIT and nothing lost; the release builds one, this Lake the other. This Lake
-# sends no module action that the release does not send, and it sends MODULE's, the edited one.
+# control ROW EDIT MODULE: two starts with EDIT and nothing lost; the release builds one, this Lake the other. same: this
+# Lake sends no module action that the release does not send, and it sends MODULE's, the edited one. older: this Lake
+# sends each module's action once, prints the notice once, and its next build sends none.
 control() {
   local r n
   start "$1-release"
@@ -168,8 +250,20 @@ control() {
   remote_build "$1-tested-next" "$tree" T.C
   n=$(compiled "$1-tested-next")
   echo "$1: the release sends the actions of [$r], this Lake those of [$n]"
+  facts "$1-tested-next"
   test_cmd subset "$3" "$n"
-  test_cmd subset "$n" "$r"
+  if [ "$KIND" = same ]; then
+    test_cmd subset "$n" "$r"
+  else
+    test_cmd_eq 'T.A T.B T.C' compiled "$1-tested-next"
+    test_cmd_eq 3 sent "$1-tested-next"
+  fi
+  want_notices "$1-tested-next"
+  test_cmd_eq '' other_lines "$1-tested-next"
+  remote_build "$1-tested-again" "$tree" T.C
+  facts "$1-tested-again"
+  test_cmd_eq '' compiled "$1-tested-again"
+  test_cmd_eq 0 notices "$1-tested-again"
 }
 echo '== c-control'
 control c-control edit_c T.C
@@ -179,4 +273,4 @@ control a-control edit_a T.A
 echo '== plant'
 fresh c-plant edit_c 'def planted : Nat := 0'
 test_cmd_fails same_outputs "$W/c-lost" "$W/c-plant"
-echo 'all rows pass'
+echo "all rows pass ($KIND reference)"

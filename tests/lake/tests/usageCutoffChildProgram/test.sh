@@ -12,6 +12,9 @@
 #   toolchainlean   NO GAP  N starts the toolchain's `bin/lean` (`IO.appPath`) with `--run readA.lean`
 #   handed          NO GAP  N starts `./tool.sh`, a file of the library's `needs`, which runs the same
 #   outside         NO GAP  control: N starts `/bin/sh`, outside the toolchain, which runs the same
+#   handeddata      NO GAP  handed, with state 0 built by the Lake under test, and the edit changes only `data.txt`,
+#                           which readA.lean prints and no key or trace holds: a Lake that gives the start of
+#                           `./tool.sh` a key replays N by its trace and prints the old data
 #   modbody         NO GAP  toolchainlean with `module` files: M's `T.secret` is public and its body is not exposed, and the
 #                           edit changes only the body, so N's trace, which holds only M's public part, does not change:
 #                           a Lake that keys N replays it by its trace (every Lake did, with or without the cutoff); a
@@ -50,7 +53,7 @@
 # key, so a change of that file alone compiles nothing again. `bv_decide` hands it only temporary files that the compile
 # wrote. A data file that another started program reads is not in the key either, but such a compile has no key and
 # compiles in every build.
-: "${CASES=toolchainlean handed outside modbody modpublic bvdecide${PRIOR_LAKE:+ priortoolchain priorhanded priorhandedmod priortoolchainmod priordata priorkept priorscratch}}"
+: "${CASES=toolchainlean handed handeddata outside modbody modpublic bvdecide${PRIOR_LAKE:+ priortoolchain priorhanded priorhandedmod priortoolchainmod priordata priorkept priorscratch}}"
 here=$(cd "$(dirname "$0")" && pwd)
 [ -n "${PRIOR_LAKE:-}" ] || echo "NOT RUN: priortoolchain, priorhanded, priorhandedmod, priortoolchainmod, priordata, priorkept, priorscratch (PRIOR_LAKE is not set)"
 
@@ -67,7 +70,7 @@ extract() {
 program() {
   case "$1" in
     toolchainlean|priortoolchain|priortoolchainmod|modbody|modpublic) echo "/bin/lean' (exec)" ;;
-    handed|priorhanded|priorhandedmod|priordata|priorkept) echo "/tool.sh' (exec)" ;;
+    handed|handeddata|priorhanded|priorhandedmod|priordata|priorkept) echo "/tool.sh' (exec)" ;;
     outside) echo "/bin/sh' (exec)" ;;
   esac
 }
@@ -79,7 +82,7 @@ child() {
   local how run
   case "$1" in
     toolchainlean|priortoolchain|priortoolchainmod|modbody|modpublic) how='{cmd := lean, args := #["--run", "readA.lean"]}' ;;
-    handed|priorhanded|priorhandedmod|priordata|priorkept) how='{cmd := "./tool.sh", args := #[lean]}' ;;
+    handed|handeddata|priorhanded|priorhandedmod|priordata|priorkept) how='{cmd := "./tool.sh", args := #[lean]}' ;;
     outside) how='{cmd := "/bin/sh", args := #["-c", "exec \"$0\" --run readA.lean", lean]}' ;;
   esac
   run="IO.Process.output $how"
@@ -119,7 +122,7 @@ name = "T"
 needs = ["reada", "tool"]
 EOF
   case "$2" in
-    priordata) printf 'import T.M\ndef main : IO Unit := do\n  IO.println s!"secret={T.secret},data={(← IO.FS.readFile "data.txt").trimAscii.copy}"\n' \
+    priordata|handeddata) printf 'import T.M\ndef main : IO Unit := do\n  IO.println s!"secret={T.secret},data={(← IO.FS.readFile "data.txt").trimAscii.copy}"\n' \
       > "$1/readA.lean" ;;
     *) printf 'import T.M\ndef main : IO Unit := IO.println s!"secret={T.secret}"\n' > "$1/readA.lean" ;;
   esac
@@ -143,7 +146,7 @@ edit() {
     bvdecide) printf 'def T.unused : Nat := 2\n' >> "$1/T/M.lean" ;;
     modbody|prior*mod) printf 'module\n\npublic def T.secret : Nat := 7\n' > "$1/T/M.lean" ;;
     modpublic) printf 'module\n\npublic def T.secret : Nat := 7\n\npublic theorem T.added : True := trivial\n' > "$1/T/M.lean" ;;
-    priordata) printf 'd2\n' > "$1/data.txt" ;;
+    priordata|handeddata) printf 'd2\n' > "$1/data.txt" ;;
     *) printf 'def T.secret : Nat := 7\n' > "$1/T/M.lean" ;;
   esac
   # priorkept: in the tree of states 0 and 1 (not a fresh one), PRIOR_LAKE builds the edited tree before the Lake under

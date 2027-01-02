@@ -430,7 +430,15 @@ func r25ReferenceCandidateTrace(t *testing.T, root, mod string, fullTrace bool, 
 
 func r25ReferenceCompareCompile(t *testing.T, mod string, reference, candidate r25ReferenceTrace) {
 	t.Helper()
-	if !reflect.DeepEqual(reference.reads, candidate.reads) {
+	// The version of a read record is that of the Lake that wrote it (`moduleReadsVersion`): the candidate can write a
+	// later one than the reference, never an earlier one. The rest of the record must be the same.
+	refReads, candReads := reference.reads, candidate.reads
+	if candReads.Version < refReads.Version {
+		t.Fatalf("%s: the candidate wrote a read record of version %d, before the reference's %d", mod, candReads.Version,
+			refReads.Version)
+	}
+	refReads.Version, candReads.Version = 0, 0
+	if !reflect.DeepEqual(refReads, candReads) {
 		t.Fatalf("%s normalized reads differ: reference %s, candidate %s", mod, reference.readFile, candidate.readFile)
 	}
 	for _, ext := range []string{"olean", "ilean", "c", "qtrace", "qcontrib"} {

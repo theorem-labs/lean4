@@ -236,7 +236,8 @@ func lazyCoreHeld(t *testing.T, root string, traces map[string]lazyCoreTrace) {
 			return err
 		}
 		switch strings.TrimPrefix(path, base+string(os.PathSeparator)) {
-		case "source.stamps", "source.stamps.lock", "outputs.stamps", "outputs.stamps.lock", "runtime.stamps":
+		case "source.stamps", "source.stamps.lock", "outputs.stamps", "outputs.stamps.lock", "runtime.stamps",
+			"sha256.stamps", "sha256.stamps.lock":
 			return nil
 		default:
 			return fmt.Errorf("held build wrote %s", path)

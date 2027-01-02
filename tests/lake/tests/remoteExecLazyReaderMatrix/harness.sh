@@ -142,7 +142,10 @@ source ./lib.sh
 #      finds no entry, and the `--no-build` rows take the records of the `rst` cells with the same settings, whose
 #      start leaves the same. Where neither variable is set and `$BUILD_DIR/bin/lake` is missing, is the tested Lake,
 #      as in the repository's CI, or has the lazy reader, the `rel` cells print `REFERENCE NOT RUN` and do not fail; a
-#      named reference that is not an executable, is the tested Lake or is of the wrong kind fails them.
+#      named reference that is not an executable, is the tested Lake or is of the wrong kind fails them. A reference
+#      whose read records are of an older version than the tested Lake's (`reference_kind`, told from T.A's record)
+#      has starts whose modules the tested Lake compiles once, by design: the `rel` cells then take the records of
+#      `matrix.py`'s `--older-reference` and `--older-lost`, which set aside only what that compile changes.
 #      `present`: as F15's. `lost`: F5's message, and after (d) the
 #      recovery below, whose build without a cache entry recovers alone with one run of T.B's action of today, the
 #      record's. The cell

@@ -3,8 +3,9 @@
    change the file before Lake publishes the keep (`Module.publishKept`), or an output that Lake saves to its cache,
    which it links there from the build directory (`Cache.insertEntry`). It also pauses once after the
    `$PROBE_COUNT`th release (default: the first) of a lock on a file whose path ends with `$PROBE_UNLOCK`, as a
-   module's publication lock (`Module.lockPublication`); or right before the `$PROBE_COUNT`th opening for reading of a
-   file whose path ends with `$PROBE_READ`, as the `.hash` file of an output.
+   module's publication lock (`Module.lockPublication`); right before the `$PROBE_COUNT`th taking of a lock on a file
+   whose path ends with `$PROBE_LOCK`, so that the process does not hold that lock while it waits; or right before the
+   `$PROBE_COUNT`th opening for reading of a file whose path ends with `$PROBE_READ`, as the `.hash` file of an output.
 
    In the `leantar` that Lake runs, which inherits the preload, it pauses once before `leantar` makes the first file
    whose path contains `$PROBE_OPEN`. A `leantar` that unpacks writes every member to a temporary file
@@ -14,6 +15,10 @@
 
    The pause creates the file named by `$PROBE_READY` and waits until the file named by `$PROBE_RELEASE` exists (at
    most 120 seconds). With `$PROBE_ARM`, nothing pauses before the file that it names exists.
+
+   With `$PROBE_STALE`, a directory, a `lake` that has paused opens, for each file that it opens for reading, the file
+   of the same name in that directory instead, if there is one: what it reads of such a file is then what `test.sh` put
+   there, as the file was at the pause, and not what another process put in its place since.
 
    Used by `usageKeepPush` and `sharedBuildDir`. Build: cc -shared -fPIC -o interpose.so Interpose.c -ldl */
 #define _GNU_SOURCE
@@ -27,7 +32,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 
-static int paused, unlocks, reads;
+static int paused, unlocks, locks, reads;
 
 static int ends_with(const char *s, const char *suffix) {
   size_t n = strlen(s), m = strlen(suffix);
@@ -57,17 +62,24 @@ int link(const char *from, const char *to) {
   return rc;
 }
 
-/* Lean's `IO.FS.Handle.unlock`. */
-int flock(int fd, int op) {
-  int rc = ((int (*)(int, int))dlsym(RTLD_NEXT, "flock"))(fd, op);
-  const char *lock = getenv("PROBE_UNLOCK"), *count = getenv("PROBE_COUNT");
-  if (rc != 0 || op != LOCK_UN || !lock) return rc;
+/* Whether the path of the file open at `fd` ends with `suffix`. */
+static int fd_ends_with(int fd, const char *suffix) {
   char link[64], path[4096];
   snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
   ssize_t n = readlink(link, path, sizeof(path) - 1);
-  if (n <= 0) return rc;
+  if (n <= 0) return 0;
   path[n] = 0;
-  if (ends_with(path, lock) && ++unlocks == (count ? atoi(count) : 1)) pause_once();
+  return ends_with(path, suffix);
+}
+
+/* Lean's `IO.FS.Handle.lock`, `IO.FS.Handle.tryLock` and `IO.FS.Handle.unlock`. */
+int flock(int fd, int op) {
+  const char *take = getenv("PROBE_LOCK"), *lock = getenv("PROBE_UNLOCK"), *count = getenv("PROBE_COUNT");
+  if (take && (op & ~LOCK_NB) != LOCK_UN && fd_ends_with(fd, take) && ++locks == (count ? atoi(count) : 1))
+    pause_once();
+  int rc = ((int (*)(int, int))dlsym(RTLD_NEXT, "flock"))(fd, op);
+  if (rc == 0 && op == LOCK_UN && lock && fd_ends_with(fd, lock) && ++unlocks == (count ? atoi(count) : 1))
+    pause_once();
   return rc;
 }
 
@@ -82,6 +94,17 @@ static void before_open(const char *path, int flags) {
     pause_once();
 }
 
+/* The file that is opened for `path`: in a `lake` that has paused, with `$PROBE_STALE`, the file of that directory that
+   has the name of `path`, if there is one and `path` is opened for reading; else `path`. `buf` holds the name. */
+static const char *opened(const char *path, int flags, char *buf, size_t size) {
+  const char *stale = getenv("PROBE_STALE"), *name = strrchr(path, '/');
+  if (!paused || !stale || !name || (flags & O_ACCMODE) != O_RDONLY ||
+      strcmp(program_invocation_short_name, "lake") != 0)
+    return path;
+  snprintf(buf, size, "%s%s", stale, name);
+  return access(buf, F_OK) == 0 ? buf : path;
+}
+
 /* Lean's `IO.FS.Handle.mk`. */
 int open(const char *path, int flags, ...) {
   va_list args;
@@ -89,7 +112,9 @@ int open(const char *path, int flags, ...) {
   mode_t mode = flags & (O_CREAT | O_TMPFILE) ? va_arg(args, mode_t) : 0;
   va_end(args);
   before_open(path, flags);
-  return ((int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open"))(path, flags, mode);
+  char buf[4096];
+  const char *file = opened(path, flags, buf, sizeof(buf));
+  return ((int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open"))(file, flags, mode);
 }
 
 /* The `open` of Rust's standard library, with which `leantar` makes its files. */
@@ -99,5 +124,7 @@ int open64(const char *path, int flags, ...) {
   mode_t mode = flags & (O_CREAT | O_TMPFILE) ? va_arg(args, mode_t) : 0;
   va_end(args);
   before_open(path, flags);
-  return ((int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open64"))(path, flags, mode);
+  char buf[4096];
+  const char *file = opened(path, flags, buf, sizeof(buf));
+  return ((int (*)(const char *, int, ...))dlsym(RTLD_NEXT, "open64"))(file, flags, mode);
 }

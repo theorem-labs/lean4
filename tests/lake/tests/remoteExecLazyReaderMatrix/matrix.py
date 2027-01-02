@@ -236,10 +236,27 @@ def print_trace_diff(name, on, off, sides=('on', 'off')):
         print(f'(b) {name}: {k}: {sides[0]} {json.dumps(a)[:400]}; {sides[1]} {json.dumps(b)[:400]}')
 
 
-def same_trace(path, on_side, off_side):
+def older_record_masked(trace):
+    """The `--no-build` trace TRACE of a module whose read record an older Lake wrote (`--older-reference`), with the
+    one input that hashes that record (`reads: unknown`) and the dependency hash over the inputs set aside: the older
+    Lake made each side's start apart, so each side has a record of its own. Every other input still counts. TRACE as it
+    is where it has no such input or more than one."""
+    inputs = trace.get('inputs')
+    if not isinstance(inputs, list):
+        return trace
+    unknown = [i for i, x in enumerate(inputs) if isinstance(x, list) and x[:1] == ['reads: unknown']]
+    if len(unknown) != 1:
+        return trace
+    inputs = list(inputs)
+    inputs[unknown[0]] = ['reads: unknown', '<the older record>']
+    return dict(trace, inputs=inputs, depHash='<over the inputs>')
+
+
+def same_trace(path, on_side, off_side, older=False):
     """Whether both sides end with the same trace at PATH, a module's (`<module>.trace` or `<module>.trace.nobuild`) or
     the one that `--no-build` left of a native output, but for what two compiles of one source never share. Prints the
-    fields that differ."""
+    fields that differ. OLDER: an older Lake built both starts (`--older-reference`), so a `--no-build` trace is
+    compared by `older_record_masked`."""
     m = re.fullmatch(r'\.lake/build/lib/lean/(.+)\.trace(?:\.nobuild)?', path)
     if not m and not path.endswith('.trace.nobuild'):
         return False
@@ -249,6 +266,9 @@ def same_trace(path, on_side, off_side):
                 for side, x in data)
     except FileNotFoundError:
         return False
+    if older and path.endswith('.trace.nobuild'):
+        a, b = older_record_masked(a), older_record_masked(b)
+        print(f'{path}: the input that hashes the older Lake\'s read record, and the dependency hash, set aside')
     fields = [k for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
     for k in fields:
         print(f'(b) {path}: {k}: on {json.dumps(a.get(k))[:300]}; off {json.dumps(b.get(k))[:300]}')
@@ -401,10 +421,12 @@ def cmd_check_b(on_before, on_after, on_log, off_before, off_after, off_log, rec
     setting off alone is no difference. With `--archive` (`lake pack` or `lake upload` with no setting-off run) the
     archive that the command writes in `.lake` is allowed too. `bookkeeping` counts on neither side. With
     `--check-build` (plain shake, whose check of the default targets is a build) the setting-on run may add as many
-    build records, whose names are random, as the setting-off run. Module traces are compared by `same_trace`, archives
-    by `same_archive`."""
+    build records, whose names are random, as the setting-off run. Module traces are compared by `same_trace` (with
+    `--older-reference`, an F16 `rel` cell whose starts an older Lake built, as `older_record_masked` says), archives by
+    `same_archive`."""
     fails = '--fails' in opts
     archive = '--archive' in opts
+    older = '--older-reference' in opts
     load = lambda p: {} if p == '-' else json.loads(Path(p).read_text())
     on_end, off_end = load(on_after), load(off_after)
     on_start = load(on_before)
@@ -473,7 +495,7 @@ def cmd_check_b(on_before, on_after, on_log, off_before, off_after, off_log, rec
             if 'members' in x and 'members' in y:
                 if x['kind'] == y['kind'] and same_archive(path, on_side, off_side, on_start):
                     continue
-            elif same_mode(x, y, path) and same_trace(path, on_side, off_side):
+            elif same_mode(x, y, path) and same_trace(path, on_side, off_side, older):
                 continue
         if x and not y:
             bad.append(f'on only: {describe(path, x)}')
@@ -1216,7 +1238,9 @@ def archive_trace(trace, side, group, module):
 def f15u_archive(side, relative, group):
     """Verify stable package outputs, then compare only permissible archive metadata variation. As elsewhere, a fetched
     copy and a link to a cache entry are the same file (`member_data`, `same_mode`). The records of `outputs.stamps`,
-    if the archive has it, are apart."""
+    if the archive has it, are apart. `sha256.stamps`, if the archive has it, is left out by that name: each record holds
+    a file's SHA-256 with its stamp (inode and times) in the tree that packed it (`Lake.Usage.FileMemo`), and which files
+    a build read depends on the setting."""
     members, outputs, descrs = {}, {}, {}
     with tarfile.open(side / 'tree' / relative) as archive:
         for member in archive:
@@ -1270,6 +1294,9 @@ def f15u_archive(side, relative, group):
         kind, _, _, stamp = members.pop('outputs.stamps')
         assert kind == '0', 'outputs.stamps must be a regular archive member'
         stamps = output_stamp_records(stamp, outputs, descrs)
+    if 'sha256.stamps' in members:
+        kind = members.pop('sha256.stamps')[0]
+        assert kind == '0', 'sha256.stamps must be a regular archive member'
     for name, (kind, mode, link, data) in members.items():
         snapshots[name] = (kind, mode, link, sha(data))
     return snapshots, hashes, stamps
@@ -1490,6 +1517,21 @@ def f15_selftest():
         rejects(archives_match, 'different stamped source header')
         pack('on', {k: v for k, v in archives['on'].items() if k != 'source.stamps'})
         rejects(archives_match, 'a missing source stamp archive member')
+        # `sha256.stamps` by that name alone: other bytes on each side, or on one side only, still match; a member of
+        # another name with other bytes, or a `sha256.stamps` that is not a regular file, does not
+        pack('on', archives['on'] | {'sha256.stamps': b'LKSTAMP1 the stamps of the tree that packed it, on'})
+        pack('off', archives['off'] | {'sha256.stamps': b'LKSTAMP1 the stamps of the tree that packed it, off'})
+        archives_match()
+        pack('off', archives['off'])
+        archives_match()
+        for name in ('sha1.stamps', 'lib/lean/sha256.stamps', 'sha256.stamps.bak'):
+            pack('on', archives['on'] | {name: b'on'})
+            pack('off', archives['off'] | {name: b'off'})
+            rejects(archives_match, f'other bytes of {name}, which is not the stamp file left out')
+        pack('off', archives['off'])
+        pack('on', archives['on'] | {'sha256.stamps': (tarfile.SYMTYPE, 'source.stamps')})
+        rejects(archives_match, 'a sha256.stamps that is a link')
+        pack('on', archives['on'])
         stamped = {arm: archives[arm] | {'outputs.stamps': output_stamps(measured)} for arm, measured in (('on', 10), ('off', 12))}
         pack('off', stamped['off'])
         pack('on', stamped['on'])
@@ -1541,11 +1583,47 @@ def cmd_final(tree, dest, *modules):
     Path(dest).write_text(json.dumps(facts, sort_keys=True, indent=1))
 
 
+# A build's summary lines with the number of actions that it executed on the build service (`older_lost_reference`)
+EXECUTED = (re.compile(r'(lake: remote: ok; \d+ cached \(\d+ from manifest\), )(\d+)( executed, .*)'),
+            re.compile(r'(lake: usage: )(\d+)( executed, .*)'))
+
+
+def older_lost_reference(ref):
+    """The facts REF of the reference's first build, less what only that build does after an older Lake's start whose
+    T.B is lost at the service (`--older-lost`): it is the first build after the start, so it sends T.B, finds T.B's
+    output lost and runs T.B again (one `T.B` and one `T.B!` more, and one executed action more in each summary line).
+    The cell's command did that before the cell's first build. None where REF does not show exactly that."""
+    runs = list(ref.get('runs') or [])
+    for run in ('T.B', 'T.B!'):
+        if run not in runs:
+            return None
+        runs.remove(run)
+    summary, less = [], 0
+    for line in ref.get('summary') or []:
+        m = next((m for p in EXECUTED if (m := p.fullmatch(line))), None)
+        if m:
+            if int(m.group(2)) < 1:
+                return None
+            line, less = f'{m.group(1)}{int(m.group(2)) - 1}{m.group(3)}', less + 1
+        summary.append(line)
+    return dict(ref, runs=runs, summary=summary) if less == len(EXECUTED) else None
+
+
+def compare_facts(what, a, b, fields):
+    """The lines of (d) for each field (FIELDS, else every field) in which the facts B differ from A's."""
+    return [f'{what} {k}: off {json.dumps(a.get(k))} | on {json.dumps(b.get(k))}'
+            for k in fields or sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+
+
 def cmd_compare(what, ref, got, *fields):
     """(d): the facts or final traces GOT are REF's. `--held-native M`: M's start with the setting on left its object
-    and its shared library at the service, so GOT may fetch those two where REF has them on disk."""
+    and its shared library at the service, so GOT may fetch those two where REF has them on disk. `--older-lost`: the
+    first build of an F16 `rel` cell whose start an older Lake built with T.B lost at the service, against REF less
+    `older_lost_reference`'s runs where REF has them; else against REF itself."""
     a, b = json.loads(Path(ref).read_text()), json.loads(Path(got).read_text())
-    bad = []
+    older_lost = fields[:1] == ('--older-lost',)
+    if older_lost:
+        fields = fields[1:]
     if fields[:1] == ('--held-native',):
         fetched, fields = f'Fetched {fields[1]}', fields[2:]
         extra = b['lines'].count(fetched) - a['lines'].count(fetched)
@@ -1553,9 +1631,11 @@ def cmd_compare(what, ref, got, *fields):
             print(f'{what}: `{fetched}` {extra} times more, of the outputs that the start left at the service')
             for _ in range(extra):
                 b['lines'].remove(fetched)
-    for k in fields or sorted(a.keys() | b.keys()):
-        if a.get(k) != b.get(k):
-            bad.append(f'{what} {k}: off {json.dumps(a.get(k))} | on {json.dumps(b.get(k))}')
+    bad = compare_facts(what, a, b, fields)
+    if bad and older_lost and (less := older_lost_reference(a)) is not None and not compare_facts(what, less, b, fields):
+        print(f'{what}: the reference sent T.B again and ran it (T.B, T.B!, one executed action), as the cell\'s command '
+              'did before this build')
+        bad = []
     for line in bad:
         print(f'(d) {line}')
     sys.exit(1 if bad else 0)
@@ -2020,6 +2100,22 @@ def lazy_start_cell(cell):
     return cell.replace(':rel.', ':rst.')
 
 
+# What `setup-file --no-build` does in an F16 `rel` cell whose start a Lake with older read records built
+# (`--older-reference`): this Lake does not read those records by design, so T.A is out of date; the command stops there
+# and writes T.A's `--no-build` trace, whatever T.B's state at the service
+OLDER_SETUP_NOBUILD = {'exit': 3, 'errors': ['error: target is out-of-date and needs to be rebuilt'],
+                       'writes': ['added .lake/build/lib/lean/T/A.trace.nobuild']}
+
+
+def older_record(cell, want):
+    """The record that holds for CELL after a reference Lake with older read records (`--older-reference`), where WANT
+    is its record at c180a1e4: `OLDER_SETUP_NOBUILD` for `setup-file-nobuild`, WANT for every other command."""
+    assert ':F16:' in cell and ':rel.' in cell, cell
+    if not cell.startswith('setup-file-nobuild:'):
+        return want
+    return {k: v for k, v in want.items() if k not in OLDER_SETUP_NOBUILD} | OLDER_SETUP_NOBUILD
+
+
 def reference_selftest(baseline_file=Path(__file__).with_name('baseline.jsonl')):
     """The control of `--lazy-reference`: each `rel` record has an `rst` record of the same settings, and the two differ
     in exactly the cells named here, where c180a1e4 wrote the Lake cache, or restored T.B from it, after a start of a
@@ -2043,8 +2139,8 @@ def cmd_baseline(cell, baseline_file, status, out, requests, on_before, on_after
     facet, which fetches in one order) also the fetched outputs among the writes, and the requests. `--names TREE`
     (repeated): the trees whose traces name the run's content hashes (`artifact_names`); the record's are named by
     `baseline-names.json` beside BASELINE_FILE. `--lazy-reference`: a Lake with the lazy reader built the start of the
-    F16 `rel` cell CELL, whose record is then `lazy_start_cell`'s. Prints the record line to add when the file has none
-    for CELL."""
+    F16 `rel` cell CELL, whose record is then `lazy_start_cell`'s. `--older-reference`: a Lake with older read records
+    built it, so `older_record` holds. Prints the record line to add when the file has none for CELL."""
     full = '--full' in opts
     names = artifact_names([opts[i + 1] for i, o in enumerate(opts) if o == '--names'])
     text = norm_text(Path(out).read_text(errors='replace'))
@@ -2075,6 +2171,10 @@ def cmd_baseline(cell, baseline_file, status, out, requests, on_before, on_after
         sys.exit(1)
     # A record of both settings has what only the setting on does in `on`; `--off` compares the run with the setting off
     want = {k: v for k, v in want.items() if k != 'on'} | ({} if '--off' in opts else want.get('on', {}))
+    if '--older-reference' in opts and (older := older_record(cell, want)) != want:
+        print('the reference Lake writes older read records, so T.A is out of date: the record is '
+              + json.dumps(older, sort_keys=True))
+        want = older
     got['writes'] = known_changes(want['writes'], got['writes'], start, end)
     if recorded_no_build_outage(cell, want):
         assert not want['writes'] and want['exit'] != 0, (cell, want)
@@ -2122,6 +2222,69 @@ def cmd_baseline(cell, baseline_file, status, out, requests, on_before, on_after
     sys.exit(1 if bad else 0)
 
 
+def older_reference_selftest(baseline_file=Path(__file__).with_name('baseline.jsonl')):
+    """The control of `--older-reference` and `--older-lost`: each reading matches only what an older Lake's start leaves
+    and fails when one more thing differs."""
+    bad = []
+
+    def case(name, got, want):
+        print(f'older control: {name}: {"matches" if want else "does not match"}')
+        if got != want:
+            bad.append(name)
+    # `same_trace` with two `--no-build` traces of T.A that differ in the older record's input and the hash over it
+    trace = {'depHash': '1c5bee4be5f356eb', 'commit': {'build': '7104ec48bb7357406ef009d1dddc0c46', 'segment': 0},
+             'inputs': [['<tree>/T/A.lean', '50db836da1e4d58d'], ['reads: unknown', '30ea2e35dcce660e']]}
+    other = dict(trace, depHash='f213faa46d0c4c20', commit={'build': 'b92181a9492e1314e71311647344504e', 'segment': 0},
+                 inputs=[['<tree>/T/A.lean', '50db836da1e4d58d'], ['reads: unknown', 'ffae39420def1ced']])
+    source = dict(other, inputs=[['<tree>/T/A.lean', '0000000000000001'], ['reads: unknown', 'ffae39420def1ced']])
+    twice = dict(other, inputs=other['inputs'] + [['reads: unknown', '0000000000000002']])
+    with tempfile.TemporaryDirectory() as d:
+        def same(path, on, off, older):
+            for side, t in (('on', on), ('off', off)):
+                p = Path(d) / side / 'tree' / path
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(t))
+            return same_trace(path, Path(d) / 'on', Path(d) / 'off', older)
+        nobuild = '.lake/build/lib/lean/T/A.trace.nobuild'
+        case('the older record alone, --older-reference', same(nobuild, trace, other, True), True)
+        case('the older record alone, without the option', same(nobuild, trace, other, False), False)
+        case('another source too, --older-reference', same(nobuild, trace, source, True), False)
+        case('two records of unknown reads, --older-reference', same(nobuild, trace, twice, True), False)
+        case('the older record in a trace of a build, --older-reference',
+             same('.lake/build/lib/lean/T/A.trace', trace, other, True), False)
+    # `older_lost_reference`: the first build of a cell after an older start with T.B lost, as the red run saw it
+    remote = 'lake: remote: ok; 3 cached (0 from manifest), {} executed, 0 local; other actions: 0 cached, 0 executed, 0 local'
+    usage = 'lake: usage: {} executed, 3 cached, 0 local, 0 kept'
+    ref = {'exit': 0, 'lines': [], 'messages': [], 'runs': ['T.A', 'T.B', 'T.B', 'T.B!', 'T.C'],
+           'summary': [remote.format(1), usage.format(1)]}
+    got = dict(ref, runs=['T.A', 'T.B', 'T.C'], summary=[remote.format(0), usage.format(0)])
+    less = older_lost_reference(ref)
+    case('T.B sent again and run once more', less is not None and not compare_facts('b1', less, got, ()), True)
+    case('the cell ran T.B in its build too', not compare_facts('b1', less, dict(got, summary=[
+        remote.format(1), usage.format(1)]), ()), False)
+    case('one run more of T.C', not compare_facts('b1', less, dict(got, runs=['T.A', 'T.B', 'T.C', 'T.C']), ()), False)
+    case('a reference without T.B!', older_lost_reference(dict(ref, runs=['T.A', 'T.B', 'T.B', 'T.C'])) is not None,
+         False)
+    case('a reference with no executed action',
+         older_lost_reference(dict(ref, summary=[remote.format(0), usage.format(0)])) is not None, False)
+    # `older_record`: every `setup-file-nobuild` `rel` record fails the older Lake's run and `older_record` passes it;
+    # the record of every other `rel` cell stays
+    names = json.loads(Path(baseline_file).with_name('baseline-names.json').read_text())['names']
+    run = dict(OLDER_SETUP_NOBUILD)
+    rels = [r for r in rows(baseline_file) if ':F16:' in r['cell'] and ':rel.' in r['cell']]
+    setup = [r for r in rels if r['cell'].startswith('setup-file-nobuild:')]
+    flat = lambda r: {k: v for k, v in r.items() if k != 'on'} | r.get('on', {})
+    case(f'{len(setup)} setup-file-nobuild records by themselves',
+         any(not baseline_diff(flat(r), run, names) for r in setup) or not setup, False)
+    case(f'{len(setup)} setup-file-nobuild records by older_record',
+         bool(setup) and all(not baseline_diff(older_record(r['cell'], flat(r)), run, names) for r in setup), True)
+    case(f'{len(rels) - len(setup)} records of other commands stay',
+         all(older_record(r['cell'], flat(r)) == flat(r) for r in rels if r not in setup), True)
+    if bad:
+        print(f'older control: (wrong) {bad}')
+        sys.exit(1)
+
+
 def cmd_baseline_selftest():
     """The control of `baseline_diff`: a run whose writes differ from the record only by `host_free`'s names matches it,
     where the record and the run name each content hash by the same module output, or neither names it; one write
@@ -2135,6 +2298,7 @@ def cmd_baseline_selftest():
     f15_selftest()
     known_changes_selftest()
     reference_selftest()
+    older_reference_selftest()
     want = {'exit': 1, 'errors': ['error: build failed'], 'writes': [
         'added .lake/cutoff-x86_64-pc-linux-gnu.tar.gz', 'added cache/artifacts/0123456789abcdef.olean',
         'added cache/artifacts/fedcba9876543210.ilean', 'added cache/outputs/cutoff/0123456789abcdef.json']}
