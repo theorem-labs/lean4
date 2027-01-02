@@ -181,6 +181,33 @@ public def SpecRows.of (c : Contrib) : SpecRows :=
   c.spec.foldl (init := {}) fun s (v, ws, _) =>
     {keys := s.keys.insert ws, views := if s.views.contains v then s.views else s.views.push v}
 
+/-- The name of the instance extension, whose `index` rows (`Contrib.index`) are the paths of a module's instances in
+the instance tree: the hash of the class that the root key names, then the key codes. -/
+public def instanceExtName : Name := `Lean.Meta.instanceExtension
+
+/-- The paths of a record's instances in the instance tree (the `index` rows of `instanceExtName`), by view and by
+their first word, the hash of the class. What the order rule of the instance tree compares of two holders that changed
+places (`Lake.Usage.DeltaPlan.crossed?`). A record that an older compiler wrote holds none. -/
+public structure InstPaths where
+  byView : Array (View × Std.HashMap UInt64 (Std.HashSet (Array UInt64))) := #[]
+  deriving Inhabited
+
+/-- The instance paths of record `c`. -/
+public def InstPaths.of (c : Contrib) : InstPaths := Id.run do
+  let mut out : Array (View × Std.HashMap UInt64 (Std.HashSet (Array UInt64))) := #[]
+  for (v, x, ws, _) in c.index do
+    unless x == instanceExtName do continue
+    let some cls := ws[0]? | continue
+    let i := (out.findIdx? (·.1 == v)).getD out.size
+    if i == out.size then out := out.push (v, {})
+    out := out.modify i fun (v, m) => (v, m.insert cls ((m.getD cls {}).insert ws))
+  return {byView := out}
+
+/-- The paths in view `v` of the instances of the classes whose names hash to `cls`; none where the view holds none. -/
+public def InstPaths.find? (p : InstPaths) (v : View) (cls : UInt64) : Option (Std.HashSet (Array UInt64)) := do
+  let (_, m) ← p.byView.find? (·.1 == v)
+  m[cls]?
+
 /-- What the comparisons of a build that run now hold of records of modules that left a closure, joined it or moved in it
 (`Memo.enterComparison`). -/
 public structure ComparisonRoom where
@@ -262,6 +289,8 @@ public structure Memo where
   /-- The `spec` rows of a record, once per record (`Memo.specRowsOf`); only for the modules that moved in a reader's
   closure, and those they passed. -/
   specRows : IO.Ref (PersistentHashMap String SpecRows)
+  /-- The instance paths of a record, once per record (`Memo.instPathsOf`); for the same modules as `specRows`. -/
+  instPaths : IO.Ref (PersistentHashMap String InstPaths)
   /-- Each toolchain closure module that a decision of the build found to be the admitted toolchain's (`checkClosure`),
   by its record's SHA-256: where its files resolve to and what the manifest lists. A decision whose setup names other
   files for the module checks it again. -/
@@ -296,7 +325,7 @@ public def Memo.new : BaseIO Memo := do
     comparing := ← Std.Mutex.new {}
     runs := ← IO.mkRef {}, stored := ← IO.mkRef {}
     diffs := ← IO.mkRef {}, keySets := ← IO.mkRef {}, unvouchedSets := ← IO.mkRef {}, specRows := ← IO.mkRef {}
-    bound := ← IO.mkRef {}
+    instPaths := ← IO.mkRef {}, bound := ← IO.mkRef {}
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
     decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {} }

@@ -24,11 +24,12 @@ the records of those of both lists, and put the joined ones in: a step moves suc
 gives, or gave, another item under one of the keys the question reads, in the view its selector chooses for that module
 (`Asked.readers`). What is left is the order. Two modules of which neither moved stand as they stood, so the order of
 the holders is the old one unless a holder moved and another holder now stands on its other side (`DeltaPlan.crossed?`).
-One kind says more of such a pair (`pairOrder`): the compile reads the specialization cache by key, the last holder of a
+Two kinds say more of such a pair (`pairOrder`): the compile reads the specialization cache by key, the last holder of a
 key winning, so two holders of its `whole` question that give no `spec` key in common leave what the compile read,
-though not the answer. Any other such question has the answer the compile got. Each search of the compile is one
-question, or several whose data no one array mixes, so that the order between the holders of two questions is never read
-(doc/dev/usage-trace.md, C1; a reader that takes the order of two modules asks it, `moduleOrder`). The questions that
+though not the answer; and it reads the instance tree by path, so two holders of an `inst` question that hold no
+instance at one path do the same. Any other such question has the answer the compile got. Each search of the compile is
+one question, or several whose data no one array mixes, so that the order between the holders of two questions is never
+read (doc/dev/usage-trace.md, C1; a reader that takes the order of two modules asks it, `moduleOrder`). The questions that
 read more than keys have a rule each:
 
 - those that read the closure's list have the answer they had where that answer, made from the old list, is the one made
@@ -491,8 +492,8 @@ def DeltaPlan.touched? (p : DeltaPlan) (k : Question) : Option ChangedItem :=
   (p.changed.getD k.itemKey #[]).find? fun x => x.module.serves k.kind k.selector x.view
 
 /-- The keys under which closure module `cm` gives an item in view `v`, one of `cm.views`: taken once per record and view
-in the build (`Memo.keySets`), by one job, with the record's `spec` rows (`Memo.specRows`). The build does not keep the
-record. -/
+in the build (`Memo.keySets`), by one job, with the record's `spec` rows (`Memo.specRows`) and instance paths
+(`Memo.instPaths`). The build does not keep the record. -/
 def Memo.keysOf (m : Memo) (cm : ClosureModule) (v : View) : ExceptT Reason IO (Std.HashSet Question) := do
   let slot (v : View) := s!"{cm.loaded.sha256.hex}:{itemsKey v cm.isExported}"
   if let some s := (← m.keySets.get).find? (slot v) then return s
@@ -505,6 +506,7 @@ def Memo.keysOf (m : Memo) (cm : ClosureModule) (v : View) : ExceptT Reason IO (
       m.keySets.modify (·.insert (slot w) s)
       if w == v then out := s
     m.specRows.modify (·.insert cm.loaded.sha256.hex (SpecRows.of c))
+    m.instPaths.modify (·.insert cm.loaded.sha256.hex (InstPaths.of c))
     return out
 
 /-- The `spec` rows of closure module `cm`'s record, once per record in the build (`Memo.specRows`): most often from the
@@ -516,6 +518,17 @@ def Memo.specRowsOf (m : Memo) (cm : ClosureModule) : ExceptT Reason IO SpecRows
     if let some s := (← m.specRows.get).find? sha then return s
     let s := SpecRows.of (← m.wholeOnce cm.loaded)
     m.specRows.modify (·.insert sha s)
+    return s
+
+/-- The instance paths of closure module `cm`'s record, once per record in the build (`Memo.instPaths`): most often from
+the pass of `Memo.keysOf` over it. The build does not keep the record. -/
+def Memo.instPathsOf (m : Memo) (cm : ClosureModule) : ExceptT Reason IO InstPaths := do
+  let sha := cm.loaded.sha256.hex
+  if let some s := (← m.instPaths.get).find? sha then return s
+  m.contribLock.atomically (m := ExceptT Reason IO) do
+    if let some s := (← m.instPaths.get).find? sha then return s
+    let s := InstPaths.of (← m.wholeOnce cm.loaded)
+    m.instPaths.modify (·.insert sha s)
     return s
 
 /-- The size of the file of record `l`; 0 where it cannot be had: such a file cannot be read whole either, and that read
@@ -560,6 +573,12 @@ compile read.
   it was, though the answer, their items in order, is another one (`unread`, `OrderRule.specKeys`). The keys are the
   `spec` rows of every view of each record, more than the holder's own view gives. A holder whose own view has no
   `spec` row counts: its record does not name the keys of its entries there.
+- An `inst` question of class `C`: the imported instance tree keeps the instances of each path in the order of their
+  modules, and a reader gets every path it reaches, in an order that the paths alone fix, each path's instances in that
+  order. Two holders that hold no instance of `C` at one path leave every read as it was, though the answer, their
+  items in order, is another one (`unread`, `OrderRule.instPaths`). The paths are the `index` rows of the instance
+  extension in the view that each holder gives its item in, whose first word is `C`'s hash. A holder whose view has no
+  such row counts: an older compiler wrote its record, with no paths.
 A `const` question has no rule, though two holders with one item leave its answer: each read of a constant by name also
 asks which module declares it (`resolve`), whose answer is its first holder, and that moves with the pair.
 A record that cannot be read counts, as any pair did before these rules.
@@ -578,6 +597,15 @@ def pairOrder (memo : Memo) (q : Question) (a b : ClosureModule) : IO PairOrder 
     let (small, large) := if x.keys.size ≤ y.keys.size then (x.keys, y.keys) else (y.keys, x.keys)
     return if small.fold (init := false) (fun shared k => shared || large.contains k) then .counts
       else .unread .specKeys
+  if q.kind == .inst then
+    let some cls := q.names[0]? | return .counts
+    let paths (cm : ClosureModule) : ExceptT Reason IO (Option (Std.HashSet (Array UInt64))) := do
+      let some v := cm.viewFor q.selector | return none
+      return (← memo.instPathsOf cm).find? v (hash cls)
+    let some (x, y) ← both paths | return .counts
+    let (small, large) := if x.size ≤ y.size then (x, y) else (y, x)
+    return if small.fold (init := false) (fun shared k => shared || large.contains k) then .counts
+      else .unread .instPaths
   return .counts
 
 /-- The first moved module that gives an item under one of `keys` and has passed another module that gives one under one

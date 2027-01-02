@@ -1092,9 +1092,9 @@ def randomConflicts (failures : IO.Ref (Array String)) (env : DeltaEnv) (trials 
       wrong {wrong.size}, {missed} of them a conflict that it missed: {wrong.extract 0 4}"
 
 /-- What the comparison does with question `q` when `A` and `C`, which hold `putA` and `putC`, change places around `B`:
-whether `q` moves; whether it goes to the check as reordered by the rule of the specialization cache's keys
-(`PairOrder.unread`, `OrderRule.specKeys`); whether its full answer changed; and what the check finds of it by that rule
-(`Answerer.reorderFault?`, given the places of the entry's list). `putNow` is what `A` holds after the swap. -/
+whether `q` moves; whether it goes to the check as reordered by rule `rule` (`PairOrder.unread`); whether its full answer
+changed; and what the check finds of it by that rule (`Answerer.reorderFault?`, given the places of the entry's list).
+`putNow` is what `A` holds after the swap. -/
 structure Swapped where
   moved : Bool
   reordered : Bool
@@ -1102,7 +1102,7 @@ structure Swapped where
   fault? : Option String
 
 def swapped (env : DeltaEnv) (q : Question) (putA putC : Contrib → Contrib) (plant : DeltaPlant := .none)
-    (putNow : Contrib → Contrib := putA) : IO Swapped := do
+    (putNow : Contrib → Contrib := putA) (rule : OrderRule := .specKeys) : IO Swapped := do
   let (a, b, c) := (record `A, record `B, record `C)
   let was ← closureOf env.store {recs := #[putA a, b, putC c]}
   let now ← closureOf env.store {recs := #[putC c, b, putNow a]}
@@ -1112,11 +1112,11 @@ def swapped (env : DeltaEnv) (q : Question) (putA putC : Contrib → Contrib) (p
   let wasAt : Std.HashMap Name Nat := was.modules.foldl (init := {}) fun m cm => m.insert cm.name m.size
   let (moved, reordered) ← match ← compareClosure env.store env.adm (← stored env.store was) now
       (listOf now) "g" "g" plant (askedOf table) with
-    | .ok (_, .ok (moves, r)) => pure (isMoved moves q, r.rules[q]? == some OrderRule.specKeys)
+    | .ok (_, .ok (moves, r)) => pure (isMoved moves q, r.rules[q]? == some rule)
     | _ => throw <| IO.userError s!"{q.render}: no comparison"
   let recorded := (table[0]?.map (·.2)).getD Digest.absent
   return {moved, reordered, changed := (← answerer.answer q).digest != recorded
-          fault? := ← answerer.reorderFault? q .specKeys recorded wasAt}
+          fault? := ← answerer.reorderFault? q rule recorded wasAt}
 
 /-- The rule that says more of two holders that changed places (`pairOrder`): the twin that it keeps, and the control,
 whose reads are others, which it moves and which the rule "order never counts" (`DeltaPlant.blindMoves`) misses. A
@@ -1159,6 +1159,51 @@ def orderRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := 
   check failures (specCacheExt.toString == named)
     s!"order, the name of the specialization cache's extension as a record gives it: {specCacheExt}"
 
+/-- The rule of the instance tree's paths (`OrderRule.instPaths`): the twin that it keeps, the control with a path in
+common, which it moves and the rule "order never counts" (`DeltaPlant.blindMoves`) misses, a record without paths (an
+older compiler's) beside a new one, rows that do not stand for the class, and the check's own control. -/
+def instPathRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := do
+  let q := ask {kind := .inst, names := #[`C]}
+  -- a holder of instances of `C` at `paths` of the instance tree (each after the hash of `C`, as a compile writes them);
+  -- `n` tells the holders' items apart
+  let rows (ext cls : Name) (paths : Array (Array UInt64)) : Array (View × Name × Array UInt64 × Digest) :=
+    paths.map fun ws => (View.plain, ext, #[hash cls] ++ ws, dig 60)
+  let insts (n : Nat) (paths : Array (Array UInt64)) (r : Contrib) : Contrib :=
+    {r with instances := #[(.plain, `C, dig n)], index := rows instanceExtName `C paths}
+  let s ← swapped env q (insts 1 #[#[1, 2]]) (insts 2 #[#[3, 4]]) (rule := .instPaths)
+  check failures (!s.moved && s.reordered && s.changed && s.fault?.isNone)
+    s!"order, instance paths, twin (no path in common): kept as reordered, answer changed, the check finds the rule's \
+      condition: {repr (s.moved, s.reordered, s.changed, s.fault?)}"
+  let s ← swapped env q (insts 1 #[#[1, 2]]) (insts 2 #[#[1, 2], #[3, 4]]) (rule := .instPaths)
+  check failures (s.moved && !s.reordered && s.changed && s.fault?.isSome)
+    s!"order, instance paths, control (a path in common): moved, and the check finds the shared path: \
+      {repr (s.moved, s.reordered, s.changed, s.fault?)}"
+  let s ← swapped env q (insts 1 #[#[1, 2]]) (insts 2 #[#[1, 2], #[3, 4]]) (plant := .blindMoves) (rule := .instPaths)
+  check failures (!s.moved && s.changed) s!"order, instance paths, control under 'order never counts': kept wrongly: \
+    {repr (s.moved, s.changed)}"
+  -- an older compiler's record, which holds no paths, beside a new one, and two such records: moved as today
+  let s ← swapped env q (insts 1 #[]) (insts 2 #[#[3, 4]]) (rule := .instPaths)
+  check failures (s.moved && !s.reordered && s.fault?.isSome) s!"order, instance paths, an older record beside a new \
+    one: moved, and the check refuses: {repr (s.moved, s.reordered, s.fault?)}"
+  let s ← swapped env q (insts 1 #[]) (insts 2 #[]) (rule := .instPaths)
+  check failures (s.moved && !s.reordered) s!"order, instance paths, two older records: moved: \
+    {repr (s.moved, s.reordered)}"
+  -- rows that do not stand for `C`'s paths: another class's, and another extension's
+  let other (ext cls : Name) (r : Contrib) : Contrib :=
+    {r with instances := #[(.plain, `C, dig 1)], index := rows ext cls #[#[1, 2]]}
+  let s ← swapped env q (other instanceExtName `D) (insts 2 #[#[3, 4]]) (rule := .instPaths)
+  check failures (s.moved && s.fault?.isSome) s!"order, instance paths, a holder with paths of another class only: \
+    moved, and the check refuses: {repr (s.moved, s.fault?)}"
+  let s ← swapped env q (other `ext `C) (insts 2 #[#[3, 4]]) (rule := .instPaths)
+  check failures (s.moved && s.fault?.isSome) s!"order, instance paths, a holder with another extension's rows only: \
+    moved, and the check refuses: {repr (s.moved, s.fault?)}"
+  -- the check's own control: the entry's order holds another item of `A` than today's record gives
+  let s ← swapped env q (insts 1 #[#[1, 2]]) (insts 2 #[#[3, 4]]) (putNow := insts 5 #[#[1, 2]]) (rule := .instPaths)
+  check failures (s.moved && s.fault?.isSome) s!"order, instance paths, an item that changed too: moved, and the check \
+    finds more than the order changed: {repr (s.moved, s.fault?)}"
+  check failures (instanceExtName.toString == "Lean.Meta.instanceExtension")
+    s!"order, the name of the instance extension as a record gives it: {instanceExtName}"
+
 def main : IO UInt32 := do
   let failures ← IO.mkRef #[]
   IO.FS.withTempDir fun dir => do
@@ -1177,6 +1222,7 @@ def main : IO UInt32 := do
     largeChanges failures env.adm dir
     headerHits failures env.adm dir
     orderRules failures env
+    instPathRules failures env
     readersOf failures
     unvouched failures dir
     lists failures store

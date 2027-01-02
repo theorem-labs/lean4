@@ -537,11 +537,15 @@ public inductive OrderRule where
   /-- The `whole` question of the specialization cache (`specCacheExt`): the two holders give no `spec` key in common,
   in any view of their records, and the view that each gives its item in holds a `spec` row. -/
   | specKeys
+  /-- An `inst` question of class `C`: the two holders hold no instance of `C` at one path of the instance tree, and
+  the view that each gives its item in holds a path of `C` (`InstPaths`). -/
+  | instPaths
   deriving BEq, Repr
 
 /-- The rule's name, for people. -/
 public def OrderRule.label : OrderRule → String
   | .specKeys => "specKeys"
+  | .instPaths => "instPaths"
 
 /-- Why rule `rule` does not hold for `pairs`, holders of `q`'s key in this closure that changed places, each in today's
 order; `none` where it holds for every pair. From the whole records of this closure alone. -/
@@ -551,24 +555,35 @@ def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (p
   | .specKeys =>
     unless q.kind == .whole && q.names == #[specCacheExt] do
       return some "the rule of the `spec` keys is for the `whole` question of the specialization cache alone"
-    -- a holder's `spec` keys, where the view it gives its item in holds a `spec` row; once per holder
-    let keysOf (m : Name) : Option (Std.HashSet (Array UInt64)) := do
-      let cm ← a.closure.find? m
-      let v ← cm.viewFor q.selector
-      let rows := SpecRows.of (← a.record? m)
+  | .instPaths =>
+    unless q.kind == .inst && q.names.size == 1 do
+      return some "the rule of the instance paths is for the `inst` question of one class alone"
+  let cls := q.names[0]?.getD .anonymous
+  -- what the rule compares of a holder, where the view it gives its item in holds it, and what that is called
+  let setOf (m : Name) : Option (Std.HashSet (Array UInt64)) := do
+    let cm ← a.closure.find? m
+    let v ← cm.viewFor q.selector
+    let c ← a.record? m
+    match rule with
+    | .specKeys =>
+      let rows := SpecRows.of c
       guard (rows.views.contains v)
       return rows.keys
-    let mut known : Std.HashMap Name (Option (Std.HashSet (Array UInt64))) := {}
-    for (m, n) in pairs do
-      for x in [m, n] do
-        unless known.contains x do known := known.insert x (keysOf x)
-      let (some (some x), some (some y)) := (known[m]?, known[n]?)
-        | return some s!"{m} and {n} changed places, and the view that one of them gives its item in holds no `spec` \
-            row"
-      let (small, large) := if x.size ≤ y.size then (x, y) else (y, x)
-      if small.fold (init := false) fun shared k => shared || large.contains k then
-        return some s!"{m} and {n} changed places and give one `spec` key"
-    return none
+    | .instPaths => (InstPaths.of c).find? v (hash cls)
+  let what := match rule with
+    | .specKeys => "`spec` key"
+    | .instPaths => s!"path of {cls}'s instances"
+  -- once per holder
+  let mut known : Std.HashMap Name (Option (Std.HashSet (Array UInt64))) := {}
+  for (m, n) in pairs do
+    for x in [m, n] do
+      unless known.contains x do known := known.insert x (setOf x)
+    let (some (some x), some (some y)) := (known[m]?, known[n]?)
+      | return some s!"{m} and {n} changed places, and the view that one of them gives its item in holds no {what}"
+    let (small, large) := if x.size ≤ y.size then (x, y) else (y, x)
+    if small.fold (init := false) fun shared k => shared || large.contains k then
+      return some s!"{m} and {n} changed places and give one {what}"
+  return none
 
 /--
 Why the recorded answer `d` to `q` does not hold for the compile over this closure, where the comparison found that
