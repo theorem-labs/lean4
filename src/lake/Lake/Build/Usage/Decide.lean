@@ -1017,7 +1017,11 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
     -- did change. The other direction is no fault: a question can read a key that changed and have the same answer, and
     -- the module compiles where a full answer would have kept it. A question whose holders changed places where its
     -- rule says that the compile's reads are as they were has another answer: the check takes its rule's condition from
-    -- the whole records instead (`Answerer.reorderFault?`).
+    -- the whole records instead (`Answerer.reorderFault?`). That condition is the rule's own, so the check finds a rule
+    -- used where its condition fails, and never a condition that is too weak: only a compile of the module finds that.
+    -- One case has a check of its own, for every `inst` question that the comparison takes as unchanged, with a rule or
+    -- without: a module with an instance at the root `*` that joined, or two such modules that changed places
+    -- (`Answerer.rootMoved?`), which no answer and no pair of holders shows.
     let answerer? ← if plans.isEmpty then pure none else some <$> orStop answererOf
     for (cand, moves, reordered) in plans do
       let (some answerer, some trace) := (answerer?, cand.trace?) | continue

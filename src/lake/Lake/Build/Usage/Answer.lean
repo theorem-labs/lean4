@@ -527,7 +527,8 @@ public def Answerer.answer (a : Answerer) (q : Question) : BaseIO Answer := do
 
 /-- A rule by which the comparison of a decision passes over two holders of a question's key that changed places, where
 the question's answer is another one and what the compile read is as it was (`Lake.Usage.PairOrder.unread`). The check
-of a decision takes each rule's condition from the whole records (`Answerer.reorderFault?`). -/
+of a decision takes each rule's condition from the whole records (`Answerer.reorderFault?`): it finds a rule used where
+its condition fails, not a condition that is too weak. -/
 public inductive OrderRule where
   /-- An `inst` question of class `C`: the two holders hold no instance of `C` at one path of the instance tree, the
   view that each gives its item in holds a path of `C`, and neither view holds an instance whose root key names no
