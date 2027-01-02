@@ -37,7 +37,8 @@ The map and the modules already reached are keyed by `key`, which tells apart wh
 module of a name and a library of a name, and an import of that name can give the other package's module; each of the
 two then has its own imports in the map.
 -/
-public def localImports [Monad m] [BEq κ] [Hashable κ] (roots : Array α) (key : α → κ) (start : α → m β)
+public def localImports {α κ β : Type u} {m : Type u → Type v} [Monad m] [BEq κ] [Hashable κ] (roots : Array α)
+    (key : α → κ) (start : α → m β)
     (await : β → m (Option (Array α))) (inLib : α → Bool) : m (Std.HashMap κ (Option (Array α))) := do
   let mut seen : Std.HashSet κ := {}
   let mut level : Array α := #[]
@@ -75,7 +76,8 @@ what they gave, without waiting. The imports of each module that the walk reache
 the walk reaches follows its own imports (those of its `key`), as in a walk that awaited each module in turn. Where the
 `BEq` of `α` takes two modules of different keys as one, the walk reads the imports of both and reaches the first.
 -/
-public partial def localModules [Monad m] [BEq α] [Hashable α] [BEq κ] [Hashable κ] (roots : Array α) (key : α → κ)
+public partial def localModules {α κ β : Type u} {m : Type u → Type v} [Monad m] [BEq α] [Hashable α] [BEq κ]
+    [Hashable κ] (roots : Array α) (key : α → κ)
     (start : α → m β) (await : β → m (Option (Array α))) (inLib : α → Bool) : m (Array α × Bool) := do
   let graph ← localImports roots key start await inLib
   let mut st : Std.HashSet α × Array α × Bool := ({}, #[], false)
