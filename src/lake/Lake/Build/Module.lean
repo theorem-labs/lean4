@@ -5640,6 +5640,8 @@ def Module.noteGatherStop (mod : Module) (presetup : ModulePreSetup) (now : Buil
   let stop ← mod.gatherStop presetup now
   g.stops.modify (·.push stop)
 
+-- stage 0's compiler needs more than the default heartbeats for this definition; no effect at run time
+set_option maxHeartbeats 400000 in
 /--
 Compiles the module. `setup?` is its `ModuleSetup` if the caller already computed it; otherwise it is computed here.
 
