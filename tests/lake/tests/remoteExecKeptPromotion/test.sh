@@ -8,8 +8,8 @@ source ../remoteExec/usage-keep.sh
 # service records beside them (`<store>/service/`), so a kept module has no service record. Both machines build at one
 # path, as two pods of one job do, and fetch every output (`LAKE_REMOTE_EXEC_LAZY=0`).
 export LAKE_REMOTE_EXEC_LAZY=0
-# `CASES` names the cases to run (all by default): `window` (1), `cut` (2) and `promoted` (3), below.
-: "${CASES=window cut promoted}"
+# `CASES` names the cases to run (all by default): `window` (1), `cut` (2), `promoted` (3) and `failed` (4), below.
+: "${CASES=window cut promoted failed}"
 want() { case " $CASES " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
 # second_store NAME: LAKE_CACHE_DIR becomes `$W/NAME`, with a copy of the store of the current one and nothing else of
@@ -154,4 +154,55 @@ window rec "$W/rtree" "$W/r-fill-P.olean" promoted
 test_cmd usage_kept "$(decisions rec)" T.I
 test_exp "$(targets_run rec T.P)" = 1
 test_cmd cmp "$W/r-fill-P.olean" "$W/rtree/$OUT/P.olean"
+fi
+
+# 4. A promotion whose second fetch fails. `T.P`'s object file's request promotes it, as in case 3, and the promotion
+# fetches `T.P`'s `.olean` and then its `.ilean`, whose fetch never ends (`FAKE_DOWNLOAD_TIMEOUT_DIGEST`). The build fails,
+# and no output of `T.P` stays: neither the new `.olean` nor an old file beside it, so that no mix of old and new files is
+# ever taken as the module's. The next build makes `T.P` again, with the fill's bytes. Each part is printed as `gone`,
+# `old` (the inode it had before the build) or `new`.
+if want failed; then
+export FAKE_CAS="$W/f-cas" LAKE_CACHE_DIR="$W/f-cache"
+make_window "$W/ftree"
+remote_build f-fill "$W/ftree" T.I
+lib="$W/ftree/$OUT"
+parts=("$lib/P.olean" "$lib/P.ilean" "$W/ftree/.lake/build/ir/T/P.c" "$lib/P.qcontrib")
+inodes=()
+for f in "${parts[@]}"; do
+  test_exp -f "$f"
+  cp "$f" "$W/f-fill-${f##*/}"
+  inodes+=("$(stat -c %i "$f")")
+done
+part_states() {
+  local i out=()
+  for i in "${!parts[@]}"; do
+    if [ ! -e "${parts[$i]}" ]; then out+=("${parts[$i]##*/} gone")
+    elif [ "$(stat -c %i "${parts[$i]}")" = "${inodes[$i]}" ]; then out+=("${parts[$i]##*/} old")
+    else out+=("${parts[$i]##*/} new"); fi
+  done
+  local IFS=,
+  echo "${out[*]}"
+}
+digest_of() { echo "$(sha256sum "$1" | cut -d' ' -f1)/$(stat -c %s "$1")"; }
+olean_digest=$(digest_of "$lib/P.olean") ilean_digest=$(digest_of "$lib/P.ilean")
+unrecorded "$W/ftree" T.P
+status=0
+FAKE_DOWNLOAD_TIMEOUT_DIGEST="$ilean_digest" remote_build failed "$W/ftree" -v T.P:c.o || status=$?
+test_exp "$status" != 0
+# The build's requests are read: the promotion ran, fetched the `.olean`, and then failed to fetch the `.ilean`
+test_cmd "$PYTHON" - "$W/failed.requests" "$olean_digest" "$ilean_digest" <<'PY'
+import json, sys
+rows = list(map(json.loads, open(sys.argv[1])))
+assert any(r.get('method') == 'run' and r['params'].get('target') == 'T.P' for r in rows), "no promotion of T.P ran"
+got = [r for r in rows if r.get('answer') == 'download' and r.get('digest') == sys.argv[2] and 'result' in r]
+failed = [r for r in rows if r.get('answer') == 'download' and r.get('digest') == sys.argv[3] and 'error' in r]
+assert got and failed, f"{len(got)} fetches of the .olean, {len(failed)} failed fetches of the .ilean"
+print(f"the promotion fetched the .olean, then {len(failed)} fetches of the .ilean failed")
+PY
+echo "T.P after the failed promotion: $(part_states)"
+test_exp "$(part_states)" = "P.olean gone,P.ilean gone,P.c gone,P.qcontrib gone"
+test_exp ! -e "$lib/P.trace"
+remote_build again "$W/ftree" T.I
+echo "T.P in the next build: $(usage_decision "$(decisions again)" T.P verdict 2>/dev/null || echo none)"
+for f in "${parts[@]}"; do test_cmd cmp "$W/f-fill-${f##*/}" "$f"; done
 fi
