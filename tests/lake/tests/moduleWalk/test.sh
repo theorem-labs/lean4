@@ -28,4 +28,13 @@ test_err "BadLib: some modules have bad imports or could not be read" query BadL
 # The import cycle is the build's error, as before.
 test_err "build cycle detected" build Lib
 
+# Two packages, each with a library `Lib` and a module `Lib.Shared` (`pkgs`). The root package's library has every
+# module under `Lib`, so an import of `Lib.Shared` in the dependency's library gives the root package's module, whose
+# imports are not those of the dependency's `Lib.Shared`, a root of that library. The walk of the dependency's library
+# follows the imports of the module that the import gave, as the walk that awaited each module did: keyed by the name
+# alone, it followed those of the dependency's `Lib.Shared` and gave `Lib.DepOnly` in place of `Lib.RootOnly`.
+(cd pkgs && "$LAKE" query @dep/Lib:modules) > pkgs.out
+cat pkgs.out
+test_exp "$(tr '\n' ' ' < pkgs.out)" = "Lib.RootOnly Lib.Shared Lib.Top "
+
 ./clean.sh

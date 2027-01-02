@@ -1,0 +1,9 @@
+name = "main"
+
+[[require]]
+name = "dep"
+path = "dep"
+
+# its root `Lib` makes every module under `Lib` one of its modules
+[[lean_lib]]
+name = "Lib"

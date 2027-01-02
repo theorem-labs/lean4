@@ -8,7 +8,8 @@ awaited each module's imports before it started the reads of their imports, on r
 modules outside the library, modules whose imports cannot be read, imports of missing modules and repeated roots. For
 each graph: the same modules in the same order, the same flag for unreadable imports, the imports of the same modules
 read, each once, and the walk waits once for each level of the graph (a run of starts, then a run of awaits), not once
-for each module. Prints `ok N` after N graphs, or the first difference and exits with 1.
+for each module. Also two packages with a module of the same name (`Item`): the same modules, each with its package,
+in the same order. Prints `ok N` after N graphs, or the first difference and exits with 1.
 -/
 
 /-- The walk that `localModules` replaced, as it was. -/
@@ -126,8 +127,42 @@ def oldWalk (g : Graph) : (Array Nat × Bool) × Array Call :=
     (fun i => modify (·.push (.start i))) g.isInLib).run #[]
 
 def newWalk (g : Graph) : (Array Nat × Bool) × Array Call :=
-  Id.run <| (localModules (m := LogM) g.roots (fun i => do modify (·.push (.start i)); return i)
+  Id.run <| (localModules (m := LogM) g.roots id (fun i => do modify (·.push (.start i)); return i)
     (fun i => do modify (·.push (.await i)); return g.importsOf i) g.isInLib).run #[]
+
+/-- A module of a package: its `BEq` and `Hashable` take its name alone, as those of `Lake.Module` do, and its key takes
+its package too (`Lake.Module.key`). -/
+structure Item where
+  pkg : Nat
+  name : Nat
+
+instance : BEq Item where beq a b := a.name == b.name
+instance : Hashable Item where hash a := hash a.name
+
+def Item.key (i : Item) : Nat × Nat := (i.pkg, i.name)
+
+/-- Packages 0 and 1 each have a module 1. The roots are modules 0 and 1 of package 0. Module 0 imports module 1 of
+package 1 (an import of a name gives the first package that has it), and the two modules 1 import different modules. -/
+def twoPackageRoots : Array Item := #[⟨0, 0⟩, ⟨0, 1⟩]
+
+def twoPackageImports (i : Item) : Option (Array Item) :=
+  match i.pkg, i.name with
+  | 0, 0 => some #[⟨1, 1⟩]
+  | 0, 1 => some #[⟨0, 2⟩]
+  | 1, 1 => some #[⟨1, 3⟩]
+  | _, _ => some #[]
+
+/-- The modules (by package and name) and the flag of the walk that awaited each module, on the two packages. -/
+def twoPackagesOld : Array (Nat × Nat) × Bool :=
+  let (mods, err) := Id.run <| awaitEach (m := Id) twoPackageRoots (fun i => pure (twoPackageImports i))
+    (fun _ => pure ()) (fun _ => true)
+  (mods.map Item.key, err)
+
+/-- The modules (by package and name) and the flag of the walk, its imports keyed by `key`, on the two packages. -/
+def twoPackagesWalk [BEq κ] [Hashable κ] (key : Item → κ) : Array (Nat × Nat) × Bool :=
+  let (mods, err) := Id.run <| localModules (m := Id) twoPackageRoots key (fun i => pure i)
+    (fun i => pure (twoPackageImports i)) (fun _ => true)
+  (mods.map Item.key, err)
 
 def awaited (calls : Array Call) : Array Nat :=
   calls.filterMap fun | .await i => some i | _ => none
@@ -190,6 +225,21 @@ def main : IO UInt32 := do
   let newRuns := awaitRuns (newWalk tree).2
   unless oldRuns == 12 && newRuns == 3 do
     IO.println s!"the tree: awaiting each waits {oldRuns} times, the walk {newRuns} times (want 12 and 3)"
+    return 1
+  -- two packages with a module of the same name: the walk, its imports keyed by package and name, gives the modules of
+  -- the walk that awaited each module; the control, keyed by the name alone, follows the imports of the other
+  -- package's module
+  let want : Array (Nat × Nat) × Bool := (#[(1, 3), (1, 1), (0, 0)], false)
+  unless twoPackagesOld == want do
+    IO.println s!"two packages: awaiting each gives {twoPackagesOld}, want {want}"
+    return 1
+  unless twoPackagesWalk Item.key == want do
+    IO.println s!"two packages: the walk gives {twoPackagesWalk Item.key}, awaiting each gives {want}"
+    return 1
+  let byName : Array (Nat × Nat) × Bool := (#[(0, 2), (1, 1), (0, 0)], false)
+  unless twoPackagesWalk (fun i => i.name) == byName do
+    IO.println s!"two packages, the control: the walk keyed by the name gives {twoPackagesWalk (fun i => i.name)}, \
+      want {byName}"
     return 1
   let mut r : Rng := {s := 20270102}
   let mut graphs := fixed
