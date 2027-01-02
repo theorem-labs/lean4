@@ -60,7 +60,11 @@ window() {
   else
     echo "T.P goes by path: its object file's request ran with no promotion"
   fi
-  test_cmd_fails usage_decision "$(decisions "$label")" T.I verdict
+  # No decision of `T.I` yet (quiet: a summary of a failed run shows its first error line, which is not this one)
+  if usage_decision "$(decisions "$label")" T.I verdict > /dev/null 2>&1; then
+    echo "T.I decided before T.Q was let go, so the window was not open" >&2
+    exit 1
+  fi
   touch "$hold/T.Q.go"
   test_cmd await_marker "$pid" "$label" usage_decision "$(decisions "$label")" T.I verdict
   touch "$gate.release"
@@ -90,8 +94,8 @@ fi
 # 2. A keep whose action's key changed below it, the case the cutoff is for. `T.Z` gets a definition that `T.P` does not
 # read, so `T.P` is kept, while its action on the service now has another key. `T.J`, edited, compiles on the service and
 # takes `T.P`. `T.P` goes by path, and the service runs no action of it (a promotion ran its compile again and replaced
-# the kept files). The service lost the parts of `T.P` that a compile of an importer takes (`importArtExts`), so `T.J`'s
-# request uploads them.
+# the kept files). The service lost the parts of `T.P` that a compile of an importer takes (`importArtExts`), and `T.J`'s
+# request gives them by path (the client uploads a file that the service lacks), not by digest alone.
 make_cut() {
   make_pkg "$1"
   printf 'def z : Nat := 1\n%s' "${2:-}" > "$1/T/Z.lean"
@@ -105,10 +109,10 @@ remote_build cut-fill "$W/ctree" T.J
 test_cmd entry_binds "$(usage_store)" "$W/ctree" T.P
 mv "$W/ctree" "$W/cut-fill"
 second_store cut-cache
-lost=()
+lost=() names=()
 for f in "$W/cut-fill/$OUT"/P.*; do
   case $f in *.olean|*.olean.server|*.olean.private|*.ir|*.ir.sig) ;; *) continue ;; esac
-  lost+=("$(sha256sum "$f" | cut -d' ' -f1)")
+  lost+=("$(sha256sum "$f" | cut -d' ' -f1)") names+=("${f##*/}")
   test_cmd rm "$FAKE_CAS/${lost[-1]}"
 done
 test_exp "${#lost[@]}" -gt 0
@@ -122,7 +126,16 @@ echo "runs of T.P: $(targets_run cut T.P)"
 test_exp "$(targets_run cut T.P)" = 0
 test_cmd cmp "$W/cut-fill/$OUT/P.olean" "$W/ctree/$OUT/P.olean"
 test_cmd cmp "$W/cut-fill/$OUT/P.qcontrib" "$W/ctree/$OUT/P.qcontrib"
-for h in "${lost[@]}"; do test_exp -f "$FAKE_CAS/$h"; done
+test_cmd "$PYTHON" - "$W/cut.requests" "${names[@]}" <<'PY'
+import json, sys
+runs = [r['params'] for r in map(json.loads, open(sys.argv[1]))
+        if r.get('method') == 'run' and r['params'].get('target') == 'T.J']
+assert len(runs) == 1, f"{len(runs)} requests of T.J"
+for name in sys.argv[2:]:
+    rows = [i for i in runs[0]['inputs'] if i['rel'].startswith('lib/') and i['rel'].endswith('/T/' + name)]
+    assert len(rows) == 1 and rows[0].get('path'), f"T.J's request gives {name} as {rows}, not by path"
+    print(f"T.J's request gives {name} by path: {rows[0]['path']}")
+PY
 fi
 
 # 3. The window of case 1 where the provider is promoted for want of a record, with no keep: `T.P` compiled on the
