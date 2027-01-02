@@ -622,11 +622,12 @@ def runFrontend
         -- `--incr-load` snapshot gives ran their interpreter, their `addDecl` calls and their refused reads in the
         -- process that saved it, so the seal inputs miss them (LINUX-2693)
         let sealInputs := (← sealInputsEnabled) && (← usageGuardsRequested)
+        let index ← if records then ModuleUsage.indexRowsAt exports else pure fun _ => #[]
         let contrib? := if records then
             some <| ModuleUsage.Contrib.ofEnvironment written {
               isPrelude := !snap.stx[1].isNone, writeIR
               recorded := heapUsable && heapFailure == 0 && sealInputs && incrLoadFileName?.isNone
-              searches := ModuleUsage.mapSearchesAt exports }
+              searches := ModuleUsage.mapSearchesAt exports, index }
           else none
         let written := contrib?.elim written (ModuleUsage.setModuleDigests written ·)
         -- An extension whose state is another object by now is exported again, and the record, which describes the first

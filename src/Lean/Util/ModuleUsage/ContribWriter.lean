@@ -14,6 +14,7 @@ import Lean.Compiler.InitAttr
 import all Lean.Compiler.MetaAttr  -- for `metaExt`, whose entries mark a toolchain module's `meta` declarations
 import all Lean.Compiler.LCNF.Specialize  -- for `specCacheExt`'s name
 import Lean.ConstTrie
+import Lean.Util.ModuleUsage.TreeRegistry
 public section
 
 /-!
@@ -89,6 +90,40 @@ def initRows (entries : Array (Name × Name)) (digestAt : Name → Option Digest
   (entries.qsort (Name.quickLt ·.1 ·.1)).map fun (n, f) =>
     (n, f, (digestAt n).getD .absent, (digestAt f).getD .absent, isMeta n)
 
+/-- The `index` rows of one view's entries (`entriesOf`, by extension): for each extension that `paths` gives its
+entries' paths (`indexedEntryPaths`), each path with the digest of the entries on it, in their order in the view's
+array. Sorted by extension (`Name.quickLt`), then path, the order a record keeps them in. -/
+private def indexRows (paths : Std.HashMap Name (EnvExtensionEntry → Array (Array UInt64)))
+    (entriesOf : Name → Array EnvExtensionEntry) : Array (Name × Array UInt64 × Digest) := Id.run do
+  let mut keys : Array (Name × Array UInt64) := #[]
+  let mut values : Array NonScalar := #[]
+  for (ext, pathsOf) in paths do
+    let entries := entriesOf ext
+    if entries.isEmpty then continue
+    let mut slot : Std.HashMap (Array UInt64) Nat := {}
+    let mut groups : Array (Array EnvExtensionEntry) := #[]
+    let mut words : Array (Array UInt64) := #[]
+    for e in entries do
+      for w in pathsOf e do
+        match slot[w]? with
+        | some i => groups := groups.modify i (·.push e)
+        | none =>
+          slot := slot.insert w groups.size
+          groups := groups.push #[e]
+          words := words.push w
+    for i in [0:groups.size] do
+      keys := keys.push (ext, words[i]!)
+      values := values.push (nonScalar groups[i]!)
+  let digests := objDigests values
+  let rows := keys.mapIdx fun i (x, w) => (x, w, digests[i]!.getD unvouchedDigest)
+  return rows.qsort fun a b => Name.quickLt a.1 b.1 || (a.1 == b.1 && cmpArrays compare a.2.1 b.2.1 == .lt)
+
+/-- The `index` rows of the module's entries at each level (`exports`, as `collectExports` gives them; `indexRows`). -/
+private def indexRowsAt (exports : Array ExtExport) : BaseIO (OLeanLevel → Array (Name × Array UInt64 × Digest)) := do
+  let paths ← indexedEntryPaths
+  let byName : Std.HashMap Name ExtExport := exports.foldl (fun m x => m.insert x.ext.name x) {}
+  return fun level => indexRows paths fun e => (byName[e]?.map (·.entries.get level)).getD #[]
+
 /-- What `Contrib.ofEnvironment` takes beside the environment. -/
 structure ContribInputs where
   /-- Whether the module's header says `prelude`. -/
@@ -102,6 +137,8 @@ structure ContribInputs where
   recorded : Bool := false
   /-- What searches of the module's sorted maps return at a level (`mapSearchesAt`). -/
   searches : OLeanLevel → MapSearches := fun _ => {}
+  /-- The `index` rows of the module's entries at a level (`indexRows`). -/
+  index : OLeanLevel → Array (Name × Array UInt64 × Digest) := fun _ => #[]
 
 /-- The `Selected` of the `entries` row of `ext` and `decl`, with `maps` the extensions whose searches `s` answers. -/
 private def MapSearches.selected (s : MapSearches) (maps : NameSet) (ext decl : Name) : Selected :=
@@ -170,6 +207,7 @@ private structure ViewData where
   specKeys : Array (Digest × Name)
   inits : Array (Name × Name)
   searches : MapSearches
+  index : Array (Name × Array UInt64 × Digest)
 
 /-- The rows of data view `d`. -/
 private def viewRows (env : Environment) (d : ViewData) (namespaces : Array Name) : Contrib := Id.run do
@@ -184,6 +222,7 @@ private def viewRows (env : Environment) (d : ViewData) (namespaces : Array Name
     arrays := d.searches.arrays.map fun (x, b) => (v, x, b)
     scopedEntries := d.reads.extScopes.map fun (x, y, h) => (v, x, y, h)
     modEntries := d.reads.extMods.map fun (x, h) => (v, x, h)
+    index := d.index.map fun (x, w, h) => (v, x, w, h)
     instances := (d.reads.extInsts.qsort nameDigestLt).map fun (x, h) => (v, x, h)
     spec := (d.specKeys.map fun (k, n) => (v, #[k.hi, k.lo], Answer.specItem n))
       |>.qsort fun a b => cmpArrays compare a.2.1 b.2.1 == .lt
@@ -243,7 +282,8 @@ private def Contrib.ofEnvironment (env : Environment) (inputs : ContribInputs) :
     (env.setExporting false).toKernelEnv.constants.foldStage2 (fun m n c => m.insert n c) {}
   let priv : ViewData := {
     view := if env.header.isModule then .private else .plain, own, provides, find? := (kernel[·]?), reads, record
-    specKeys := ownSpecKeys env, inits := ownInits env .private, searches := inputs.searches .private }
+    specKeys := ownSpecKeys env, inits := ownInits env .private, searches := inputs.searches .private
+    index := inputs.index .private }
   let mut datas := #[priv]
   if env.header.isModule then
     let some (ownE, _) := st.localExported? | return header
@@ -251,7 +291,8 @@ private def Contrib.ofEnvironment (env : Environment) (inputs : ContribInputs) :
     let pub := env.setExporting true
     let exported : ViewData := {
       view := .exported, own := ownE, provides := pE, find? := fun n => pub.find? n, reads := rE, record := tE
-      specKeys := exportedSpecKeys env, inits := ownInits env .exported, searches := inputs.searches .exported }
+      specKeys := exportedSpecKeys env, inits := ownInits env .exported, searches := inputs.searches .exported
+      index := inputs.index .exported }
     datas := #[exported, priv]
   let namespaces := localNamespaces env
   let parts := datas.map (viewRows env · namespaces) ++
@@ -266,6 +307,7 @@ private def Contrib.ofEnvironment (env : Environment) (inputs : ContribInputs) :
     arrays := parts.foldl (· ++ ·.arrays) #[]
     scopedEntries := parts.foldl (· ++ ·.scopedEntries) #[]
     modEntries := parts.foldl (· ++ ·.modEntries) #[]
+    index := parts.foldl (· ++ ·.index) #[]
     instances := parts.foldl (· ++ ·.instances) #[]
     spec := parts.foldl (· ++ ·.spec) #[]
     whole := parts.foldl (· ++ ·.whole) #[]
@@ -520,9 +562,11 @@ private def ownRows (d : OwnData) (extNames : Array Name) : Contrib := Id.run do
 /-- The `reconstructed` contribution record of a toolchain module (C3 step 4) from its views' data (`OwnData`, in any
 order) and the header Lean's parser gives its source (`isModule`, `isPrelude`, `imports`): every row from the shared
 item functions, no `byCommand`, no seal names, and no output binding (`Contrib.rebind`); `extNames` are the extensions
-its parts hold entries of. -/
+its parts hold entries of, `paths` the entry paths of the indexed extensions (`indexedEntryPaths`), which give the
+`index` rows of each view but the IR's, as a compile gives them (`indexRows`). -/
 private def Contrib.ofOwnData (module : Name) (isModule isPrelude : Bool) (imports : Array Import)
-    (views : Array OwnData) (extNames : Array Name) : Contrib := Id.run do
+    (views : Array OwnData) (extNames : Array Name)
+    (paths : Std.HashMap Name (EnvExtensionEntry → Array (Array UInt64))) : Contrib := Id.run do
   let views := views.qsort (·.view.tag < ·.view.tag)
   let parts := views.map (ownRows · extNames)
   let c : Contrib := {
@@ -537,6 +581,8 @@ private def Contrib.ofOwnData (module : Name) (isModule isPrelude : Bool) (impor
     arrays := parts.foldl (· ++ ·.arrays) #[]
     scopedEntries := parts.foldl (· ++ ·.scopedEntries) #[]
     modEntries := parts.foldl (· ++ ·.modEntries) #[]
+    index := views.foldl (init := #[]) fun rows d =>
+      if d.view == .ir then rows else rows ++ (indexRows paths d.entriesOf).map fun (x, w, h) => (d.view, x, w, h)
     instances := parts.foldl (· ++ ·.instances) #[]
     spec := parts.foldl (· ++ ·.spec) #[]
     whole := parts.foldl (· ++ ·.whole) #[]

@@ -1311,6 +1311,7 @@ private def reconstructedOf (exts : NameMap ExtInfo) (module : Name) (source bas
     views := #[OwnData.ofModuleData module .plain main ext?]
   let extNames := (parts ++ irParts).foldl (fun acc (d, _) => acc ++ d.entries.map (·.1)) #[]
   let c := Contrib.ofOwnData module header.isModule (!stx.raw[1].isNone) header.imports views extNames
+    (← indexedEntryPaths)
   let mut outputs := #[]
   for ext in toolchainPartExts do
     if (← (part ext).pathExists) then outputs := outputs.push (ext, sha256 (← IO.FS.readBinFile (part ext)))
