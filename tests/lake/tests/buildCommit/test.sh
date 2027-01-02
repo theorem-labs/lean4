@@ -261,7 +261,9 @@ rm -rf "$LAKE_CACHE_DIR"
 built_all
 cd "$TEST/run-other"
 rm -rf "$LAKE_CACHE_DIR"
-cp "$TEST/moved-true/.lake/builds/"* .lake/builds/
+# The record of another build: `moved-true`'s last full build's, in its Lake cache. (Its `.lake/builds` was removed,
+# and the build after that wrote nothing there: a build that compiled, restored and queued nothing writes no record.)
+cp "$TEST/cache-moved-true/builds/"* .lake/builds/
 test_exp ! -e ".lake/builds/$id"
 built_all
 cd "$TEST/run-own"
