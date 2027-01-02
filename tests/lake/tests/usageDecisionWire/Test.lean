@@ -19,6 +19,8 @@ DECISION.json's one wire form (task 1.18, C5). Each record a producer writes goe
   contribution digests), which the parser reads back; a compile's record has none;
 - a build's record (`appendDecision`): its `route`, on the build's machine or on a build service, and its `build`; a
   record of no build has `null` for both.
+- `hexIs`, with which the closure check compares a part's SHA-256 with its record's binding: it holds exactly where
+  `hexOfBytes` gives that text.
 
 The parser refuses `uncacheable:<flag>` in `rule`, `uncacheable` without a flag, a flag beside another rule, a rule
 outside C5's set, `selfCheckMiss` in a decision, a `selfCheck` record with a verdict or another rule, a keep with a
@@ -271,6 +273,17 @@ def main : IO UInt32 := do
       (edit s.line "\"rule\":\"selfCheckMiss\"" "\"rule\":\"no-entry\"")
     refused failures "a selfCheck record with rule toolchain-unverified"
       (edit s.line "\"rule\":\"selfCheckMiss\"" "\"rule\":\"toolchain-unverified\"")
+  -- `hexIs` (the closure check's comparison of a part's SHA-256 with its binding) says what `hexOfBytes` would
+  let digests : Array ByteArray := #[.empty, ⟨#[0, 9, 10, 15, 16, 160, 255]⟩, ⟨(Array.range 32).map (·.toUInt8 * 7)⟩]
+  for b in digests do
+    let hex := hexOfBytes b
+    check failures (hexIs b hex) s!"hexIs holds for the hex of {b.size} bytes"
+    check failures (!hexIs b (hex ++ "0") && !hexIs (b.push 0) hex) s!"hexIs refuses another length ({b.size} bytes)"
+    check failures ((List.range hex.length).all fun i =>
+        let flipped := String.ofList (hex.toList.set i (if hex.toList[i]! == 'a' then 'b' else 'a'))
+        hexIs b flipped == (flipped == hex))
+      s!"hexIs refuses each changed digit of {b.size} bytes' hex"
+    check failures (!hexIs b hex.toUpper || hex.toUpper == hex) s!"hexIs refuses the upper case ({b.size} bytes)"
   let fs ← failures.get
   if fs.isEmpty then
     IO.println "usageDecisionWire: all checks passed"

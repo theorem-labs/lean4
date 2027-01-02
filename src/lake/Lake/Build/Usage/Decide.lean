@@ -200,6 +200,16 @@ public def importParts (arts : ImportArtifacts) : Array (String × FilePath) :=
 public def boundOutput? (c : ContribHead) (part : String) : Option String :=
   c.outputs.findSome? fun (p, d) => if p == part then some (hexOfBytes d) else none
 
+/-- Whether `hexOfBytes bytes == hex`, without making that text. -/
+public def hexIs (bytes : ByteArray) (hex : String) : Bool := Id.run do
+  let h := hex.toUTF8
+  unless h.size == 2 * bytes.size do return false
+  let d (n : UInt8) : UInt8 := if n < 10 then '0'.toUInt8 + n else 'a'.toUInt8 - 10 + n
+  for i in [0:bytes.size] do
+    let b := bytes[i]!
+    unless h[2 * i]! == d (b >>> 4) && h[2 * i + 1]! == d (b &&& 0xf) do return false
+  return true
+
 /-- A toolchain file's path under the toolchain root, `/`-separated, as the manifest names it. -/
 public def toolchainRel (m : Name) (ext : String) : String :=
   "/".intercalate ("lib" :: "lean" :: m.components.map (·.toString (escape := false))) ++ "." ++ ext
@@ -451,7 +461,8 @@ def checkClosureCore (spec : CompileSpec) (store : Store) (adm : Admission) (c :
     match cm.origin with
     | .workspace =>
       for (part, path) in importParts cm.arts do
-        let bound? := boundOutput? contrib part
+        -- the binding's digest for `part` (`boundOutput?`), compared below without making its hex
+        let bound? := contrib.outputs.find? (·.1 == part)
         let held? := files.held cm.name part
         if held?.isNone && bound?.isSome && !bindFiles then continue
         -- A part the compile is handed by service digest is bound by its producer action's own output for this module
@@ -464,7 +475,7 @@ def checkClosureCore (spec : CompileSpec) (store : Store) (adm : Admission) (c :
             match ← (files.partSha256 store.memo path since).toBaseIO with
             | .ok sha256 => pure sha256
             | .error e => refuse {rule := .binding, provider? := cm.name, detail := s!"{path}: {e}"}
-        unless bound? == some sha256.hex do
+        unless bound?.any (hexIs ·.2 sha256.hex) do
           fail s!"{path} is not the {part} its record binds"
     | .toolchain =>
       unless bindFiles do continue
