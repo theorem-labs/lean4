@@ -66,10 +66,11 @@ the path of each toolchain part with every symbolic link resolved, whether a pat
 link (an `lstat`, for `checkClosure`'s resolution of a file through its resolved directory), and each file check of a
 candidate entry, observed again (step 6): `none` if it holds, else what differs. A workspace import's part or record that
 the compile is handed by service digest is answered by `held` and `heldContrib`, by module and part, never by a file at
-its path.
+its path. `partSha256` takes the start of the decision (a `monoNow` reading, or 0 for none): a `stat` of the file that
+began after it may answer (`FileMemo.find?`).
 -/
 public structure DecideFiles where
-  partSha256 : Memo → FilePath → IO Sha256
+  partSha256 : Memo → FilePath → UInt64 → IO Sha256
   realPath : FilePath → IO FilePath
   check : Memo → ReadRoots → ReadCheck → IO (Option String)
   isLink : FilePath → IO Bool := fun p => return (← p.symlinkMetadata).type == .symlink
@@ -78,7 +79,7 @@ public structure DecideFiles where
 
 /-- The files on disk, each part and each checked file read once per build (`Memo.files`). -/
 public def DecideFiles.disk : DecideFiles where
-  partSha256 m path := m.sha256File path
+  partSha256 m path since := m.files.sha256File path since
   realPath path := IO.FS.realPath path
   check m roots c := c.check m.files roots
 
@@ -249,8 +250,8 @@ system clock, so a changed record is read again. Only a stamp that stood for the
 time settled before the read began): a file changed again within one tick of the file system's clock could keep its
 stamp.
 -/
-def Memo.loadContribOnce (m : Memo) (path : FilePath) : DecideM LoadedContrib := do
-  if let some d ← m.files.find? path then
+def Memo.loadContribOnce (m : Memo) (path : FilePath) (since : UInt64 := 0) : DecideM LoadedContrib := do
+  if let some d ← m.files.find? path since then
     if let some head := (← m.heads.get).find? d.sha256.hex then
       return {head, sha256 := d.sha256, path}
   let (bytes, settled?) ← match ← (readFileStamped path).toBaseIO with
@@ -271,12 +272,13 @@ def Memo.loadContribOnce (m : Memo) (path : FilePath) : DecideM LoadedContrib :=
 
 /-- `Memo.loadContribOnce`, single-flight: a record the memo holds under its current stamp is returned without the
 lock; else the load runs under `Memo.contribLock`, so that a record one job is reading is read once, and the jobs
-waiting for it then find it under its stamp (the load's own first check). -/
-public def Memo.loadContrib (m : Memo) (path : FilePath) : DecideM LoadedContrib := do
-  if let some d ← m.files.find? path then
+waiting for it then find it under its stamp (the load's own first check). `since` is the start of the question
+(`FileMemo.find?`). -/
+public def Memo.loadContrib (m : Memo) (path : FilePath) (since : UInt64 := 0) : DecideM LoadedContrib := do
+  if let some d ← m.files.find? path since then
     if let some head := (← m.heads.get).find? d.sha256.hex then
       return {head, sha256 := d.sha256, path}
-  m.contribLock.atomically (m := DecideM) (m.loadContribOnce path)
+  m.contribLock.atomically (m := DecideM) (m.loadContribOnce path since)
 
 /-- The header of a toolchain module's record at `path`, which the admitted manifest lists with SHA-256 `sha256`; read
 once per build (`Memo.heads`), most often by the setup that named the module (`Memo.toolchainModule?`). Only the
@@ -356,7 +358,7 @@ def startPartHelpers (files : DecideFiles) (memo : Memo) (among : Array ClosureM
       let i ← next.modifyGet fun i => (i, i + 1)
       if i ≥ paths.size then break
       let some path := paths[paths.size - 1 - i]? | break
-      discard <| (files.partSha256 memo path).toBaseIO
+      discard <| (files.partSha256 memo path 0).toBaseIO
     partHelpers.modify (· - 1)
   for _ in [0:helpers] do
     discard <| BaseIO.asTask helper (prio := .max)
@@ -406,7 +408,7 @@ toolchain's.
 -/
 def checkClosureCore (spec : CompileSpec) (store : Store) (adm : Admission) (c : Closure)
     (files : DecideFiles := .disk) (consumerStrict : Bool := true) (bindFiles := true)
-    (among? : Option (Array ClosureModule) := none) : DecideM Unit := do
+    (among? : Option (Array ClosureModule) := none) (since : UInt64 := 0) : DecideM Unit := do
   let among := if bindFiles then c.modules else among?.getD c.modules
   -- the admitted root and each directory, with their symbolic links resolved, for this call only: a call resolves
   -- them for the toolchain modules that no decision of the build has checked yet
@@ -459,7 +461,7 @@ def checkClosureCore (spec : CompileSpec) (store : Store) (adm : Admission) (c :
           | some (.unavailable why) => refuse {rule := .heldRecords, provider? := cm.name, detail := why}
           | some (.conflict why) => refuse {rule := .binding, provider? := cm.name, detail := why}
           | none => do
-            match ← (files.partSha256 store.memo path).toBaseIO with
+            match ← (files.partSha256 store.memo path since).toBaseIO with
             | .ok sha256 => pure sha256
             | .error e => refuse {rule := .binding, provider? := cm.name, detail := s!"{path}: {e}"}
         unless bound? == some sha256.hex do
@@ -533,13 +535,13 @@ def checkClosureCore (spec : CompileSpec) (store : Store) (adm : Admission) (c :
                   detail := s!"{importer} opens {i.module} with `import all`, and {i.module}'s internals are sealed"}
 
 /-- `checkClosureCore`, counted in `closureChecks` while it runs where it reads files (`bindFiles`), so that
-`startPartHelpers` knows how many decisions are in progress. -/
+`startPartHelpers` knows how many decisions are in progress. `since` is the start of the decision (`FileMemo.find?`). -/
 public def checkClosure (spec : CompileSpec) (store : Store) (adm : Admission) (c : Closure)
     (files : DecideFiles := .disk) (consumerStrict : Bool := true) (bindFiles := true)
-    (among? : Option (Array ClosureModule) := none) : DecideM Unit := do
-  unless bindFiles do return ← checkClosureCore spec store adm c files consumerStrict bindFiles among?
+    (among? : Option (Array ClosureModule) := none) (since : UInt64 := 0) : DecideM Unit := do
+  unless bindFiles do return ← checkClosureCore spec store adm c files consumerStrict bindFiles among? since
   (closureChecks.modify (· + 1) : BaseIO Unit)
-  try checkClosureCore spec store adm c files consumerStrict bindFiles among?
+  try checkClosureCore spec store adm c files consumerStrict bindFiles among? since
   finally (closureChecks.modify (· - 1) : BaseIO Unit)
 
 /--
@@ -617,9 +619,10 @@ entry, or a workspace module whose entry names no record, has none to bind (`bin
 gives `incomplete-closure` (C1 R2): no question about it can be answered, so none holds and nothing is kept over it,
 where taking it as contributing nothing would let a question it answers hold. A workspace record that the compile is
 handed by service digest (`DecideFiles.heldContrib`) must be the one its producer action output: one whose evidence is
-unavailable gives `held-records` naming its module, and one that is not here, or not those bytes, cannot stand for it. -/
+unavailable gives `held-records` naming its module, and one that is not here, or not those bytes, cannot stand for it.
+`since` is the start of the decision, for the record's `stat` (`Memo.loadContrib`). -/
 public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref (Option Reason))
-    (files : DecideFiles := .disk) : ContribSource :=
+    (files : DecideFiles := .disk) (since : UInt64 := 0) : ContribSource :=
   fun m => do
     let refuseWith {α : Type} (r : Reason) : IO α := do
       failure.set (some r)
@@ -636,7 +639,7 @@ public def contribSource (spec : CompileSpec) (store : Store) (failure : IO.Ref 
         {rule := .incompleteClosure, provider? := m,
          detail := s!"the toolchain has no contribution record of {m}, so no question about it can hold"}
       else {rule := .binding, provider? := m, detail := s!"importArts names no record of {m}"}
-    let load : DecideM LoadedContrib := if arts.origin? != some .toolchain then store.memo.loadContrib path else
+    let load : DecideM LoadedContrib := if arts.origin? != some .toolchain then store.memo.loadContrib path since else
       match spec.contribDigests.find? m with
       | some sha256 => store.memo.loadToolchain path sha256
       | none => refuse {rule := .binding, provider? := m, detail := s!"no producer recorded {m}'s record"}
@@ -872,6 +875,9 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
     (entries? : Option (Array EntryName) := none) (files : DecideFiles := .disk)
     (plant : Option (Trace → Trace) := none) (delta? : Option DeltaOpts := none)
     (out? : Option (IO.Ref DeltaOut) := none) (bindCompile := true) : IO (Verdict × DecisionRecord) := do
+  -- the start of the decision: a `stat` of a record or part that began after it answers for this decision too
+  -- (`FileMemo.find?`), and one that began before it does not
+  let since ← monoNow
   let adm ← match Admission.check admission spec.toolchainRoot with
     | .ok adm => pure adm
     | .error reason => return ← refuseUnidentified spec.module store reason
@@ -907,7 +913,7 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   let handed := spec
   let seen ← IO.mkRef ({} : Std.HashMap Name LoadedContrib)
   let contrib (spec : CompileSpec) : ContribSource :=
-    ContribSource.once (contribSource spec store failure files) seen
+    ContribSource.once (contribSource spec store failure files since) seen
   let (spec, closure) ← match ← (spec.closure store.memo adm.root adm.exact? contrib).toBaseIO with
     | .ok r => pure r
     | .error e =>
@@ -923,7 +929,7 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
         modules is not the one that its own walk gives: {fault}"
   -- whether this compile may be strict, which decides whether a read of the two clock primitives is excused
   let consumerStrict ← mayBeStrict spec
-  if let .error r ← (checkClosure spec store adm closure files consumerStrict).run then
+  if let .error r ← (checkClosure spec store adm closure files consumerStrict (since := since)).run then
     return ← finish (.compile r)
   if let .error r ← (checkNatives spec store closure consumerStrict).run then
     return ← finish (.compile r)

@@ -176,7 +176,7 @@ def World.corpus (w : World) : IO (DecideFiles × Array FilePath) := do
       seen := seen.insert s!"{c.path} {c.op} {c.expect}" (← c.check w.store.memo.files roots)
       covered := covered.push (c.file roots)
   let files : DecideFiles := {
-    partSha256 := fun _ path => match parts[path.toString]? with
+    partSha256 := fun _ path _ => match parts[path.toString]? with
       | some h => pure h
       | none => throw <| IO.userError s!"{path} is not in the corpus"
     realPath := fun path => pure path

@@ -23,10 +23,13 @@ every module that loads a plugin has read checks of it (`Lake.ReadCheck`). A `Fi
 when they were read, for as long as the file is the one that was read, so that they are read once.
 
 **What it trusts.** Digests answer for a path only while a `stat` made for that question gives the stamp of the open file
-their bytes came from. The path is resolved again each time, so another file there, by a rename, a link or a directory
-that leads elsewhere, is another stamp. A write sets the file's status-change time, which a writer cannot set back, so a
-file written since is another stamp too. A stamp is kept only if it was the same before and after the read and its
-status-change time had settled when the read began (`Lean.ModuleUsage.stampSettled`); else the next question reads again.
+their bytes came from: one that the question made, or one that began after the question began and gave that stamp
+(`FileMemo.find?` with `since`), which saw the file as the question's own would have, at a moment of the question. So a
+change that ended before the question began is seen, as before. The path is resolved again each time, so another file
+there, by a rename, a link or a directory that leads elsewhere, is another stamp. A write sets the file's status-change
+time, which a writer cannot set back, so a file written since is another stamp too. A stamp is kept only if it was the
+same before and after the read and its status-change time had settled when the read began
+(`Lean.ModuleUsage.stampSettled`); else the next question reads again.
 Three changes can go unseen, for the parts and for the read checks alike: the bytes that one write in place still copies
 after it stalled for longer than a stamp takes to settle; a write through a shared memory map to a page that is dirty
 already, until the system writes the page out; and, after the realtime clock was set back, a change that lands on exactly
@@ -53,12 +56,14 @@ namespace Lake.Usage
 
 /-- What the bytes of a file gave when they were read: the stamp of the open file they came from, their SHA-256, the
 FNV-1a 64 of the first `n` of them (`Lean.ReadRecord.digest`) for each `n` that a read check named, and Lake's own hash
-of them, which the trace of a build output records. An entry without the hash, or without some `n`, says nothing of it. -/
+of them, which the trace of a build output records. An entry without the hash, or without some `n`, says nothing of it.
+`seen?`, of an entry the memo holds, is the start of the latest `stat` that gave `stamp` (`FileMemo.find?`). -/
 public structure FileDigest where
   stamp : FileStamp
   sha256 : Sha256
   fnvs : Array (Nat × UInt64) := #[]
   hash? : Option Hash := none
+  seen? : Option ObservedAt := none
 
 /-- Where a build keeps the digests it read for later builds (`FileMemo.remember`), with the view of that stamp file as
 the build found it (`Lake.openStamps`). Without `consult` (`--rehash`), lookups take nothing from it. -/
@@ -122,15 +127,25 @@ def FileMemo.carriedDigest? (m : FileMemo) (key : String) : BaseIO (Option FileD
   return (← c.view.find? c.file key).bind FileDigest.ofCarryValue?
 
 /-- What is held of the file at `path`, if the file there now is the one that was read, in this build or, for a path
-this build has not read, in one whose digest is carried ("Carried between builds" in the module docstring). -/
-public def FileMemo.find? (m : FileMemo) (path : FilePath) : BaseIO (Option FileDigest) := do
+this build has not read, in one whose digest is carried ("Carried between builds" in the module docstring). With `since`,
+the start of a question (`Lean.ModuleUsage.monoNow`), a `stat` of this build that began after it and gave the stamp
+answers, and none is made. -/
+public def FileMemo.find? (m : FileMemo) (path : FilePath) (since : UInt64 := 0) : BaseIO (Option FileDigest) := do
   let key := path.toString
   let held? := (← m.digests.get).find? key
+  if since != 0 then
+    if let some {seen? := some o, ..} := held? then
+      if ← o.after since then return held?
   let carried? ← if held?.isSome then pure none else m.carriedDigest? key
   let some d := held? <|> carried? | return none
+  let t ← monoNow
   let .ok (some now) ← (fileStamp path).toBaseIO | return none
   unless now == d.stamp do return none
+  if let some o := d.seen? then o.raise t
   if carried?.isSome then
+    let o ← ObservedAt.new
+    o.raise t
+    let d := {d with seen? := some o}
     let fresh ← m.digests.modifyGet fun ds => if ds.contains key then (false, ds) else (true, ds.insert key d)
     if fresh then m.carried.modify (· + 1)
   return some d
@@ -146,6 +161,7 @@ def FileMemo.fine (m : FileMemo) (path : FilePath) (dev : UInt64) : BaseIO Bool 
 /-- Holds `d`, which a read of the file at `path` gave with a stamp that stood for its bytes, and keeps it for later
 builds where that stamp can stand for them in a later process too ("Carried between builds" in the module docstring). -/
 public def FileMemo.remember (m : FileMemo) (path : FilePath) (d : FileDigest) : BaseIO Unit := do
+  let d ← if d.seen?.isSome then pure d else do pure {d with seen? := some (← ObservedAt.new)}
   m.digests.modify (·.insert path.toString d)
   let some c ← m.carry.get | return
   if d.stamp.ctimeNsec == 0 then return
@@ -171,11 +187,12 @@ def FileMemo.reading (m : FileMemo) (path : FilePath) (act : IO α) : IO α := d
     | none => (new, locks.insert path.toString new)
   lock.atomically do act
 
-/-- The SHA-256 of the file at `path` now. A file not held is streamed, not read whole. -/
-public def FileMemo.sha256File (m : FileMemo) (path : FilePath) : IO Sha256 := do
-  if let some d ← m.find? path then return d.sha256
+/-- The SHA-256 of the file at `path` now, for a question that began at `since` if it is not 0 (`FileMemo.find?`). A
+file not held is streamed, not read whole. -/
+public def FileMemo.sha256File (m : FileMemo) (path : FilePath) (since : UInt64 := 0) : IO Sha256 := do
+  if let some d ← m.find? path since then return d.sha256
   m.reading path do
-    if let some d ← m.find? path then return d.sha256
+    if let some d ← m.find? path since then return d.sha256
     let (hex, stamp?) ← fileSha256Stamped path
     let some sha256 := Sha256.ofHex? hex | throw <| IO.userError s!"{path}: {hex} is not a SHA-256"
     if let some stamp := stamp? then

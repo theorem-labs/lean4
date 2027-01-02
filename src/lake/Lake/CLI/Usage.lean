@@ -153,10 +153,10 @@ def readPartDigests (file : String) : IO DecideFiles := do
     let some h := (s.splitOn ":").head?.bind Sha256.ofHex?
       | throw <| IO.userError s!"{file}: {k}: {s.quote} is not <sha256 hex>[:<size>]"
     return m.insert k h
-  let partSha256 (memo : Memo) (path : FilePath) : IO Sha256 :=
+  let partSha256 (memo : Memo) (path : FilePath) (since : UInt64) : IO Sha256 :=
     match digests.get? path.toString with
     | some h => pure h
-    | none => memo.sha256File path
+    | none => memo.files.sha256File path since
   return {DecideFiles.disk with partSha256}
 
 /--
