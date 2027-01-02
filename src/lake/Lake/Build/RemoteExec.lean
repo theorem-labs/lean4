@@ -1178,7 +1178,8 @@ another one that build code of its own makes, or one that `buildNativeSharedLib`
 (`remoteHead`), and the files that a module's `leanir` step writes. An input that has no service record is promoted
 before a service action takes it (`Module.serviceFor`, `NativeArtifact.serviceOutput`): its own action runs on the
 service, its own inputs promoted first, and Lake renames each verified output into place so a process with the old
-file open keeps it. The `.hash` files, the trace, the Lake cache
+file open keeps it, and no reader finds the file gone meanwhile (a decision reads an import's files with no lock of
+it). The `.hash` files, the trace, the Lake cache
 entry (when the package writes the Lake cache) and the `-o` entry (when there is one) then follow the service's bytes,
 and the trace and the Lake cache entry hold the service's record (`Module.promote`, `NativeAction.promote`). A
 promotion writes no line of `LAKE_REMOTE_EXEC_LOG` (the job of its target wrote that), and one promotion serves every
@@ -1188,7 +1189,8 @@ with no record that goes to the service in its own job is not promoted here (`Na
 writes its trace, and its Lake cache entry and its `-o` entry where it writes them, under the hash of its inputs after
 the promotion, which the next build computes from the files (`Module.retraceInputs`, `NativeAction.retrace`). Another job of
 the build that took the hash of an output before its promotion keeps that hash. A checked restore (`LAKE_REMOTE_CACHE`:
-a module from the shared cache, or a native output under the plain route's key) has no service record. A service action
+a module from the shared cache, or a native output under the plain route's key) has no service record, nor has a keep
+from the usage store whose record the store does not hold (`Module.keptWithoutRecord`). A service action
 takes it by path (`Module.serviceFor`, `nativeServiceOutput`), and a link that takes one takes each of its objects by
 path, the others promoted first (`NativeAction.serviceInputs`). A native one is never promoted. A module is promoted
 when a promotion of this build changed a file that its compile took, or a plugin or dynlib that it loads

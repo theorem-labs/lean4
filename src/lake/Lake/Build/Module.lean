@@ -1626,19 +1626,25 @@ def Module.ltarCommit? (mod : Module) (inputHash digest : Hash) : BaseIO (Option
   unless ← traceCommitted (some commit) do return none
   return some commit
 
-/-- Remove all existing artifacts produced by a Lean build of the module, and their `.hash` files. -/
-public def Module.clearOutputArtifacts (mod : Module) (retain : Array FilePath := #[]) : IO PUnit := do
+/--
+Remove all existing artifacts produced by a Lean build of the module, and their `.hash` files. The files of `retain` stay
+with their `.hash` files (of outputs whose bytes stay). The files of `replaced` stay without them, until the caller renames
+new bytes over each (`Reclient.place`): a reader never finds one of them gone, and no `.hash` of the old bytes is left
+to describe the new ones, since Lake trusts a `.hash` file.
+-/
+public def Module.clearOutputArtifacts (mod : Module) (retain : Array FilePath := #[])
+    (replaced : Array FilePath := #[]) : IO PUnit := do
   try
     removeStamp mod.outputsStampFile mod.name.toString
     mod.removeLtar
     for file in #[mod.oleanFile, mod.oleanServerFile, mod.oleanPrivateFile, mod.ileanFile,
         mod.irSigFile, mod.irFile, mod.cFile, mod.bcFile] do
-      unless retain.contains file do removeOutputFile file
+      if replaced.contains file then clearFileHash file
+      else unless retain.contains file do removeOutputFile file
     removeOutputFile mod.readsFile
-    removeOutputFile mod.qcontribFile
-    removeFileIfExists mod.qkeysFile
-    removeFileIfExists mod.qtraceFile
-    removeFileIfExists mod.qtimesFile
+    if replaced.contains mod.qcontribFile then clearFileHash mod.qcontribFile else removeOutputFile mod.qcontribFile
+    for file in #[mod.qkeysFile, mod.qtraceFile, mod.qtimesFile] do
+      unless replaced.contains file do removeFileIfExists file
   catch e =>
     error s!"failed to remove output artifacts: {e}"
 
@@ -2825,6 +2831,14 @@ def Module.pinWithoutProbe? (mod : Module) (s : RemoteSession) (presetup : Modul
   | some g => mod.auditedPin? g s presetup
   | none => mod.unprobedPin? s
 
+/-- Whether the outputs that a trace describes (`traced`) have the hashes of the outputs `arts`. -/
+def traceDescribes (traced : ModuleOutputDescrs) (arts : ModuleOutputArtifacts) : Bool :=
+  let ds := arts.descrs
+  let same (a b : Option ArtifactDescr) := a.map (·.hash) == b.map (·.hash)
+  ds.olean.hash == traced.olean.hash && ds.ilean.hash == traced.ilean.hash &&
+    same ds.oleanServer? traced.oleanServer? && same ds.oleanPrivate? traced.oleanPrivate? &&
+    same ds.irSig? traced.irSig? && same ds.ir? traced.ir? && same ds.c? traced.c? && same ds.bc? traced.bc?
+
 /-- The service record of the module's outputs `arts`, its job's result: its trace's, if the trace describes those
 outputs. -/
 def Module.serviceRecordOf? (mod : Module) (arts : ModuleOutputArtifacts) : JobM (Option RemoteExec.Record) := do
@@ -2834,12 +2848,22 @@ def Module.serviceRecordOf? (mod : Module) (arts : ModuleOutputArtifacts) : JobM
   let some traced := savedTrace.moduleOutputDescrs? | return none
   if traced.heldEntry? != arts.heldEntry? || (savedTrace.usageKeep?.isSome && traced.heldEntry?.isNone) then
     return none
-  let ds := arts.descrs
-  let same (a b : Option ArtifactDescr) := a.map (·.hash) == b.map (·.hash)
-  let describes := ds.olean.hash == traced.olean.hash && ds.ilean.hash == traced.ilean.hash &&
-    same ds.oleanServer? traced.oleanServer? && same ds.oleanPrivate? traced.oleanPrivate? &&
-    same ds.irSig? traced.irSig? && same ds.ir? traced.ir? && same ds.c? traced.c? && same ds.bc? traced.bc?
-  return if describes then some record else none
+  return if traceDescribes traced arts then some record else none
+
+/--
+Whether the module's outputs `arts`, its job's result, are those of a keep from the usage store that has no service
+record (`Module.publishKept`): its trace is the keep's and describes them. The keep checked each of their bytes against
+its entry's SHA-256, of a compile under the runtime that the build pinned for the service (`Module.usageDecision`), so a
+service action takes them by path, as a checked restore's (`Module.serviceFor`), and no promotion runs the module's
+action again. A keep has no record where the store holds none beside the entry (`Module.localEntryRecord?`), as a store
+filled on another machine does not.
+-/
+def Module.keptWithoutRecord (mod : Module) (arts : ModuleOutputArtifacts) : JobM Bool := do
+  if arts.remote?.isSome || arts.heldEntry?.isSome || arts.fromRemoteCache then return false
+  let savedTrace ← readTraceFile mod.traceFile
+  if savedTrace.usageKeep?.isNone || savedTrace.remote?.isSome then return false
+  let some traced := savedTrace.moduleOutputDescrs? | return false
+  return traced.heldEntry?.isNone && traceDescribes traced arts
 
 /-- Each output of a module's service action: its path in the input root, its extension (its name in the service
 record) and its local file. -/
@@ -6484,7 +6508,10 @@ partial def Module.serviceFor (mod : Module) (s : RemoteSession) : JobM (Except 
           if presetup.trace.inputs[1]?.any (·.hash == libs.hash) then return .ok service
         | .error _ => pure ()
       mod.promote s (some (← setup?.getDM (mkModuleSetup mod presetup)))
-    if arts.fromRemoteCache then return ← reuse {}
+    -- Checked outputs with no record go by path: a restore from the remote cache, and a keep from the store whose record
+    -- the store does not hold (`Module.keptWithoutRecord`). A promotion of a keep would run its compile on the service
+    -- again, a compile that the keep saved wherever the action's key changed below the module
+    if arts.fromRemoteCache || (← mod.keptWithoutRecord arts) then return ← reuse {}
     if let some record ← mod.serviceRecordOf? arts then
       unless ← mod.recordRejected (some record) do
         if ← (← moduleBuildState).compiled.atomically (m := BaseIO) (return (← get).contains mod.name) then
@@ -6640,11 +6667,19 @@ partial def Module.promoteUnder (mod : Module) (presetup : ModulePreSetup) (s : 
   let hadLtar ← mod.ltarFile.pathExists
   checkPromotionCanceled
   removeFileIfExists mod.traceFile
-  mod.clearOutputArtifacts
-  removeFileIfExists mod.serviceReadsFile
+  -- A file that the service's result has stays until its checked bytes are renamed over it (`Reclient.place`), as the
+  -- promotion's design says ("Promotion of the inputs of service actions"): the decision of an importer, or of a module
+  -- above one, reads this module's record and parts with no lock of this module (`Lake.Usage.decide`), and a file that
+  -- was gone meanwhile gave it `binding`. It reads old bytes or checked new ones, and where they differ the record binds
+  -- each part to its bytes, so a mix is refused. A failed materialize removes them all, so that no mix stays
+  let placed := files.map (·.2.1)
+  mod.clearOutputArtifacts (replaced := placed)
+  unless placed.contains mod.serviceReadsFile do removeFileIfExists mod.serviceReadsFile
   let epoch ← remoteEpoch
   if let .error e ← materializeFiles s epoch (files.map fun (_, file, o) => (o.digest, file, o.executable))
       (fetched := result.fetched) then
+    mod.clearOutputArtifacts
+    removeFileIfExists mod.serviceReadsFile
     return .error (.ofError e epoch (msg s!"materializing failed: {e.message}"))
   -- The returned key record must name the pinned runtime before anything of the compile is stored or published; a compile
   -- that was to write one and returned none fails the check too. A compile that records no questions
