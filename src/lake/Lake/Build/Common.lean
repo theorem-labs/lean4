@@ -2014,11 +2014,13 @@ open ResolveOutputs in
 Retrieve artifacts from the Lake cache using only the outputs stored in the saved trace file.
 
 If the cache is writable, saves the input-to-output mapping derived from the trace
-(with the trace's log, service record, archive mark and keep) to the cache, unless a mapping for the `inputHash` already
-exists. The trace's own status decides (PC14 r11, `traceCommitted`): a mapping is built only from a trace whose build's
-commit record covers it, or that is `restored` (from a mapping of the current namespace: no other is read). A trace of
-the running build counts through the queue: the mapping is a pending publication (`publishAfterAdmission`), which the
-checkpoint whose record covers the trace writes, since the trace was written before it was queued.
+(with the trace's log, service record, archive mark and keep) to the cache, unless a current mapping for the `inputHash`
+already exists (`Cache.hasCurrentOutputs`, looked at before the mapping is queued, so that a restore of a module whose
+mapping is there queues nothing). The trace's own status decides (PC14 r11, `traceCommitted`): a mapping is built only
+from a trace whose build's commit record covers it, or that is `restored` (from a mapping of the current namespace: no
+other is read). A trace of the running build counts through the queue: the mapping is a pending publication
+(`publishAfterAdmission`), which the checkpoint whose record covers the trace writes, since the trace was written before
+it was queued.
 
 **For internal use only.**
 -/
@@ -2031,9 +2033,10 @@ checkpoint whose record covers the trace writes, since the trace was written bef
         try
           unless ← usageKeepCurrent data.usageKeep? do return none
           let arts ← resolveOutputs (CacheOutput.ofData out data.remote?)
-          if (← pkg.isArtifactCacheWritable) then
+          let cache ← getLakeCache
+          if (← pkg.isArtifactCacheWritable) && !(← cache.hasCurrentOutputs pkg.cacheScope inputHash) then
             publishAfterAdmission s!"the cache mapping of {inputHash}" <|
-              (← getLakeCache).writeOutputs pkg.cacheScope inputHash out
+              cache.writeOutputs pkg.cacheScope inputHash out
                 (log := data.log) (remote? := data.remote?) (fromArchive := data.fromArchive)
                 (usageKeep? := data.usageKeep?) (overwrite := false)
           return some arts

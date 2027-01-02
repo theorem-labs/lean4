@@ -142,6 +142,19 @@ inode() { ls -i "$1" | awk '{ print $1 }'; }
 if stamp get > /dev/null; then test_cmd test "$(inode "$OLEAN")" = "$(inode "$(entry)")"; fi
 test_cmd ln -f "$(entry)" $OLEAN
 
+# A restore by the trace (here of an impostor, which the stamp path leaves to the full path) queues no write of a cache
+# mapping that is there: a verbose build names no publication, and the restore links the output to its entry again.
+# The control: without the mappings, the same restore queues the ones it writes, and the build names them
+test_run build T
+impostor
+test_not_out 'publications: the build queued' build T -v
+test_cmd test "$(inode "$OLEAN")" = "$(inode "$(entry)")"
+impostor
+test_cmd rm -rf "$LAKE_CACHE_DIR/outputs"
+test_out 'publications: the build queued' build T -v
+test_exp -n "$(ls "$LAKE_CACHE_DIR"/outputs/*)"
+test_cmd ln -f "$(entry)" $OLEAN
+
 # A tree restored from the cache records its outputs and skips the cache from its next build on
 mkdir -p u && cp -r lakefile.toml T.lean T u/
 cd u
