@@ -152,11 +152,6 @@ public def ModuleKeys.keyFor (k : ModuleKeys) (cm : ClosureModule) (q : Question
 def declarerQuestion (n : Name) : Question :=
   {kind := .const, names := #[n], selector := .loaded, field := .exact}
 
-/-- The name of the specialization cache's extension (`Lean.Compiler.LCNF.Specialize.specCacheExt`, private to its
-module), which a `whole` question names. -/
-public def specCacheExt : Name :=
-  .mkNum (`_private ++ `Lean.Compiler.LCNF.Specialize) 0 ++ `Lean.Compiler.LCNF.Specialize.specCacheExt
-
 /--
 Adds one record view's items to the index, once per record and view, in one update of each shared map. The view's
 items (`items ()`) are made only when the view is not indexed yet, and under the memo's index lock, so one job of the
@@ -534,9 +529,6 @@ public def Answerer.answer (a : Answerer) (q : Question) : BaseIO Answer := do
 the question's answer is another one and what the compile read is as it was (`Lake.Usage.PairOrder.unread`). The check
 of a decision takes each rule's condition from the whole records (`Answerer.reorderFault?`). -/
 public inductive OrderRule where
-  /-- The `whole` question of the specialization cache (`specCacheExt`): the two holders give no `spec` key in common,
-  in any view of their records, and the view that each gives its item in holds a `spec` row. -/
-  | specKeys
   /-- An `inst` question of class `C`: the two holders hold no instance of `C` at one path of the instance tree, and
   the view that each gives its item in holds a path of `C` (`InstPaths`). -/
   | instPaths
@@ -544,7 +536,6 @@ public inductive OrderRule where
 
 /-- The rule's name, for people. -/
 public def OrderRule.label : OrderRule → String
-  | .specKeys => "specKeys"
   | .instPaths => "instPaths"
 
 /-- Why rule `rule` does not hold for `pairs`, holders of `q`'s key in this closure that changed places, each in today's
@@ -552,9 +543,6 @@ order; `none` where it holds for every pair. From the whole records of this clos
 def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (pairs : Array (Name × Name)) :
     Option String := Id.run do
   match rule with
-  | .specKeys =>
-    unless q.kind == .whole && q.names == #[specCacheExt] do
-      return some "the rule of the `spec` keys is for the `whole` question of the specialization cache alone"
   | .instPaths =>
     unless q.kind == .inst && q.names.size == 1 do
       return some "the rule of the instance paths is for the `inst` question of one class alone"
@@ -565,13 +553,8 @@ def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (p
     let v ← cm.viewFor q.selector
     let c ← a.record? m
     match rule with
-    | .specKeys =>
-      let rows := SpecRows.of c
-      guard (rows.views.contains v)
-      return rows.keys
     | .instPaths => (InstPaths.of c).find? v (hash cls)
   let what := match rule with
-    | .specKeys => "`spec` key"
     | .instPaths => s!"path of {cls}'s instances"
   -- once per holder
   let mut known : Std.HashMap Name (Option (Std.HashSet (Array UInt64))) := {}

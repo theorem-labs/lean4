@@ -1102,7 +1102,7 @@ structure Swapped where
   fault? : Option String
 
 def swapped (env : DeltaEnv) (q : Question) (putA putC : Contrib → Contrib) (plant : DeltaPlant := .none)
-    (putNow : Contrib → Contrib := putA) (rule : OrderRule := .specKeys) : IO Swapped := do
+    (putNow : Contrib → Contrib := putA) (rule : OrderRule := .instPaths) : IO Swapped := do
   let (a, b, c) := (record `A, record `B, record `C)
   let was ← closureOf env.store {recs := #[putA a, b, putC c]}
   let now ← closureOf env.store {recs := #[putC c, b, putNow a]}
@@ -1118,9 +1118,9 @@ def swapped (env : DeltaEnv) (q : Question) (putA putC : Contrib → Contrib) (p
   return {moved, reordered, changed := (← answerer.answer q).digest != recorded
           fault? := ← answerer.reorderFault? q rule recorded wasAt}
 
-/-- The rule that says more of two holders that changed places (`pairOrder`): the twin that it keeps, and the control,
-whose reads are others, which it moves and which the rule "order never counts" (`DeltaPlant.blindMoves`) misses. A
-pair of holders of a constant counts, though with one copy in both its answer is the same. -/
+/-- The pairs of holders that changed places that no rule passes over (`pairOrder`): a pair of holders of a constant,
+though with one copy in both its answer is the same, and a pair of holders of the specialization cache's `whole`
+question that give no `spec` key in common. -/
 def orderRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := do
   -- a constant that two modules declare for the kernel with one copy: no rule, since each read of it by name also asks
   -- which module declares it, the first of the two
@@ -1129,35 +1129,15 @@ def orderRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := 
   let s ← swapped env x copy copy
   check failures (s.moved && !s.reordered && !s.changed)
     s!"order, const, one copy in both: moved, no rule: {repr (s.moved, s.reordered, s.changed)}"
-  -- the whole specialization cache: each holder gives its item and the key of each of its entries
-  let cache := ask {kind := .whole, names := #[specCacheExt]}
-  let entries (ext : Name) (n : Nat) (keys : Array (Array UInt64)) (r : Contrib) : Contrib :=
+  -- the whole specialization cache (its extension's name as a record gives it), each holder with its item and the key
+  -- of each of its entries, no key in common: no rule
+  let ext : Name :=
+    .mkNum (`_private ++ `Lean.Compiler.LCNF.Specialize) 0 ++ `Lean.Compiler.LCNF.Specialize.specCacheExt
+  let entries (n : Nat) (keys : Array (Array UInt64)) (r : Contrib) : Contrib :=
     {r with whole := #[(.plain, ext, dig n)], spec := keys.map fun ws => (View.plain, ws, dig 50)}
-  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[3, 4]])
-  check failures (!s.moved && s.reordered && s.changed && s.fault?.isNone)
-    s!"order, specialization cache, twin (no key in common): kept as reordered, answer changed, the check finds the \
-      rule's condition: {repr (s.moved, s.reordered, s.changed, s.fault?)}"
-  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[1, 2], #[3, 4]])
-  check failures (s.moved && s.changed && s.fault?.isSome) s!"order, specialization cache, control (a key in common): \
-    moved, and the check finds the shared key: {repr (s.moved, s.changed, s.fault?)}"
-  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[1, 2], #[3, 4]])
-    (plant := .blindMoves)
-  check failures (!s.moved && s.changed) s!"order, specialization cache, control under 'order never counts': kept \
-    wrongly: {repr (s.moved, s.changed)}"
-  let s ← swapped env cache (entries specCacheExt 1 #[]) (entries specCacheExt 2 #[#[3, 4]])
-  check failures (s.moved && s.fault?.isSome) s!"order, specialization cache, a holder without `spec` rows: moved, and \
-    the check refuses: {repr (s.moved, s.fault?)}"
-  let s ← swapped env {cache with names := #[`ext]} (entries `ext 1 #[#[1, 2]]) (entries `ext 2 #[#[3, 4]])
-  check failures (s.moved && s.fault?.isSome) s!"order, the whole of another extension: moved, no rule: \
-    {repr (s.moved, s.fault?)}"
-  -- the check's own control: the entry's order holds another item of `A` than today's record gives
-  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[3, 4]])
-    (putNow := entries specCacheExt 5 #[#[1, 2]])
-  check failures (s.moved && s.fault?.isSome) s!"order, specialization cache, an item that changed too: moved, and the \
-    check finds more than the order changed: {repr (s.moved, s.fault?)}"
-  let named := "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt"
-  check failures (specCacheExt.toString == named)
-    s!"order, the name of the specialization cache's extension as a record gives it: {specCacheExt}"
+  let s ← swapped env (ask {kind := .whole, names := #[ext]}) (entries 1 #[#[1, 2]]) (entries 2 #[#[3, 4]])
+  check failures (s.moved && !s.reordered && s.changed)
+    s!"order, specialization cache, no key in common: moved, no rule: {repr (s.moved, s.reordered, s.changed)}"
 
 /-- The rule of the instance tree's paths (`OrderRule.instPaths`): the twin that it keeps, the control with a path in
 common, which it moves and the rule "order never counts" (`DeltaPlant.blindMoves`) misses, a record without paths (an

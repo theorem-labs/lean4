@@ -168,19 +168,6 @@ public structure RecordDiff where
   keys : Std.HashMap Question (Digest × Digest) := {}
   deriving Inhabited
 
-/-- The `spec` rows of a record (`Contrib.spec`): the key words of each, in any of its views, and the views that hold
-one. What the order rule of the specialization cache compares of two holders that changed places
-(`Lake.Usage.DeltaPlan.crossed?`). -/
-public structure SpecRows where
-  keys : Std.HashSet (Array UInt64) := {}
-  views : Array View := #[]
-  deriving Inhabited
-
-/-- The `spec` rows of record `c`. -/
-public def SpecRows.of (c : Contrib) : SpecRows :=
-  c.spec.foldl (init := {}) fun s (v, ws, _) =>
-    {keys := s.keys.insert ws, views := if s.views.contains v then s.views else s.views.push v}
-
 /-- The name of the instance extension, whose `index` rows (`Contrib.index`) are the paths of a module's instances in
 the instance tree: the hash of the class that the root key names, then the key codes. -/
 public def instanceExtName : Name := `Lean.Meta.instanceExtension
@@ -286,10 +273,8 @@ public structure Memo where
   /-- The keys under which a record holds an item that no digest vouches for, once per record and effective view
   (`Memo.unvouchedKeys`). -/
   unvouchedSets : IO.Ref (PersistentHashMap String (Array Question))
-  /-- The `spec` rows of a record, once per record (`Memo.specRowsOf`); only for the modules that moved in a reader's
-  closure, and those they passed. -/
-  specRows : IO.Ref (PersistentHashMap String SpecRows)
-  /-- The instance paths of a record, once per record (`Memo.instPathsOf`); for the same modules as `specRows`. -/
+  /-- The instance paths of a record, once per record (`Memo.instPathsOf`); only for the modules that moved in a
+  reader's closure, and those they passed. -/
   instPaths : IO.Ref (PersistentHashMap String InstPaths)
   /-- Each toolchain closure module that a decision of the build found to be the admitted toolchain's (`checkClosure`),
   by its record's SHA-256: where its files resolve to and what the manifest lists. A decision whose setup names other
@@ -324,8 +309,8 @@ public def Memo.new : BaseIO Memo := do
     indexLock := ← Std.Mutex.new (), contribLock := ← Std.Mutex.new ()
     comparing := ← Std.Mutex.new {}
     runs := ← IO.mkRef {}, stored := ← IO.mkRef {}
-    diffs := ← IO.mkRef {}, keySets := ← IO.mkRef {}, unvouchedSets := ← IO.mkRef {}, specRows := ← IO.mkRef {}
-    instPaths := ← IO.mkRef {}, bound := ← IO.mkRef {}
+    diffs := ← IO.mkRef {}, keySets := ← IO.mkRef {}, unvouchedSets := ← IO.mkRef {}, instPaths := ← IO.mkRef {}
+    bound := ← IO.mkRef {}
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
     decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {} }
