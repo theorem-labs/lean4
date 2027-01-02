@@ -942,6 +942,22 @@ public def Store.putBytes (s : Store) (bytes : ByteArray) : IO Sha256 := do
 public def Store.putFile (s : Store) (path : FilePath) : IO Sha256 := do
   s.putBytes (← IO.FS.readBinFile path)
 
+/--
+Writes blob `h` again, a new file under its name (`putBytes`), if a collection of this store marked it (`markPath`): a
+collection that listed the old file then finds it changed, so it starts the mark's time again or keeps the blob
+(`Lake.Usage.collect`), as `SharedStore.refresh` does on the shared store. A blob that is not marked is left as it is; a
+marked blob that is gone is an error naming it.
+-/
+public def Store.refreshMarked (s : Store) (h : Sha256) : IO (Except String Unit) := do
+  unless (← (s.markPath h).pathExists) do return .ok ()
+  match ← (IO.FS.readBinFile (s.casPath h)).toBaseIO with
+  | .error (.noFileOrDirectory ..) => return .error s!"blob {h} is marked and missing: a collection deleted it"
+  | .error e => return .error s!"blob {h}: {e}"
+  | .ok bytes =>
+    unless sha256Bytes bytes == h do return .error s!"blob {h} does not have that SHA-256"
+    discard <| s.putBytes bytes
+    return .ok ()
+
 /-- Writes blob `h` to `dest` (through a temporary file), after checking its SHA-256. -/
 public def Store.restore (s : Store) (h : Sha256) (dest : FilePath) : IO Unit := do
   match ← s.readBlob h with

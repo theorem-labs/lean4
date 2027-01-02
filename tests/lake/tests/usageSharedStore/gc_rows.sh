@@ -20,6 +20,9 @@
 #   day 70-80   (shared) the read of a blob's mark fails: the blob and its mark stay as they are, with its time, and the
 #               blob goes once the mark reads again;
 #   day 81      a mark of version 1 on a referenced blob goes;
+#   day 82, 90  during a collection held between its reads and its changes, `usage-manifest` writes a manifest whose
+#               inline entry's closure's list names a marked blob, which only that list names: the blob and the list
+#               stay;
 #   and a collection that lists no blob prints `UNKNOWN`.
 # Then, on a store of its own of each kind (`gcold`), the entries of an older version (`gc_old_rows`).
 
@@ -280,6 +283,37 @@ $(present "$z" && echo yes || echo no), mark $(cat "$root/gc/unreferenced/$z" 2>
     else fail "gc $kind version 1: C's .olean, referenced: present $(present "$C_olean" && echo yes || echo no), mark \
 $(cat "$root/gc/unreferenced/$C_olean" 2>&1): $(out day81)"; fi
   else fail "gc $kind version 1: UNKNOWN: before day 81, C's .olean is gone or marked"; fi
+
+  # Day 82: X, which only the closure's list L names, and L are marked: no index names the entry of L, a copy of C's
+  # entry with L as its list, which only a manifest not yet written holds inline. Day 90, during a collection held between
+  # its reads and its changes: `usage-manifest` writes that manifest, and first refreshes each marked blob that it names,
+  # those that the list of its entry names too. The collection, which read no such manifest, must keep X and L
+  local x l
+  python3 gc_graph.py reach "$root" "$C_entry" "gc $kind" "$work/gc-reach-$kind.json" > "$work/gc-reach-$kind.txt" ||
+    fail "gc $kind reach: UNKNOWN: $(cat "$work/gc-reach-$kind.txt")"
+  x=$(awk '$1 == "blob" {print $2}' "$work/gc-reach-$kind.txt")
+  l=$(awk '$1 == "list" {print $2}' "$work/gc-reach-$kind.txt")
+  gc day82 82 || fail "gc $kind day 82: $(out day82)"
+  marked "$x" && marked "$l" || fail "gc $kind reach: UNKNOWN: X or L is not marked on day 82: $(out day82)"
+  hold=$work/gc-$kind.hold-reach
+  rm -f "$hold" "$hold.waiting"
+  gc day90 90 --hold "$hold" &
+  pid=$!
+  for _ in $(seq 1200); do [ -e "$hold.waiting" ] && break; sleep 0.1; done
+  [ -e "$hold.waiting" ] || fail "gc $kind day 90: UNKNOWN: the collection never reached its hold"
+  who=("${as_writer[@]}")
+  w1_cache usage-manifest --commit reach --builder lake --file "$work/gc-reach-$kind.json" --store "$store_arg" \
+    > "$work/gc-reach-$kind.out" 2>&1 || fail "gc $kind reach: usage-manifest: $(cat "$work/gc-reach-$kind.out")"
+  touch "$hold"
+  rc=0
+  wait $pid || rc=$?
+  [ $rc = 0 ] || fail "gc $kind day 90: exit $rc: $(out day90)"
+  if present "$x" && present "$l"; then
+    ok "gc $kind reach: a manifest written mid-collection keeps its entry's list and what the list names"
+  else fail "gc $kind reach: on day 90 X present $(present "$x" && echo yes || echo no), L present \
+$(present "$l" && echo yes || echo no): $(out day90); usage-manifest: $(cat "$work/gc-reach-$kind.out")"; fi
+  # no later collection reads that manifest
+  rm -f "$root/manifests/reach/lake.json"
 }
 
 # An index can list an entry of an older version: no build of this Lake uses it, and what it names stays (R5). A store

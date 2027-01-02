@@ -502,7 +502,10 @@ public def fetchCli (sel : StoreSelection) (args : CliArgs) (sargs : StoreCliArg
 /--
 `lake cache usage-manifest --commit SHA --builder NAME --file MANIFEST.json [--store URL|DIR]`: uploads the manifest of
 builder NAME's build of SHA as `manifests/<SHA>/<NAME>.json`, once each row binds to its entry
-(`ManifestModule.check`); a manifest another run put there first is left as it is (`SharedStore.putObject`).
+(`ManifestModule.check`); a manifest another run put there first is left as it is (`SharedStore.putObject`). Before it
+names them, it refreshes each blob that a collection marked among those that the manifest names and those that the
+closure's list of each entry it names names in turn (`SharedStore.refresh`, `Store.refreshMarked`), as a writer refreshes
+each blob it reuses: a collection keeps all of them while the manifest is younger than 30 days (`Lake.Usage.collect`).
 -/
 public def manifestCli (sel : StoreSelection) (args : CliArgs) (sargs : StoreCliArgs) (file : FilePath) :
     IO UInt32 := do
@@ -516,28 +519,48 @@ public def manifestCli (sel : StoreSelection) (args : CliArgs) (sargs : StoreCli
     throw <| IO.userError s!"{cmd}: {file} is of commit {m.commit} and builder {m.builder}"
   if m.modules.isEmpty then throw <| IO.userError s!"{cmd}: {file} lists no module"
   let mut withEntry := 0
+  -- the closure's list of each entry the manifest names
+  let mut lists : Array (Name × Sha256) := #[]
   for (name, mm) in m.modules.foldl (init := #[]) fun acc n mm => acc.push (n, mm) do
     match mm.check name with
-    | .ok (some _) => withEntry := withEntry + 1
+    | .ok (some e) =>
+      withEntry := withEntry + 1
+      lists := lists.push (name, e.closure)
     | .ok none => pure ()
     | .error e => throw <| IO.userError s!"{cmd}: {file}: {e}"
   let path := manifestPath commit builder
   sel.withStore args.store? fun store => do
+    -- the blobs the manifest names, and with `throughLists` those that the list of each entry it names names in turn,
+    -- once each; one a collection deleted already stays named: its readers find it missing and compile
+    let named (throughLists : Bool) : IO (Array Sha256) := do
+      let mut hs : Array Sha256 := #[]
+      for (_, row) in m.rows do hs := hs ++ row.blobs
+      if throughLists then
+        for (name, closure) in lists do
+          match ← closureBlobs store closure with
+          | .ok more => hs := hs ++ more
+          | .error e => IO.eprintln s!"usage-manifest: module {name}: {e}"
+      let mut seen : Std.HashSet String := {}
+      let mut out := #[]
+      for h in hs do
+        unless seen.contains h.hex do
+          seen := seen.insert h.hex
+          out := out.push h
+      return out
     let some sh := store.shared? | do
       if args.store?.isNone then throw <| IO.userError (noSharedStore cmd)
+      for h in (← named true) do
+        if let .error e ← store.refreshMarked h then IO.eprintln s!"usage-manifest: {e}"
       createParentDirs (store.root / path)
       writeBinFileReplacing (store.root / path) m.bytes
       IO.println s!"usage-manifest: {path} ({m.modules.size} modules, {withEntry} with an entry) in {store.root}"
       return 0
-    -- each blob the manifest names that a collection marked is refreshed before the manifest names it, as a writer
-    -- refreshes each blob it reuses (`SharedStore.refresh`); one a collection deleted already stays named: its readers
-    -- find it missing and compile
     let marked ← match ← sh.marked with
       | .ok m => pure m
       | .error e => throw <| IO.userError s!"{cmd}: the blobs a collection marked: {e}"
-    for (_, row) in m.rows do
-      for h in row.blobs do
-        if let .error e ← sh.refresh #[h] marked then IO.eprintln s!"usage-manifest: {e}"
+    -- with no mark there is nothing to refresh, so the lists are read only when there is one
+    for h in (← named !marked.isEmpty) do
+      if let .error e ← sh.refresh #[h] marked then IO.eprintln s!"usage-manifest: {e}"
     match ← sh.putObject path m.bytes with
     | .ok true =>
       IO.println s!"usage-manifest: {path} ({m.modules.size} modules, {withEntry} with an entry) in {sh.root}"

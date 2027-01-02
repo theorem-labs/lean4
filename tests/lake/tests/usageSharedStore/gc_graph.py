@@ -8,6 +8,9 @@ leaves them: each entry is canonical JSON under its own SHA-256, in the index of
   gc_graph.py listed ROOT ENTRY         every blob that the closure's list of ENTRY names
   gc_graph.py state ROOT                every file that a collection may change, one line each
   gc_graph.py break ROOT ENTRY FAULT    one fault beside ENTRY's index; `mend ROOT ENTRY` takes each fault back
+  gc_graph.py reach ROOT ENTRY TAG OUT  a blob that only a closure's list names, the list, and the manifest file OUT of
+                                        commit `reach` whose one row holds inline a copy of ENTRY with that list; prints
+                                        `blob` and `list`
 
 `old` and `inline` print `entry`, `identity`, `index`, and one `own` line for each blob that nothing else names. A
 version-1 entry has the fields of `Lake.Usage.Entry` but `keys` and `closure`; its identity hashes `formats.entry = 1`, so
@@ -88,16 +91,35 @@ def told(entry, own):
     print("\n".join("own " + h for h in sorted(own.values())))
 
 
-def manifest(root, commit, entry, inline):
-    """A manifest of one module, whose row binds `entry` and carries the bytes `inline`."""
+def manifest(root, commit, entry, inline, out=None):
+    """A manifest of one module, whose row binds `entry` and carries the bytes `inline`; in the store, or in the file
+    `out`."""
     def digest(h):
         return h and "%s:%d" % (h, os.path.getsize(os.path.join(root, "cas", h)))
     reads = entry["reads"] and open(os.path.join(root, "cas", entry["reads"]), encoding="utf-8").read()
     row = {"identity": entry["identity"], "kept": False, "entry": "%s:%d" % (sha(inline), len(inline.encode())),
            "entryBytes": inline, "readsBytes": reads, "parts": {p: digest(h) for p, h in entry["outputs"].items()},
            **{k: digest(entry[k]) for k in ("trace", "contrib", "times", "reads")}}
-    write(root, "manifests/%s/lake.json" % commit,
-          text({"v": 1, "commit": commit, "builder": "lake", "modules": {entry["module"]: row}}))
+    doc = text({"v": 1, "commit": commit, "builder": "lake", "modules": {entry["module"]: row}})
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(doc)
+    else:
+        write(root, "manifests/%s/lake.json" % commit, doc)
+
+
+def reach(root, name, tag, out):
+    """A blob that only the list `l` names (`QLST`, version 1, a shape, one module item of flags 0), `l`, and the
+    manifest file `out` of commit `reach`, whose row holds inline the entry `name` with `l` as its closure's list. No index
+    names that entry, so nothing in the store names the blob or the list."""
+    x = put(root, "%s: a blob that only a closure's list names" % tag)
+    lst = put(root, b"QLST\x01" + bytes.fromhex(sha("%s: a shape" % tag)) + b"\x00\x00\x00" + bytes.fromhex(x))
+    entry = entry_of(root, name)
+    if not entry.get("closure"):
+        sys.exit("UNKNOWN: the entry %s has no closure's list" % name)
+    entry["closure"] = lst
+    manifest(root, "reach", entry, text(entry), out)
+    print("blob %s\nlist %s" % (x, lst))
 
 
 def names(root, entry):
@@ -197,7 +219,8 @@ def main():
             sys.exit("UNKNOWN: the entry %s lists no blob" % args[0])
         print("\n".join(sorted(set(found))))
     else:
-        {"evict": evict, "loose": loose, "state": state, "break": damage, "mend": mend}[command](root, *args)
+        {"evict": evict, "loose": loose, "state": state, "break": damage, "mend": mend, "reach": reach}[command](
+            root, *args)
 
 
 if __name__ == "__main__":

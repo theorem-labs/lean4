@@ -1328,7 +1328,10 @@ USAGE:
 Uploads <manifest> as `manifests/<sha>/<name>.json`: what one build of the
 commit made of each module (`{\"v\":1, \"commit\", \"builder\", \"modules\"}`),
 once each row's inline entry and file checks hash to its digests. A manifest
-that another run put there first is left as it is."
+that another run put there first is left as it is. Before the upload, each blob
+that a collection marked is refreshed among those that the manifest names and
+those that the closure's list of each entry it names names in turn, so that a
+collection running meanwhile keeps them."
 
 def helpCacheUsageGc :=
 "Delete the usage store's blobs that nothing has referenced for a while
