@@ -121,7 +121,7 @@ extern lean_object* l_Std_Format_defWidth;
 lean_object* l_Std_Format_pretty(lean_object*, lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_MessageData_ofFormat(lean_object*);
 lean_object* l_Lean_Name_mkStr3(lean_object*, lean_object*, lean_object*);
-lean_object* lean_io_mono_nanos_now();
+lean_object* lean_io_mono_nanos_now_unobserved();
 double lean_float_div(double, double);
 extern lean_object* l_Lean_trace_profiler;
 lean_object* l_Lean_PersistentArray_append___redArg(lean_object*, lean_object*);
@@ -129,7 +129,7 @@ double lean_float_sub(double, double);
 uint8_t lean_float_decLt(double, double);
 extern lean_object* l_Lean_trace_profiler_useHeartbeats;
 extern lean_object* l_Lean_trace_profiler_threshold;
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 static lean_once_cell_t l_Lean_Meta_Tactic_BVDecide_Cegar_FunModel_instInhabitedEntry_default___closed__0_once = LEAN_ONCE_CELL_INITIALIZER;
 static lean_object* l_Lean_Meta_Tactic_BVDecide_Cegar_FunModel_instInhabitedEntry_default___closed__0;
 static lean_once_cell_t l_Lean_Meta_Tactic_BVDecide_Cegar_FunModel_instInhabitedEntry_default___closed__1_once = LEAN_ONCE_CELL_INITIALIZER;
@@ -10034,7 +10034,7 @@ goto v___jp_3914_;
 v___jp_3875_:
 {
 lean_object* v___x_3879_; double v___x_3880_; double v___x_3881_; double v___x_3882_; double v___x_3883_; double v___x_3884_; lean_object* v___x_3885_; lean_object* v___x_3886_; lean_object* v___x_3887_; lean_object* v___x_3888_; lean_object* v___x_3889_; 
-v___x_3879_ = lean_io_mono_nanos_now();
+v___x_3879_ = lean_io_mono_nanos_now_unobserved();
 v___x_3880_ = lean_float_of_nat(v___y_3876_);
 v___x_3881_ = lean_float_once(&l_Lean_Meta_Tactic_BVDecide_Cegar_checkUf___closed__3, &l_Lean_Meta_Tactic_BVDecide_Cegar_checkUf___closed__3_once, _init_l_Lean_Meta_Tactic_BVDecide_Cegar_checkUf___closed__3);
 v___x_3882_ = lean_float_div(v___x_3880_, v___x_3881_);
@@ -10065,7 +10065,7 @@ goto v___jp_3875_;
 v___jp_3896_:
 {
 lean_object* v___x_3900_; double v___x_3901_; double v___x_3902_; lean_object* v___x_3903_; lean_object* v___x_3904_; lean_object* v___x_3905_; lean_object* v___x_3906_; lean_object* v___x_3907_; 
-v___x_3900_ = lean_io_get_num_heartbeats();
+v___x_3900_ = lean_io_get_num_heartbeats_unobserved();
 v___x_3901_ = lean_float_of_nat(v___y_3897_);
 v___x_3902_ = lean_float_of_nat(v___x_3900_);
 v___x_3903_ = lean_box_float(v___x_3901_);
@@ -10102,7 +10102,7 @@ v___x_3918_ = l_Lean_Option_get___at___00Lean_Meta_Tactic_BVDecide_Cegar_checkUf
 if (v___x_3918_ == 0)
 {
 lean_object* v___x_3919_; lean_object* v_tacticContext_3920_; lean_object* v_config_3921_; uint8_t v_uf_3922_; 
-v___x_3919_ = lean_io_mono_nanos_now();
+v___x_3919_ = lean_io_mono_nanos_now_unobserved();
 v_tacticContext_3920_ = lean_ctor_get(v_a_3793_, 2);
 v_config_3921_ = lean_ctor_get(v_tacticContext_3920_, 5);
 v_uf_3922_ = lean_ctor_get_uint8(v_config_3921_, sizeof(void*)*3 + 11);
@@ -10217,7 +10217,7 @@ goto v___jp_3875_;
 else
 {
 lean_object* v___x_3953_; lean_object* v_tacticContext_3954_; lean_object* v_config_3955_; uint8_t v_uf_3956_; 
-v___x_3953_ = lean_io_get_num_heartbeats();
+v___x_3953_ = lean_io_get_num_heartbeats_unobserved();
 v_tacticContext_3954_ = lean_ctor_get(v_a_3793_, 2);
 v_config_3955_ = lean_ctor_get(v_tacticContext_3954_, 5);
 v_uf_3956_ = lean_ctor_get_uint8(v_config_3955_, sizeof(void*)*3 + 11);

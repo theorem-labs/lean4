@@ -472,7 +472,7 @@ _start:
 lean_object* v___x_142_; lean_object* v___x_143_; lean_object* v___x_144_; lean_object* v___x_145_; lean_object* v___x_146_; lean_object* v___x_147_; 
 v___x_142_ = ((lean_object*)(l_Lean_getConstInfoCtor___at___00Lean_Meta_compatibleCtors_spec__0___closed__6));
 v___x_143_ = lean_unsigned_to_nat(11u);
-v___x_144_ = lean_unsigned_to_nat(122u);
+v___x_144_ = lean_unsigned_to_nat(123u);
 v___x_145_ = ((lean_object*)(l_Lean_getConstInfoCtor___at___00Lean_Meta_compatibleCtors_spec__0___closed__5));
 v___x_146_ = ((lean_object*)(l_Lean_getConstInfoCtor___at___00Lean_Meta_compatibleCtors_spec__0___closed__4));
 v___x_147_ = l_mkPanicMessageWithDecl(v___x_146_, v___x_145_, v___x_144_, v___x_143_, v___x_142_);

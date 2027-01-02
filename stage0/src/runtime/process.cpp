@@ -68,6 +68,7 @@ extern "C" LEAN_EXPORT obj_res lean_io_process_get_current_dir() {
     char path[MAX_PATH];
     DWORD sz = GetCurrentDirectory(MAX_PATH, path);
     if (sz != 0) {
+        lean_io_record_name(std::string(path, sz).c_str(), "cwd", "dir");
         return io_result_mk_ok(lean_mk_string_from_bytes(path, sz));
     } else {
         return io_result_mk_error((sstream() << GetLastError()).str());
@@ -75,6 +76,8 @@ extern "C" LEAN_EXPORT obj_res lean_io_process_get_current_dir() {
 }
 
 extern "C" LEAN_EXPORT obj_res lean_io_process_set_current_dir(b_obj_arg path) {
+    // Whether it succeeds observes the directory, recorded against the working directory before the change
+    lean_io_record_path(string_cstr(path), "chdir");
     if (SetCurrentDirectory(string_cstr(path))) {
         return io_result_mk_ok(box(0));
     } else {
@@ -320,6 +323,7 @@ void finalize_process() {}
 extern "C" LEAN_EXPORT obj_res lean_io_process_get_current_dir() {
     char path[PATH_MAX];
     if (getcwd(path, PATH_MAX)) {
+        lean_io_record_name(path, "cwd", "dir");
         return io_result_mk_ok(mk_string(path));
     } else {
         return io_result_mk_error(decode_io_error(errno, nullptr));
@@ -327,6 +331,8 @@ extern "C" LEAN_EXPORT obj_res lean_io_process_get_current_dir() {
 }
 
 extern "C" LEAN_EXPORT obj_res lean_io_process_set_current_dir(b_obj_arg path) {
+    // Whether it succeeds observes the directory, recorded against the working directory before the change
+    lean_io_record_path(string_cstr(path), "chdir");
     if (!chdir(string_cstr(path))) {
         return io_result_mk_ok(box(0));
     } else {
@@ -695,6 +701,13 @@ extern "C" lean_object* lean_mk_io_error_other_error(uint32_t, lean_object*);
 
 extern "C" LEAN_EXPORT obj_res lean_io_process_spawn(obj_arg args_) {
     object_ref args(args_);
+    {
+        // The read record (`IO.startReadRecord`) holds the program a compile runs, as a file it reads: the program's
+        // own reads are not recorded
+        string_ref cmd = cnstr_get_ref_t<string_ref>(args, 1);
+        option_ref<string_ref> cwd = cnstr_get_ref_t<option_ref<string_ref>>(args, 3);
+        lean_io_record_spawn(cmd.data(), cwd ? cwd.get()->data() : nullptr);
+    }
     object_ref stdio_cfg = cnstr_get_ref(args, 0);
     stdio stdin_mode  = static_cast<stdio>(cnstr_get_uint8(stdio_cfg.raw(), 0));
     stdio stdout_mode = static_cast<stdio>(cnstr_get_uint8(stdio_cfg.raw(), 1));

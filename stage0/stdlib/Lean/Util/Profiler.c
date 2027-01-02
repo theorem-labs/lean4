@@ -98,7 +98,7 @@ lean_object* lean_array_get(lean_object*, lean_object*, lean_object*);
 double lean_uint64_to_float(uint64_t);
 double lean_float_add(double, double);
 lean_object* lean_array_set(lean_object*, lean_object*, lean_object*);
-lean_object* lean_io_mono_nanos_now();
+lean_object* lean_io_mono_nanos_now_unobserved();
 double lean_float_div(double, double);
 static lean_once_cell_t l_Lean_Firefox_instInhabitedMilliseconds_default___closed__0_once = LEAN_ONCE_CELL_INITIALIZER;
 static double l_Lean_Firefox_instInhabitedMilliseconds_default___closed__0;
@@ -16796,7 +16796,7 @@ _start:
 lean_object* v___f_5241_; lean_object* v_tids_5242_; lean_object* v___x_5243_; lean_object* v_size_5244_; lean_object* v_buckets_5245_; double v___x_5246_; double v___x_5247_; double v___x_5248_; lean_object* v___y_5250_; lean_object* v___y_5251_; lean_object* v___y_5252_; lean_object* v___y_5286_; lean_object* v___y_5287_; lean_object* v___y_5288_; lean_object* v___y_5289_; lean_object* v___y_5290_; lean_object* v___y_5291_; lean_object* v___y_5294_; lean_object* v___y_5295_; lean_object* v___y_5296_; lean_object* v___y_5297_; lean_object* v___y_5298_; lean_object* v___y_5299_; lean_object* v___y_5302_; lean_object* v___x_5309_; lean_object* v___x_5310_; lean_object* v___x_5311_; uint8_t v___x_5312_; 
 v___f_5241_ = ((lean_object*)(l_Lean_Firefox_Profile_export___closed__0));
 v_tids_5242_ = l_Array_groupByKey___at___00Lean_Firefox_Profile_export_spec__0___redArg(v___f_5241_, v_traceStates_5238_);
-v___x_5243_ = lean_io_mono_nanos_now();
+v___x_5243_ = lean_io_mono_nanos_now_unobserved();
 v_size_5244_ = lean_ctor_get(v_tids_5242_, 0);
 lean_inc(v_size_5244_);
 v_buckets_5245_ = lean_ctor_get(v_tids_5242_, 1);

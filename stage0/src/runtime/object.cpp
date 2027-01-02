@@ -10,6 +10,7 @@ Author: Leonardo de Moura
 #include <vector>
 #include <deque>
 #include <cmath>
+#include <climits>
 #include <lean/lean.h>
 #include "runtime/object.h"
 #include "runtime/thread.h"
@@ -808,6 +809,17 @@ extern "C" LEAN_EXPORT void lean_mark_mt(object * o) {
 
 LEAN_THREAD_PTR(lean_task_object, g_current_task_object);
 
+/* The hooks through which a task takes on the command its spawner's reads were attributed to (LINUX-2693): the usage
+recorder (`src/library/usage_digest.cpp`) installs them; `capture` gives the calling thread's command, `swap` sets it and
+gives the one it replaces. Unset, a task runs under the command its worker thread has. */
+static uint64_t (*g_task_command_capture)() = nullptr;
+static uint64_t (*g_task_command_swap)(uint64_t) = nullptr;
+
+extern "C" LEAN_EXPORT void lean_set_task_command_hooks(uint64_t (*capture)(), uint64_t (*swap)(uint64_t)) {
+    g_task_command_capture = capture;
+    g_task_command_swap = swap;
+}
+
 static lean_task_imp * alloc_task_imp(obj_arg c, unsigned prio, bool keep_alive) {
     lean_task_imp * imp = (lean_task_imp*)lean_alloc_small_object(sizeof(lean_task_imp));
     imp->m_closure     = c;
@@ -817,6 +829,7 @@ static lean_task_imp * alloc_task_imp(obj_arg c, unsigned prio, bool keep_alive)
     imp->m_canceled    = false;
     imp->m_keep_alive  = keep_alive;
     imp->m_deleted     = false;
+    imp->m_usage_command = g_task_command_capture ? g_task_command_capture() : 0;
     return imp;
 }
 
@@ -847,6 +860,81 @@ class task_manager {
     condition_variable                            m_task_finished_cv;
     condition_variable                            m_dedicated_finished_cv;
     bool                                          m_shutting_down{false};
+    // Growth pacing (`lean_task_pool_set_growth`, off by default): past `m_eager_std_workers` standard workers, a worker
+    // starts only once queued tasks have found no free worker for `m_spawn_delay` (`m_pacer`). After each further such
+    // delay the pacer starts twice as many as before, at most `m_eager_std_workers` (and at least one) at once and one
+    // per queued task, but none after a delay in which fewer tasks were queued than finished: then the workers already
+    // there drain the queue, and more would only wait idle once they have. Unpaced, a burst of short tasks starts about
+    // one worker per task, as a new worker counts as free only once it runs.
+    unsigned                                      m_eager_std_workers{UINT_MAX};
+    std::chrono::microseconds                     m_spawn_delay{0};
+    std::unique_ptr<lthread>                      m_pacer;
+    condition_variable                            m_pacer_cv;
+    bool                                          m_pacer_waiting{false};
+    uint64_t                                      m_queued_tasks{0};
+    uint64_t                                      m_finished_tasks{0};
+
+    bool paced() const {
+        return m_eager_std_workers != UINT_MAX;
+    }
+
+    bool starved() const {
+        return m_queues_size > 0 && m_idle_std_workers == 0 && m_std_workers.size() < m_max_std_workers;
+    }
+
+    // Starts `n` workers, at most one per queued task and within the pool's limit.
+    void spawn_workers(unsigned n) {
+        unsigned size = m_std_workers.size();
+        if (size >= m_max_std_workers)
+            return;
+        n = std::min({n, m_queues_size, m_max_std_workers - size});
+        for (unsigned i = 0; i < n; i++)
+            spawn_worker();
+    }
+
+    // A queued task finds no free worker: start one now, or leave it to the pacer.
+    void grow() {
+        if (m_std_workers.size() < m_eager_std_workers) {
+            spawn_worker();
+            return;
+        }
+        // The single-threaded stubs have no timed wait, and run an `lthread`'s function at once; there the task manager
+        // is never created.
+#if defined(LEAN_MULTI_THREAD)
+        if (m_shutting_down)
+            return;
+        if (m_pacer) {
+            if (m_pacer_waiting)
+                m_pacer_cv.notify_one();
+            return;
+        }
+        m_pacer.reset(new lthread([this]() {
+            unique_lock<mutex> lock(m_mutex);
+            unsigned batch = 1;
+            while (!m_shutting_down) {
+                if (!paced() || !starved()) {
+                    batch = 1;
+                    m_pacer_waiting = true;
+                    m_pacer_cv.wait(lock);
+                    m_pacer_waiting = false;
+                    continue;
+                }
+                auto deadline = std::chrono::steady_clock::now() + m_spawn_delay;
+                uint64_t queued = m_queued_tasks, finished = m_finished_tasks;
+                while (!m_shutting_down && std::chrono::steady_clock::now() < deadline)
+                    m_pacer_cv.wait_until(lock, deadline);
+                if (m_shutting_down || !paced() || !starved()) {
+                    batch = 1;
+                    continue;
+                }
+                if (m_queued_tasks - queued < m_finished_tasks - finished)
+                    continue;
+                spawn_workers(batch);
+                batch = std::min({2 * batch, std::max(m_eager_std_workers, 1u), m_max_std_workers});
+            }
+        }));
+#endif
+    }
 
     lean_task_object * dequeue() {
         lean_assert(m_queues_size != 0);
@@ -881,8 +969,9 @@ class task_manager {
             m_max_prio = prio;
         m_queues[prio].push_back(t);
         m_queues_size++;
+        m_queued_tasks++;
         if (!m_idle_std_workers && m_std_workers.size() < m_max_std_workers)
-            spawn_worker();
+            grow();
         else
             m_queue_cv.notify_one();
     }
@@ -943,6 +1032,7 @@ class task_manager {
                 m_idle_std_workers--;
                 run_task(lock, t);
                 m_idle_std_workers++;
+                m_finished_tasks++;
                 reset_heartbeat();
             }
             m_idle_std_workers--;
@@ -974,8 +1064,11 @@ class task_manager {
             scoped_current_task_object scope_cur_task(t);
             object * c = imp->m_closure;
             imp->m_closure = nullptr;
+            uint64_t cmd = imp->m_usage_command;
             lock.unlock();
+            uint64_t prev_cmd = g_task_command_swap ? g_task_command_swap(cmd) : 0;
             v = lean_apply_1(c, box(0));
+            if (g_task_command_swap) g_task_command_swap(prev_cmd);
             // If deactivation was delayed by `m_keep_alive`, deactivate after the final execution (`v != nulltpr`)
             if (v != nullptr && imp->m_keep_alive) {
                 lean_dec_ref((lean_object*)t);
@@ -1051,11 +1144,17 @@ public:
     ~task_manager() {
         {
             unique_lock<mutex> lock(m_mutex);
+            // Tasks still queued with no free worker would wait for the pacer, which stops now: start their workers.
+            if (m_pacer && starved())
+                spawn_workers(m_queues_size);
             m_shutting_down = true;
             // we can assume that `m_std_workers` will not be changed after this line
         }
         m_queue_cv.notify_all();
+        m_pacer_cv.notify_all();
 #ifndef LEAN_EMSCRIPTEN
+        if (m_pacer)
+            m_pacer->join();
         // wait for all workers to finish
         for (auto & t : m_std_workers)
             t->join();
@@ -1115,7 +1214,7 @@ public:
         if (in_pool) {
             m_max_std_workers++;
             if (m_idle_std_workers == 0)
-                spawn_worker();
+                grow();
             else
                 m_queue_cv.notify_one();
         }
@@ -1174,6 +1273,12 @@ public:
             return 2; // finished
         }
     }
+
+    void set_growth(unsigned eager_std_workers, unsigned spawn_delay_us) {
+        unique_lock<mutex> lock(m_mutex);
+        m_eager_std_workers = spawn_delay_us == 0 ? UINT_MAX : eager_std_workers;
+        m_spawn_delay = std::chrono::microseconds(spawn_delay_us);
+    }
 };
 
 static task_manager * g_task_manager = nullptr;
@@ -1203,6 +1308,13 @@ extern "C" LEAN_EXPORT uint32 lean_internal_get_hardware_concurrency(obj_arg) {
 
 extern "C" LEAN_EXPORT void lean_init_task_manager() {
     lean_init_task_manager_using(get_lean_num_threads());
+}
+
+/* setTaskPoolGrowth (eager spawnDelayUs : UInt32) : BaseIO Unit */
+extern "C" LEAN_EXPORT obj_res lean_task_pool_set_growth(uint32 eager_std_workers, uint32 spawn_delay_us) {
+    if (g_task_manager)
+        g_task_manager->set_growth(eager_std_workers, spawn_delay_us);
+    return box(0);
 }
 
 extern "C" LEAN_EXPORT void lean_finalize_task_manager() {
@@ -1409,8 +1521,36 @@ obj_res lean_promise_new() {
     return (lean_object *) o;
 }
 
+/* After `lean_finalize_task_manager`, finishes the promise result `t` with `v` as `task_manager::resolve` would, so that
+   `deactivate_task` can free it without the task manager. Taking `m_imp` decides which call finishes `t`. A task that
+   waits for `t` cannot run, not even a `(sync := true)` one, because running it needs the deleted task manager; a
+   deactivated one is freed, as `handle_finished` frees it. */
+static void resolve_without_task_manager(lean_task_object * t, object * v) {
+    lean_task_imp * imp = t->m_imp.exchange(nullptr, std::memory_order_acq_rel);
+    if (!imp) {
+        // `t` is finished already.
+        dec(v);
+        return;
+    }
+    mark_mt(v);
+    t->m_value = v;
+    for (lean_task_object * it = imp->m_head_dep; it;) {
+        lean_task_imp * it_imp = it->m_imp.load(std::memory_order_relaxed);
+        lean_task_object * next_it = it_imp->m_next_dep;
+        it_imp->m_next_dep = nullptr;
+        if (it_imp->m_deleted)
+            free_task(it);
+        it = next_it;
+    }
+    free_task_imp(imp);
+}
+
 void lean_promise_resolve(obj_arg value, b_obj_arg promise) {
-    g_task_manager->resolve(lean_to_promise(promise)->m_result, mk_option_some(value));
+    lean_task_object * t = lean_to_promise(promise)->m_result;
+    if (g_task_manager)
+        g_task_manager->resolve(t, mk_option_some(value));
+    else
+        resolve_without_task_manager(t, mk_option_some(value));
 }
 
 extern "C" LEAN_EXPORT obj_res lean_io_promise_new() {
@@ -1430,8 +1570,12 @@ extern "C" LEAN_EXPORT obj_res lean_io_promise_result_opt(b_obj_arg promise) {
 }
 
 void deactivate_promise(lean_promise_object * promise) {
-    g_task_manager->resolve(promise->m_result, mk_option_none());
-    lean_dec_ref((lean_object *)promise->m_result);
+    lean_task_object * t = promise->m_result;
+    if (g_task_manager)
+        g_task_manager->resolve(t, mk_option_none());
+    else
+        resolve_without_task_manager(t, mk_option_none());
+    lean_dec_ref((lean_object *)t);
     lean_free_small_object((lean_object *)promise);
 }
 

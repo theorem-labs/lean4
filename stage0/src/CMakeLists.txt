@@ -7,6 +7,31 @@ if(NOT DEFINED STAGE)
 endif()
 include(ExternalProject)
 project(LEAN CXX C)
+
+# The toolchain's files are stamped (`lean --verify-toolchain`, doc/dev/usage-trace.md C3), and a build admits the
+# toolchain only while every stamp holds. `file(COPY)` and `configure_file` set an unchanged output's mode again at every
+# configure, which moves its status-change time, so a file of the toolchain that configure writes is written only when
+# its bytes change: `lean_toolchain_copy` copies `src` (with its mode) to `dest`, of the same file name, only then.
+function(lean_toolchain_copy src dest)
+  file(SHA256 "${src}" new)
+  if(EXISTS "${dest}")
+    file(SHA256 "${dest}" old)
+    if(new STREQUAL old)
+      return()
+    endif()
+    file(REMOVE "${dest}")
+  endif()
+  get_filename_component(dir "${dest}" DIRECTORY)
+  file(COPY "${src}" DESTINATION "${dir}")
+endfunction()
+
+# `configure_file(in dest ARGN)` for a file of the toolchain: configured outside it, then copied (`lean_toolchain_copy`).
+function(lean_toolchain_configure in dest)
+  file(RELATIVE_PATH rel "${CMAKE_BINARY_DIR}" "${dest}")
+  configure_file("${in}" "${CMAKE_BINARY_DIR}/configured/${rel}" ${ARGN})
+  lean_toolchain_copy("${CMAKE_BINARY_DIR}/configured/${rel}" "${dest}")
+endfunction()
+
 set(LEAN_VERSION_MAJOR 4)
 set(LEAN_VERSION_MINOR 36)
 set(LEAN_VERSION_PATCH 0)
@@ -53,9 +78,20 @@ set(
   CACHE STRING
   "Additional flags used by the C++ compiler. Unlike `CMAKE_CXX_FLAGS`, these will not be used to build e.g. cadical."
 )
+# A native-tool bundle for a toolchain that `script/prepare-llvm-*.sh` does not build (a development or test build): an
+# LLVM installation (e.g., `/usr/lib/llvm-21`) whose `clang`, `ld.lld` and `llvm-ar` the `llvm_bundle` target copies
+# into the toolchain, as a release's toolchain bundles them. Lake reuses a native step's output only when every tool it
+# runs is in the toolchain's bundle (`Lake.Internal.nativeReuse`), so with the bundle the tests' compiler is the
+# bundled `clang`. Linux only.
+set(LEAN_LLVM_BUNDLE_ROOT "" CACHE PATH "LLVM installation whose clang, ld.lld and llvm-ar the toolchain bundles")
+if(LEAN_LLVM_BUNDLE_ROOT)
+  set(LEAN_TEST_CC "${CMAKE_BINARY_DIR}/bin/clang")
+else()
+  set(LEAN_TEST_CC "${CMAKE_C_COMPILER}")
+endif()
 set(
   LEAN_TEST_VARS
-  "LEAN_CC=${CMAKE_C_COMPILER}"
+  "LEAN_CC=${LEAN_TEST_CC}"
   CACHE STRING
   "Additional environment variables used when running tests"
 )
@@ -272,6 +308,9 @@ endif()
 
 if(NOT MSVC)
   set(CMAKE_CXX_FLAGS "-Wall -Wextra -std=c++20 ${CMAKE_CXX_FLAGS}")
+  # The paths of this build are compiled into the toolchain (`__FILE__` in `lean_always_assert`, debug info): mapped to
+  # fixed names, two builds of one commit at different paths give one `compilerDigest` (doc/dev/usage-trace.md, C3)
+  string(APPEND CMAKE_CXX_FLAGS " -ffile-prefix-map=${CMAKE_SOURCE_DIR}=src -ffile-prefix-map=${CMAKE_BINARY_DIR}=build")
   set(CMAKE_CXX_FLAGS_DEBUG "-g3 ${CMAKE_CXX_FLAGS_DEBUG}")
   if(CMAKE_SYSTEM_NAME MATCHES "Emscripten")
     # smallest+slower | -Oz .. -Os .. -O3 | largest+faster
@@ -547,7 +586,11 @@ endif()
 # flags for user binaries = flags for toolchain binaries + Lake (and deps)
 set(LEANC_STATIC_LINKER_FLAGS " ${TOOLCHAIN_STATIC_LINKER_FLAGS} -lLake -lLeanExport")
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
-  set(LEANC_SHARED_LINKER_FLAGS " ${TOOLCHAIN_SHARED_LINKER_FLAGS} -Wl,--as-needed -lLake_shared -Wl,--no-as-needed")
+  # `--as-needed` stays on for the libraries `LEAN_EXTRA_LINKER_FLAGS` names after these flags (GMP, libuv, OpenSSL,
+  # libm): a user shared library, such as a module's, gets the Lean runtime from the process that loads it, so it names
+  # one of them only where its own code calls it. Named anyway, a library that `lean` does not load itself (libssl)
+  # would be mapped by loading the module's library, a host file that no compile key binds.
+  set(LEANC_SHARED_LINKER_FLAGS " ${TOOLCHAIN_SHARED_LINKER_FLAGS} -Wl,--as-needed -lLake_shared")
 else()
   set(LEANC_SHARED_LINKER_FLAGS " ${TOOLCHAIN_SHARED_LINKER_FLAGS} -lLake_shared")
 endif()
@@ -758,21 +801,21 @@ endif()
 string(APPEND LEAN_EXTRA_MAKE_OPTS " ${LEAN_EXTRA_OPTS}")
 
 # Version
-configure_file("${LEAN_SOURCE_DIR}/version.h.in" "${LEAN_BINARY_DIR}/include/lean/version.h")
+lean_toolchain_configure("${LEAN_SOURCE_DIR}/version.h.in" "${LEAN_BINARY_DIR}/include/lean/version.h")
 if(STAGE EQUAL 0)
   set(LEAN_IS_STAGE0 "#define LEAN_IS_STAGE0 1")
 else()
   set(LEAN_IS_STAGE0 "#define LEAN_IS_STAGE0 0")
 endif()
-configure_file("${LEAN_SOURCE_DIR}/config.h.in" "${LEAN_BINARY_DIR}/include/lean/config.h")
+lean_toolchain_configure("${LEAN_SOURCE_DIR}/config.h.in" "${LEAN_BINARY_DIR}/include/lean/config.h")
 if(USE_MIMALLOC)
-  file(
-    COPY "${LEAN_BINARY_DIR}/../mimalloc/src/mimalloc/include/mimalloc.h"
-    DESTINATION "${LEAN_BINARY_DIR}/include/lean"
+  lean_toolchain_copy(
+    "${LEAN_BINARY_DIR}/../mimalloc/src/mimalloc/include/mimalloc.h"
+    "${LEAN_BINARY_DIR}/include/lean/mimalloc.h"
   )
 endif()
 install(DIRECTORY ${LEAN_BINARY_DIR}/include/ DESTINATION include)
-configure_file(${LEAN_SOURCE_DIR}/lean.mk.in ${LEAN_BINARY_DIR}/share/lean/lean.mk)
+lean_toolchain_configure(${LEAN_SOURCE_DIR}/lean.mk.in ${LEAN_BINARY_DIR}/share/lean/lean.mk)
 install(DIRECTORY ${LEAN_BINARY_DIR}/share/ DESTINATION share)
 
 include_directories(${LEAN_SOURCE_DIR})
@@ -1162,7 +1205,84 @@ if(STAGE GREATER 0 AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten")
   )
 endif()
 
-file(COPY ${LEAN_SOURCE_DIR}/bin/leanmake DESTINATION ${CMAKE_BINARY_DIR}/bin)
+# The native-tool bundle of `LEAN_LLVM_BUNDLE_ROOT` (above): `clang`, `ld.lld` and `llvm-ar` as real files in `bin/`,
+# the `libLLVM` and `libclang-cpp` libraries they load in `lib/` (their run path is `$ORIGIN/../lib`), clang's resource
+# directory in `lib/clang/`, and `bin/clang.cfg`, which clang reads beside itself, so that the bundled clang links with
+# the bundled `ld.lld`. Every file is in the manifest (`script/usage/compiler-digest.py`), outside `compilerDigest`, and
+# Lake's native traces hold their exact SHA-256 (`Lake.ToolchainTraces.nativeCompile`).
+if(LEAN_LLVM_BUNDLE_ROOT AND STAGE GREATER 0)
+  if(NOT CMAKE_SYSTEM_NAME MATCHES "Linux")
+    message(FATAL_ERROR "LEAN_LLVM_BUNDLE_ROOT is supported on Linux only")
+  endif()
+  set(_bundle_cmds)
+  foreach(_tool clang ld.lld llvm-ar)
+    if(NOT EXISTS "${LEAN_LLVM_BUNDLE_ROOT}/bin/${_tool}")
+      message(FATAL_ERROR "LEAN_LLVM_BUNDLE_ROOT: there is no ${LEAN_LLVM_BUNDLE_ROOT}/bin/${_tool}")
+    endif()
+    list(APPEND _bundle_cmds COMMAND cp -uL "${LEAN_LLVM_BUNDLE_ROOT}/bin/${_tool}" "${CMAKE_BINARY_DIR}/bin/${_tool}")
+  endforeach()
+  file(GLOB _bundle_libs "${LEAN_LLVM_BUNDLE_ROOT}/lib/libLLVM.so.*" "${LEAN_LLVM_BUNDLE_ROOT}/lib/libclang-cpp.so.*")
+  foreach(_lib ${_bundle_libs})
+    get_filename_component(_name "${_lib}" NAME)
+    list(APPEND _bundle_cmds COMMAND cp -uL "${_lib}" "${CMAKE_BINARY_DIR}/lib/${_name}")
+  endforeach()
+  # Written beside the build, and copied into the toolchain only when it differs: a configure run after the toolchain's
+  # admission (a later `make`, `make install`) must not move the toolchain file's stamp
+  file(WRITE "${CMAKE_BINARY_DIR}/llvm-bundle/clang.cfg" "-fuse-ld=lld\n")
+  add_custom_target(
+    llvm_bundle
+    ALL
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/bin" "${CMAKE_BINARY_DIR}/lib"
+    ${_bundle_cmds}
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_BINARY_DIR}/llvm-bundle/clang.cfg"
+      "${CMAKE_BINARY_DIR}/bin/clang.cfg"
+    COMMAND cp -ruL "${LEAN_LLVM_BUNDLE_ROOT}/lib/clang" "${CMAKE_BINARY_DIR}/lib/"
+    VERBATIM
+  )
+endif()
+
+# Steps 2 to 5 of the toolchain's identity (`script/usage/compiler-digest.py`, `doc/dev/usage-trace.md` C3): the digest
+# of the built compiler, the stamp of every `.olean` header and binary, the toolchain modules' `.qcontrib` records read
+# back from their stamped parts and source headers, and the manifest. They run after every other target that writes the
+# toolchain's `bin/` or `lib/`, as the digest covers those files and the stamp changes them. Off Linux the toolchain
+# keeps its githash stamp when no Python is found.
+if(STAGE GREATER 0 AND NOT CMAKE_SYSTEM_NAME MATCHES "Emscripten")
+  if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+    find_program(LEAN_PYTHON3 NAMES python3 REQUIRED)
+  else()
+    find_program(LEAN_PYTHON3 NAMES python3)
+  endif()
+  if(LEAN_PYTHON3)
+    if(CMAKE_CROSSCOMPILING)
+      set(COMPILER_DIGEST_RUN_LEAN "")
+    else()
+      # step 4 runs this stage's `lean` over each toolchain module's stamped parts and source header
+      set(COMPILER_DIGEST_RUN_LEAN "--run-lean" --sources "${LEAN_SOURCE_DIR}" --sources "${LEAN_SOURCE_DIR}/lake")
+    endif()
+    add_custom_target(
+      compiler_digest
+      ALL
+      COMMAND
+        "${LEAN_PYTHON3}" "${LEAN_SOURCE_DIR}/../script/usage/compiler-digest.py" build "${CMAKE_BINARY_DIR}"
+        --githash "${GIT_SHA1}" ${COMPILER_DIGEST_RUN_LEAN}
+      VERBATIM
+    )
+    foreach(
+      T
+      make_stdlib lean leanshared Init_shared lake_shared lake leanchecker leanir leanexport leanc leancpp leanrt
+      copy-cadical copy-cadical-lib copy-leantar lean-headers llvm_bundle
+    )
+      if(TARGET ${T})
+        get_target_property(_imported ${T} IMPORTED)
+        if(NOT _imported)
+          add_dependencies(compiler_digest ${T})
+        endif()
+      endif()
+    endforeach()
+  endif()
+endif()
+
+lean_toolchain_copy(${LEAN_SOURCE_DIR}/bin/leanmake ${CMAKE_BINARY_DIR}/bin/leanmake)
 
 install(DIRECTORY "${CMAKE_BINARY_DIR}/bin/" USE_SOURCE_PERMISSIONS DESTINATION bin)
 
@@ -1198,7 +1318,7 @@ install(
   PATTERN "*.rsp" EXCLUDE
   PATTERN "*.filelist" EXCLUDE
   PATTERN "*.usage" EXCLUDE
-  PATTERN "*.usekey" EXCLUDE
+  PATTERN "compiler-digest.verified" EXCLUDE
 )
 
 # symlink source into expected installation location for go-to-definition, if file system allows it

@@ -18,12 +18,12 @@ lean_object* l_Repr_addAppParen(lean_object*, lean_object*);
 uint8_t lean_nat_dec_le(lean_object*, lean_object*);
 lean_object* lean_nat_to_int(lean_object*);
 lean_object* l_Nat_reprFast(lean_object*);
-lean_object* lean_mk_empty_array_with_capacity(lean_object*);
-lean_object* l_Array_push___boxed(lean_object*, lean_object*, lean_object*);
 lean_object* l_Lean_Name_mkStr3(lean_object*, lean_object*, lean_object*);
+lean_object* lean_mk_empty_array_with_capacity(lean_object*);
 uint8_t lean_name_eq(lean_object*, lean_object*);
 uint8_t lean_nat_dec_eq(lean_object*, lean_object*);
-lean_object* l_Lean_registerPersistentEnvExtensionUnsafe___redArg(lean_object*);
+lean_object* l_Array_push___boxed(lean_object*, lean_object*, lean_object*);
+lean_object* l_Lean_registerPersistentEnvExtensionWithPolicyUnsafe___redArg(lean_object*, lean_object*, lean_object*, uint8_t, lean_object*);
 lean_object* lean_obj_tag_nat(lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Doc_DeferredCheckSite_ctorIdx___impl(lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Doc_DeferredCheckSite_ctorIdx___impl___boxed(lean_object*);
@@ -64,46 +64,50 @@ LEAN_EXPORT lean_object* l_Lean_Doc_instBEqDeferredCheckSite_beq___boxed(lean_ob
 static const lean_closure_object l_Lean_Doc_instBEqDeferredCheckSite___closed__0_value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l_Lean_Doc_instBEqDeferredCheckSite_beq___boxed, .m_arity = 2, .m_num_fixed = 0, .m_objs = {} };
 static const lean_object* l_Lean_Doc_instBEqDeferredCheckSite___closed__0 = (const lean_object*)&l_Lean_Doc_instBEqDeferredCheckSite___closed__0_value;
 LEAN_EXPORT const lean_object* l_Lean_Doc_instBEqDeferredCheckSite = (const lean_object*)&l_Lean_Doc_instBEqDeferredCheckSite___closed__0_value;
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object*, lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object*, lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object*, lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object*, lean_object*, lean_object*);
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object*, lean_object*, lean_object*, lean_object*);
-static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed, .m_arity = 1, .m_num_fixed = 0, .m_objs = {} };
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed, .m_arity = 2, .m_num_fixed = 0, .m_objs = {} };
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed, .m_arity = 1, .m_num_fixed = 0, .m_objs = {} };
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_string_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 5, .m_capacity = 5, .m_length = 4, .m_data = "Lean"};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_string_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 4, .m_capacity = 4, .m_length = 3, .m_data = "Doc"};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_string_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 17, .m_capacity = 17, .m_length = 16, .m_data = "deferredCheckExt"};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value_aux_0 = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 8, .m_other = 2, .m_tag = 1}, .m_objs = {((lean_object*)(((size_t)(0) << 1) | 1)),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(70, 193, 83, 126, 233, 67, 208, 165)}};
-static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value_aux_1 = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 8, .m_other = 2, .m_tag = 1}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value_aux_0),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(78, 12, 7, 185, 212, 110, 129, 118)}};
-static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 8, .m_other = 2, .m_tag = 1}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value_aux_1),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(59, 235, 188, 137, 78, 141, 125, 233)}};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_array_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_array_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 246}, .m_size = 0, .m_capacity = 0, .m_data = {}};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*1, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed, .m_arity = 2, .m_num_fixed = 1, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value)} };
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*1, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed, .m_arity = 4, .m_num_fixed = 1, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value)} };
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*1, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l_Array_push___boxed, .m_arity = 3, .m_num_fixed = 1, .m_objs = {((lean_object*)(((size_t)(0) << 1) | 1))} };
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*8 + 8, .m_other = 8, .m_tag = 0}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)(((size_t)(0) << 1) | 1)),((lean_object*)(((size_t)(0) << 1) | 1)),LEAN_SCALAR_PTR_LITERAL(0, 0, 0, 0, 0, 0, 0, 0)}};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 0, .m_other = 2, .m_tag = 0}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value)}};
-static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2__value;
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_();
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object*, lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object*, lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object*, lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object*, lean_object*, lean_object*);
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object*, lean_object*, lean_object*, lean_object*);
+static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed, .m_arity = 1, .m_num_fixed = 0, .m_objs = {} };
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed, .m_arity = 2, .m_num_fixed = 0, .m_objs = {} };
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed, .m_arity = 1, .m_num_fixed = 0, .m_objs = {} };
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_string_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 5, .m_capacity = 5, .m_length = 4, .m_data = "Lean"};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_string_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 4, .m_capacity = 4, .m_length = 3, .m_data = "Doc"};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_string_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 17, .m_capacity = 17, .m_length = 16, .m_data = "deferredCheckExt"};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value_aux_0 = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 8, .m_other = 2, .m_tag = 1}, .m_objs = {((lean_object*)(((size_t)(0) << 1) | 1)),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(70, 193, 83, 126, 233, 67, 208, 165)}};
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value_aux_1 = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 8, .m_other = 2, .m_tag = 1}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value_aux_0),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(78, 12, 7, 185, 212, 110, 129, 118)}};
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 8, .m_other = 2, .m_tag = 1}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value_aux_1),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__5_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(59, 235, 188, 137, 78, 141, 125, 233)}};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_array_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_array_object) + sizeof(void*)*0, .m_other = 0, .m_tag = 246}, .m_size = 0, .m_capacity = 0, .m_data = {}};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*1, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed, .m_arity = 2, .m_num_fixed = 1, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value)} };
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*1, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed, .m_arity = 4, .m_num_fixed = 1, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__7_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value)} };
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_closure_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_closure_object) + sizeof(void*)*1, .m_other = 0, .m_tag = 245}, .m_fun = (void*)l_Array_push___boxed, .m_arity = 3, .m_num_fixed = 1, .m_objs = {((lean_object*)(((size_t)(0) << 1) | 1))} };
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*8 + 8, .m_other = 8, .m_tag = 0}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__6_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__8_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__9_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__10_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)(((size_t)(0) << 1) | 1)),((lean_object*)(((size_t)(0) << 1) | 1)),LEAN_SCALAR_PTR_LITERAL(0, 0, 0, 0, 0, 0, 0, 0)}};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*2 + 0, .m_other = 2, .m_tag = 0}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__11_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value)}};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__13_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*1 + 0, .m_other = 1, .m_tag = 1}, .m_objs = {((lean_object*)(((size_t)(1) << 1) | 1))}};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__13_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__13_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+static const lean_ctor_object l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__14_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value = {.m_header = {.m_rc = 0, .m_cs_sz = sizeof(lean_ctor_object) + sizeof(void*)*1 + 8, .m_other = 1, .m_tag = 0}, .m_objs = {((lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__13_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value),LEAN_SCALAR_PTR_LITERAL(0, 0, 0, 0, 1, 0, 0, 0)}};
+static const lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__14_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_ = (const lean_object*)&l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__14_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2__value;
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_();
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object*);
 LEAN_EXPORT lean_object* l_Lean_Doc_deferredCheckExt;
 LEAN_EXPORT lean_object* l_Lean_Doc_DeferredCheckSite_ctorIdx___impl(lean_object* v_x_1_){
 _start:
@@ -385,23 +389,23 @@ v_r_113_ = lean_box(v_res_112_);
 return v_r_113_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object* v___y_116_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object* v___y_116_){
 _start:
 {
 lean_inc_ref(v___y_116_);
 return v___y_116_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object* v___y_117_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object* v___y_117_){
 _start:
 {
 lean_object* v_res_118_; 
-v_res_118_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(v___y_117_);
+v_res_118_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__0_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(v___y_117_);
 lean_dec_ref(v___y_117_);
 return v_res_118_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object* v_x_119_, lean_object* v_s_120_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object* v_x_119_, lean_object* v_s_120_){
 _start:
 {
 lean_object* v___x_121_; 
@@ -413,16 +417,16 @@ lean_ctor_set(v___x_121_, 2, v_s_120_);
 return v___x_121_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object* v_x_122_, lean_object* v_s_123_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object* v_x_122_, lean_object* v_s_123_){
 _start:
 {
 lean_object* v_res_124_; 
-v_res_124_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(v_x_122_, v_s_123_);
+v_res_124_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__1_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(v_x_122_, v_s_123_);
 lean_dec_ref(v_x_122_);
 return v_res_124_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object* v_x_125_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object* v_x_125_){
 _start:
 {
 lean_object* v___x_126_; 
@@ -430,16 +434,16 @@ v___x_126_ = lean_box(0);
 return v___x_126_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object* v_x_127_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object* v_x_127_){
 _start:
 {
 lean_object* v_res_128_; 
-v_res_128_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(v_x_127_);
+v_res_128_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__2_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(v_x_127_);
 lean_dec_ref(v_x_127_);
 return v_res_128_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object* v___x_129_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object* v___x_129_){
 _start:
 {
 lean_object* v___x_131_; 
@@ -448,15 +452,15 @@ lean_ctor_set(v___x_131_, 0, v___x_129_);
 return v___x_131_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object* v___x_132_, lean_object* v___y_133_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object* v___x_132_, lean_object* v___y_133_){
 _start:
 {
 lean_object* v_res_134_; 
-v_res_134_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(v___x_132_);
+v_res_134_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__3_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(v___x_132_);
 return v_res_134_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(lean_object* v___x_135_, lean_object* v_x_136_, lean_object* v___y_137_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(lean_object* v___x_135_, lean_object* v_x_136_, lean_object* v___y_137_){
 _start:
 {
 lean_object* v___x_139_; 
@@ -465,31 +469,34 @@ lean_ctor_set(v___x_139_, 0, v___x_135_);
 return v___x_139_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object* v___x_140_, lean_object* v_x_141_, lean_object* v___y_142_, lean_object* v___y_143_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object* v___x_140_, lean_object* v_x_141_, lean_object* v___y_142_, lean_object* v___y_143_){
 _start:
 {
 lean_object* v_res_144_; 
-v_res_144_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(v___x_140_, v_x_141_, v___y_142_);
+v_res_144_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___lam__4_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(v___x_140_, v_x_141_, v___y_142_);
 lean_dec_ref(v___y_142_);
 lean_dec_ref(v_x_141_);
 return v_res_144_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_(){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_(){
 _start:
 {
-lean_object* v___x_176_; lean_object* v___x_177_; 
-v___x_176_ = ((lean_object*)(l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_));
-v___x_177_ = l_Lean_registerPersistentEnvExtensionUnsafe___redArg(v___x_176_);
-return v___x_177_;
+lean_object* v___x_183_; lean_object* v___x_184_; uint8_t v___x_185_; lean_object* v___x_186_; lean_object* v___x_187_; 
+v___x_183_ = lean_box(0);
+v___x_184_ = ((lean_object*)(l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__12_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_));
+v___x_185_ = 1;
+v___x_186_ = ((lean_object*)(l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn___closed__14_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_));
+v___x_187_ = l_Lean_registerPersistentEnvExtensionWithPolicyUnsafe___redArg(v___x_184_, v___x_186_, v___x_183_, v___x_185_, v___x_183_);
+return v___x_187_;
 }
 }
-LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2____boxed(lean_object* v_a_178_){
+LEAN_EXPORT lean_object* l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2____boxed(lean_object* v_a_188_){
 _start:
 {
-lean_object* v_res_179_; 
-v_res_179_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_();
-return v_res_179_;
+lean_object* v_res_189_; 
+v_res_189_ = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_();
+return v_res_189_;
 }
 }
 lean_object* runtime_initialize_Init_Dynamic(uint8_t builtin);
@@ -515,7 +522,7 @@ lean_dec_ref(res);
 res = runtime_initialize_Lean_Data_Options(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
-res = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_4160150515____hygCtx___hyg_2_();
+res = l___private_Lean_DocString_DeferredCheck_0__Lean_Doc_initFn_00___x40_Lean_DocString_DeferredCheck_2819345697____hygCtx___hyg_2_();
 if (lean_io_result_is_error(res)) return res;
 l_Lean_Doc_deferredCheckExt = lean_io_result_get_value(res);
 lean_mark_persistent(l_Lean_Doc_deferredCheckExt);

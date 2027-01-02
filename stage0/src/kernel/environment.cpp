@@ -18,7 +18,9 @@ Author: Leonardo de Moura
 
 namespace lean {
 extern "C" object* lean_environment_add(object*, object*);
-extern "C" object* lean_environment_find(object*, object*);
+/* The kernel's lookups record a read of the constant's statement alone (`Lean.Kernel.Environment.findForKernel?`): the
+kernel reads a value only where it unfolds it, and that unfold records itself (`lean_usage_note_body_read`). */
+extern "C" object* lean_environment_find_sig(object*, object*);
 extern "C" object* lean_environment_mark_quot_init(object*);
 extern "C" uint8 lean_environment_quot_init(object*);
 extern "C" object* lean_kernel_record_unfold (object*, object*);
@@ -71,11 +73,11 @@ void environment::mark_quot_initialized() {
 }
 
 optional<constant_info> environment::find(name const & n) const {
-    return to_optional<constant_info>(lean_environment_find(to_obj_arg(), n.to_obj_arg()));
+    return to_optional<constant_info>(lean_environment_find_sig(to_obj_arg(), n.to_obj_arg()));
 }
 
 constant_info environment::get(name const & n) const {
-    object * o = lean_environment_find(to_obj_arg(), n.to_obj_arg());
+    object * o = lean_environment_find_sig(to_obj_arg(), n.to_obj_arg());
     if (is_scalar(o))
         throw unknown_constant_exception(*this, n);
     constant_info r(cnstr_get(o, 0), true);
@@ -164,11 +166,13 @@ environment environment::add_definition(declaration const & d, bool check) const
            So, we check the header, add, and then type check the body. */
         if (check) {
             type_checker checker(*this, diag.get(), definition_safety::unsafe);
+            checker.use_equiv_closure();
             check_constant_val(*this, v.to_constant_val(), checker);
         }
         environment new_env = add(constant_info(d));
         if (check) {
             type_checker checker(new_env, diag.get(), definition_safety::unsafe);
+            checker.use_equiv_closure();
             check_no_metavar_no_fvar(new_env, v.get_name(), v.get_value());
             expr val_type = checker.check(v.get_value(), v.get_lparams());
             if (!checker.is_def_eq(val_type, v.get_type()))
@@ -178,6 +182,7 @@ environment environment::add_definition(declaration const & d, bool check) const
     } else {
         if (check) {
             type_checker checker(*this, diag.get());
+            checker.use_equiv_closure();
             check_constant_val(*this, v.to_constant_val(), checker);
             check_no_metavar_no_fvar(*this, v.get_name(), v.get_value());
             expr val_type = checker.check(v.get_value(), v.get_lparams());
@@ -193,6 +198,7 @@ environment environment::add_theorem(declaration const & d, bool check) const {
     theorem_val const & v = d.to_theorem_val();
     if (check) {
         type_checker checker(*this, diag.get());
+        checker.use_equiv_closure();
         sharecommon_persistent_fn share;
         expr val(share(v.get_value().raw()));
         expr type(share(v.get_type().raw()));
@@ -212,6 +218,7 @@ environment environment::add_opaque(declaration const & d, bool check) const {
     opaque_val const & v = d.to_opaque_val();
     if (check) {
         type_checker checker(*this, diag.get());
+        checker.use_equiv_closure();
         check_constant_val(*this, v.to_constant_val(), checker);
         check_no_metavar_no_fvar(*this, v.get_name(), v.get_value());
         expr val_type = checker.check(v.get_value(), v.get_lparams());
@@ -233,6 +240,7 @@ environment environment::add_mutual(declaration const & d, bool check) const {
     /* Check declarations header */
     if (check) {
         type_checker checker(*this, diag.get(), safety);
+        checker.use_equiv_closure();
         name_set found;
         for (definition_val const & v : vs) {
             if (v.get_safety() != safety)
@@ -257,6 +265,7 @@ environment environment::add_mutual(declaration const & d, bool check) const {
     /* Check actual definitions */
     if (check) {
         type_checker checker(new_env, diag.get(), safety);
+        checker.use_equiv_closure();
         for (definition_val const & v : vs) {
             check_no_metavar_no_fvar(new_env, v.get_name(), v.get_value());
             expr val_type = checker.check(v.get_value(), v.get_lparams());

@@ -18,6 +18,16 @@ extern "C" __thread lean_runtime_tls lean_g_tls = {};
 #endif
 #endif
 
+#ifndef LEAN_MIMALLOC
+// with mimalloc, `runtime/mimalloc.cpp` defines them: without it there is no other heap to switch to
+extern "C" LEAN_EXPORT void lean_usage_heap_enter(void) {}
+extern "C" LEAN_EXPORT void lean_usage_heap_leave(void) {}
+extern "C" LEAN_EXPORT bool lean_usage_heap_owns(void const *) { return false; }
+extern "C" LEAN_EXPORT uint32_t lean_usage_heap_failure() { return 0; }
+extern "C" LEAN_EXPORT uint8_t lean_usage_heap_usable() { return 1; }
+extern "C" LEAN_EXPORT void lean_usage_heap_init(void) {}
+#endif
+
 namespace lean {
 
 void initialize_alloc() {

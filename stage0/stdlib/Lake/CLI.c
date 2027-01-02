@@ -1,6 +1,6 @@
 // Lean compiler output
 // Module: Lake.CLI
-// Imports: public import Lake.CLI.Actions public import Lake.CLI.Build public import Lake.CLI.Error public import Lake.CLI.Help public import Lake.CLI.Init public import Lake.CLI.Main public import Lake.CLI.Serve public import Lake.CLI.Shake public import Lake.CLI.Translate public import Lake.CLI.Translate.Lean public import Lake.CLI.Translate.Toml
+// Imports: public import Lake.CLI.Actions public import Lake.CLI.Build public import Lake.CLI.CachePush public import Lake.CLI.Error public import Lake.CLI.Help public import Lake.CLI.Init public import Lake.CLI.Main public import Lake.CLI.Serve public import Lake.CLI.Shake public import Lake.CLI.Translate public import Lake.CLI.Translate.Lean public import Lake.CLI.Translate.Toml
 #include <lean/lean.h>
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -15,6 +15,7 @@ extern "C" {
 #endif
 lean_object* runtime_initialize_Lake_CLI_Actions(uint8_t builtin);
 lean_object* runtime_initialize_Lake_CLI_Build(uint8_t builtin);
+lean_object* runtime_initialize_Lake_CLI_CachePush(uint8_t builtin);
 lean_object* runtime_initialize_Lake_CLI_Error(uint8_t builtin);
 lean_object* runtime_initialize_Lake_CLI_Help(uint8_t builtin);
 lean_object* runtime_initialize_Lake_CLI_Init(uint8_t builtin);
@@ -35,6 +36,9 @@ res = runtime_initialize_Lake_CLI_Actions(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Lake_CLI_Build(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = runtime_initialize_Lake_CLI_CachePush(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Lake_CLI_Error(builtin);
@@ -75,6 +79,7 @@ return lean_io_result_mk_ok(lean_box(0));
 }
 lean_object* initialize_Lake_CLI_Actions(uint8_t builtin);
 lean_object* initialize_Lake_CLI_Build(uint8_t builtin);
+lean_object* initialize_Lake_CLI_CachePush(uint8_t builtin);
 lean_object* initialize_Lake_CLI_Error(uint8_t builtin);
 lean_object* initialize_Lake_CLI_Help(uint8_t builtin);
 lean_object* initialize_Lake_CLI_Init(uint8_t builtin);
@@ -93,6 +98,9 @@ res = initialize_Lake_CLI_Actions(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_CLI_Build(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Lake_CLI_CachePush(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_Lake_CLI_Error(builtin);

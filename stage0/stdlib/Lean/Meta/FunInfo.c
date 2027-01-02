@@ -46,7 +46,7 @@ lean_object* lean_array_get_borrowed(lean_object*, lean_object*, lean_object*);
 extern lean_object* l___private_Lean_Meta_Basic_0__Lean_Meta_instImpl_00___x40_Lean_Meta_Basic_373817412____hygCtx___hyg_13_;
 lean_object* lean_st_ref_get(lean_object*);
 uint8_t l_Lean_Environment_areRealizationsEnabledForConst(lean_object*, lean_object*);
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 extern lean_object* l_Lean_firstFrontendMacroScope;
 lean_object* lean_mk_array(lean_object*, lean_object*);
 uint16_t l_Lean_OptionFlags_ofOptions(lean_object*);
@@ -4581,7 +4581,7 @@ LEAN_EXPORT lean_object* l_Lean_Environment_realizeValue___at___00Lean_Meta_real
 _start:
 {
 lean_object* v___x_1420_; lean_object* v_a_1422_; lean_object* v___y_1426_; lean_object* v_ctx_1429_; uint8_t v___x_1443_; 
-v___x_1420_ = lean_io_get_num_heartbeats();
+v___x_1420_ = lean_io_get_num_heartbeats_unobserved();
 v___x_1443_ = l_Lean_Environment_isImportedConst(v_env_1415_, v_forConst_1416_);
 if (v___x_1443_ == 0)
 {
@@ -4974,7 +4974,7 @@ else
 uint8_t v___x_1559_; lean_object* v___x_1560_; lean_object* v_toCold_1561_; lean_object* v_ref_1562_; lean_object* v_fileName_1563_; lean_object* v_fileMap_1564_; lean_object* v___x_1565_; lean_object* v___x_1566_; lean_object* v___x_1567_; lean_object* v___x_1568_; lean_object* v___x_1569_; lean_object* v___x_1570_; lean_object* v___x_1571_; lean_object* v___x_1572_; lean_object* v___x_1573_; lean_object* v___x_1574_; lean_object* v___x_1575_; uint16_t v___x_1576_; lean_object* v___x_1577_; lean_object* v___x_1578_; lean_object* v___x_1579_; 
 lean_dec_ref(v_realize_1547_);
 v___x_1559_ = 0;
-v___x_1560_ = lean_io_get_num_heartbeats();
+v___x_1560_ = lean_io_get_num_heartbeats_unobserved();
 v_toCold_1561_ = lean_ctor_get(v_a_1550_, 0);
 v_ref_1562_ = lean_ctor_get(v_a_1550_, 2);
 v_fileName_1563_ = lean_ctor_get(v_toCold_1561_, 0);

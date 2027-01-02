@@ -916,6 +916,7 @@ lean_dec_ref_known(v_snd_256_, 3);
 if (v___x_249_ == 0)
 {
 uint8_t v___x_282_; 
+lean_inc_ref(v_binderType_262_);
 v___x_282_ = l_Lean_isMarkedBorrowed(v_binderType_262_);
 v___y_265_ = v___x_282_;
 goto v___jp_264_;

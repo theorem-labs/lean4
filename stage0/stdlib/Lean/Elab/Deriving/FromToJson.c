@@ -3257,7 +3257,7 @@ _start:
 lean_object* v___x_1008_; lean_object* v___x_1009_; lean_object* v___x_1010_; lean_object* v___x_1011_; lean_object* v___x_1012_; lean_object* v___x_1013_; 
 v___x_1008_ = ((lean_object*)(l_Lean_getConstInfoCtor___at___00__private_Lean_Elab_Deriving_FromToJson_0__Lean_Elab_Deriving_FromToJson_mkToJsonBodyForInduct_mkAlts_spec__0___closed__6));
 v___x_1009_ = lean_unsigned_to_nat(11u);
-v___x_1010_ = lean_unsigned_to_nat(122u);
+v___x_1010_ = lean_unsigned_to_nat(123u);
 v___x_1011_ = ((lean_object*)(l_Lean_getConstInfoCtor___at___00__private_Lean_Elab_Deriving_FromToJson_0__Lean_Elab_Deriving_FromToJson_mkToJsonBodyForInduct_mkAlts_spec__0___closed__5));
 v___x_1012_ = ((lean_object*)(l_Lean_getConstInfoCtor___at___00__private_Lean_Elab_Deriving_FromToJson_0__Lean_Elab_Deriving_FromToJson_mkToJsonBodyForInduct_mkAlts_spec__0___closed__4));
 v___x_1013_ = l_mkPanicMessageWithDecl(v___x_1012_, v___x_1011_, v___x_1010_, v___x_1009_, v___x_1008_);

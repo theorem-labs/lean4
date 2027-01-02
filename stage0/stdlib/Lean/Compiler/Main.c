@@ -13,7 +13,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-lean_object* lean_io_get_num_heartbeats();
+lean_object* lean_io_get_num_heartbeats_unobserved();
 double lean_float_of_nat(lean_object*);
 lean_object* l_Lean_replaceRef(lean_object*, lean_object*);
 lean_object* lean_st_ref_get(lean_object*);
@@ -39,7 +39,7 @@ uint8_t lean_float_decLt(double, double);
 extern lean_object* l_Lean_trace_profiler_useHeartbeats;
 extern lean_object* l_Lean_trace_profiler_threshold;
 double lean_float_div(double, double);
-lean_object* lean_io_mono_nanos_now();
+lean_object* lean_io_mono_nanos_now_unobserved();
 lean_object* l_Lean_Compiler_LCNF_main(lean_object*, lean_object*, lean_object*, lean_object*);
 extern lean_object* l_Lean_maxRecDepth;
 lean_object* l_Lean_Name_mkStr1(lean_object*);
@@ -1625,7 +1625,7 @@ goto v___jp_618_;
 v___jp_467_:
 {
 lean_object* v___x_475_; double v___x_476_; double v___x_477_; lean_object* v___x_478_; lean_object* v___x_479_; lean_object* v___x_480_; lean_object* v___x_481_; lean_object* v___x_482_; 
-v___x_475_ = lean_io_get_num_heartbeats();
+v___x_475_ = lean_io_get_num_heartbeats_unobserved();
 v___x_476_ = lean_float_of_nat(v___y_472_);
 v___x_477_ = lean_float_of_nat(v___x_475_);
 v___x_478_ = lean_box_float(v___x_476_);
@@ -1644,7 +1644,7 @@ return v___x_482_;
 v___jp_483_:
 {
 lean_object* v___x_491_; double v___x_492_; double v___x_493_; double v___x_494_; double v___x_495_; double v___x_496_; lean_object* v___x_497_; lean_object* v___x_498_; lean_object* v___x_499_; lean_object* v___x_500_; lean_object* v___x_501_; 
-v___x_491_ = lean_io_mono_nanos_now();
+v___x_491_ = lean_io_mono_nanos_now_unobserved();
 v___x_492_ = lean_float_of_nat(v___y_485_);
 v___x_493_ = lean_float_once(&l_Lean_Compiler_compile___lam__1___closed__0, &l_Lean_Compiler_compile___lam__1___closed__0_once, _init_l_Lean_Compiler_compile___lam__1___closed__0);
 v___x_494_ = lean_float_div(v___x_492_, v___x_493_);
@@ -1675,7 +1675,7 @@ v___x_510_ = l_Lean_Option_get___at___00Lean_Compiler_compile_spec__3(v___y_505_
 if (v___x_510_ == 0)
 {
 lean_object* v___x_511_; lean_object* v___x_512_; 
-v___x_511_ = lean_io_mono_nanos_now();
+v___x_511_ = lean_io_mono_nanos_now_unobserved();
 v___x_512_ = l_Lean_Compiler_LCNF_main(v_declNames_462_, v___x_463_, v___y_503_, v___y_504_);
 if (lean_obj_tag(v___x_512_) == 0)
 {
@@ -1779,7 +1779,7 @@ goto v___jp_483_;
 else
 {
 lean_object* v___x_529_; lean_object* v___x_530_; 
-v___x_529_ = lean_io_get_num_heartbeats();
+v___x_529_ = lean_io_get_num_heartbeats_unobserved();
 v___x_530_ = l_Lean_Compiler_LCNF_main(v_declNames_462_, v___x_463_, v___y_503_, v___y_504_);
 if (lean_obj_tag(v___x_530_) == 0)
 {

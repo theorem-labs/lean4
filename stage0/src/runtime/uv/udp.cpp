@@ -6,6 +6,7 @@ Author: Sofia Rodrigues
 
 #include "runtime/uv/udp.h"
 #include "runtime/uv/util.h"
+#include "runtime/io.h"
 #include <cstring>
 
 namespace lean {
@@ -91,6 +92,8 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_new() {
 
 /* Std.Internal.UV.UDP.Socket.bind (socket : @& Socket) (addr : @& SocketAddress) : IO Unit */
 extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_bind(b_obj_arg socket, b_obj_arg addr) {
+    // A compile's use of the network: an observation no key determines (`Lean.ReadRecord`)
+    lean_io_record_name("Std.Internal.UV.UDP.Socket.bind", "udp", "call");
     lean_uv_udp_socket_object* udp_socket = lean_to_uv_udp_socket(socket);
 
     sockaddr_storage addr_ptr;
@@ -111,6 +114,7 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_bind(b_obj_arg socket, b_obj_arg
 
 /* Std.Internal.UV.UDP.Socket.connect (socket : @& Socket) (addr : @& SocketAddress) : IO Unit */
 extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_connect(b_obj_arg socket, b_obj_arg addr) {
+    lean_io_record_name("Std.Internal.UV.UDP.Socket.connect", "udp", "call");
     lean_uv_udp_socket_object* udp_socket = lean_to_uv_udp_socket(socket);
 
     sockaddr_storage addr_ptr;
@@ -131,6 +135,7 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_connect(b_obj_arg socket, b_obj_
 
 /* Std.Internal.UV.UDP.Socket.send (socket : @& Socket) (data : Array ByteArray) (addr : @& Option SocketAddress) : IO (IO.Promise (Except IO.Error Unit)) */
 extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_send(b_obj_arg socket, obj_arg data_array, b_obj_arg opt_addr) {
+    lean_io_record_name("Std.Internal.UV.UDP.Socket.send", "udp", "call");
     lean_uv_udp_socket_object* udp_socket = lean_to_uv_udp_socket(socket);
 
     size_t array_len = lean_array_size(data_array);
@@ -252,6 +257,7 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_send(b_obj_arg socket, obj_arg d
 
 /* Std.Internal.UV.UDP.Socket.recv (socket : @& Socket) (size : UInt64) : IO (IO.Promise (Except IO.Error (ByteArray × SocketAddress))) */
 extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_recv(b_obj_arg socket, uint64_t buffer_size) {
+    lean_io_record_name("Std.Internal.UV.UDP.Socket.recv", "udp", "call");
     lean_uv_udp_socket_object *udp_socket = lean_to_uv_udp_socket(socket);
 
     auto alloc_cb = [](uv_handle_t *handle, size_t suggested_size, uv_buf_t *buf) {
@@ -350,6 +356,7 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_recv(b_obj_arg socket, uint64_t 
 
 /* Std.Internal.UV.UDP.Socket.waitReadable (socket : @& Socket) : IO (IO.Promise (Except IO.Error Unit)) */
 extern "C" LEAN_EXPORT lean_obj_res lean_uv_udp_wait_readable(b_obj_arg socket) {
+    lean_io_record_name("Std.Internal.UV.UDP.Socket.waitReadable", "udp", "call");
     lean_uv_udp_socket_object* udp_socket = lean_to_uv_udp_socket(socket);
 
     auto alloc_cb = [](uv_handle_t* handle, size_t suggested_size, uv_buf_t *buf) {

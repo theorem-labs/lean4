@@ -32,6 +32,7 @@ lean_object* lean_io_get_random_bytes(size_t);
 uint64_t l_ByteArray_toUInt64LE_x21(lean_object*);
 lean_object* lean_uint64_to_nat(uint64_t);
 lean_object* lean_st_mk_ref(lean_object*);
+lean_object* lean_io_observe_boundary(lean_object*, lean_object*);
 lean_object* lean_st_ref_get(lean_object*);
 lean_object* lean_st_ref_swap(lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_mkStdGen(lean_object*);
@@ -117,6 +118,10 @@ LEAN_EXPORT lean_object* l___private_Init_Data_Random_0__randNatAux___at___00ran
 LEAN_EXPORT lean_object* l___private_Init_Data_Random_0__randNatAux___at___00randNat___at___00IO_rand_spec__0_spec__0___boxed(lean_object*, lean_object*, lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_randNat___at___00IO_rand_spec__0(lean_object*, lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_randNat___at___00IO_rand_spec__0___boxed(lean_object*, lean_object*, lean_object*);
+static const lean_string_object l_IO_rand___closed__0_value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 7, .m_capacity = 7, .m_length = 6, .m_data = "random"};
+static const lean_object* l_IO_rand___closed__0 = (const lean_object*)&l_IO_rand___closed__0_value;
+static const lean_string_object l_IO_rand___closed__1_value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 8, .m_capacity = 8, .m_length = 7, .m_data = "IO.rand"};
+static const lean_object* l_IO_rand___closed__1 = (const lean_object*)&l_IO_rand___closed__1_value;
 LEAN_EXPORT lean_object* l_IO_rand(lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_IO_rand___boxed(lean_object*, lean_object*, lean_object*);
 LEAN_EXPORT lean_object* l_mkStdGen(lean_object* v_s_1_){
@@ -1332,31 +1337,34 @@ lean_dec(v_lo_417_);
 return v_res_419_;
 }
 }
-LEAN_EXPORT lean_object* l_IO_rand(lean_object* v_lo_420_, lean_object* v_hi_421_){
+LEAN_EXPORT lean_object* l_IO_rand(lean_object* v_lo_422_, lean_object* v_hi_423_){
 _start:
 {
-lean_object* v___x_423_; lean_object* v___x_424_; lean_object* v___x_425_; lean_object* v_fst_426_; lean_object* v_snd_427_; lean_object* v___x_428_; 
-v___x_423_ = l_IO_stdGenRef;
-v___x_424_ = lean_st_ref_get(v___x_423_);
-v___x_425_ = l_randNat___at___00IO_rand_spec__0(v___x_424_, v_lo_420_, v_hi_421_);
-v_fst_426_ = lean_ctor_get(v___x_425_, 0);
-lean_inc(v_fst_426_);
-v_snd_427_ = lean_ctor_get(v___x_425_, 1);
-lean_inc(v_snd_427_);
-lean_dec_ref(v___x_425_);
-v___x_428_ = lean_st_ref_swap(v___x_423_, v_snd_427_);
-lean_dec(v___x_428_);
-return v_fst_426_;
+lean_object* v___x_425_; lean_object* v___x_426_; lean_object* v___x_427_; lean_object* v___x_428_; lean_object* v___x_429_; lean_object* v___x_430_; lean_object* v_fst_431_; lean_object* v_snd_432_; lean_object* v___x_433_; 
+v___x_425_ = ((lean_object*)(l_IO_rand___closed__0));
+v___x_426_ = ((lean_object*)(l_IO_rand___closed__1));
+v___x_427_ = lean_io_observe_boundary(v___x_425_, v___x_426_);
+v___x_428_ = l_IO_stdGenRef;
+v___x_429_ = lean_st_ref_get(v___x_428_);
+v___x_430_ = l_randNat___at___00IO_rand_spec__0(v___x_429_, v_lo_422_, v_hi_423_);
+v_fst_431_ = lean_ctor_get(v___x_430_, 0);
+lean_inc(v_fst_431_);
+v_snd_432_ = lean_ctor_get(v___x_430_, 1);
+lean_inc(v_snd_432_);
+lean_dec_ref(v___x_430_);
+v___x_433_ = lean_st_ref_swap(v___x_428_, v_snd_432_);
+lean_dec(v___x_433_);
+return v_fst_431_;
 }
 }
-LEAN_EXPORT lean_object* l_IO_rand___boxed(lean_object* v_lo_429_, lean_object* v_hi_430_, lean_object* v_a_431_){
+LEAN_EXPORT lean_object* l_IO_rand___boxed(lean_object* v_lo_434_, lean_object* v_hi_435_, lean_object* v_a_436_){
 _start:
 {
-lean_object* v_res_432_; 
-v_res_432_ = l_IO_rand(v_lo_429_, v_hi_430_);
-lean_dec(v_hi_430_);
-lean_dec(v_lo_429_);
-return v_res_432_;
+lean_object* v_res_437_; 
+v_res_437_ = l_IO_rand(v_lo_434_, v_hi_435_);
+lean_dec(v_hi_435_);
+lean_dec(v_lo_434_);
+return v_res_437_;
 }
 }
 lean_object* runtime_initialize_Init_System_IO(uint8_t builtin);

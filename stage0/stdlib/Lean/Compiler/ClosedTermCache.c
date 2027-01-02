@@ -44,8 +44,7 @@ lean_object* l_Lean_Name_mkStr2(lean_object*, lean_object*);
 lean_object* l_Lean_registerEnvExtension___redArg(lean_object*, lean_object*, lean_object*, lean_object*, uint8_t, uint8_t);
 lean_object* l___private_Lean_Environment_0__Lean_EnvExtension_getStateUnsafe___redArg(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, uint8_t);
 uint8_t l_Lean_NameSet_contains(lean_object*, lean_object*);
-lean_object* l___private_Lean_Environment_0__Lean_EnvExtension_modifyStateCore(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, uint8_t);
-lean_object* l___private_Lean_Environment_0__Lean_EnvExtension_panicUnloggedWrite(lean_object*, lean_object*, lean_object*);
+lean_object* l_Lean_EnvExtension_modifyState___redArg(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, uint8_t, lean_object*);
 static lean_once_cell_t l_Lean_instInhabitedClosedTermCache_default___closed__0_once = LEAN_ONCE_CELL_INITIALIZER;
 static lean_object* l_Lean_instInhabitedClosedTermCache_default___closed__0;
 static lean_once_cell_t l_Lean_instInhabitedClosedTermCache_default___closed__1_once = LEAN_ONCE_CELL_INITIALIZER;
@@ -1211,84 +1210,72 @@ return v___x_395_;
 LEAN_EXPORT lean_object* l_Lean_cacheClosedTermName(lean_object* v_env_398_, lean_object* v_e_399_, lean_object* v_n_400_){
 _start:
 {
-lean_object* v___x_401_; lean_object* v_asyncMode_402_; uint8_t v_logWrites_403_; lean_object* v___f_404_; lean_object* v___x_405_; uint8_t v___x_406_; 
+lean_object* v___x_401_; lean_object* v_asyncMode_402_; lean_object* v___f_403_; lean_object* v___x_404_; uint8_t v___x_405_; lean_object* v___x_406_; lean_object* v___x_407_; 
 v___x_401_ = l_Lean_closedTermCacheExt;
 v_asyncMode_402_ = lean_ctor_get(v___x_401_, 2);
-v_logWrites_403_ = lean_ctor_get_uint8(v___x_401_, sizeof(void*)*6);
-v___f_404_ = lean_alloc_closure((void*)(l_Lean_cacheClosedTermName___lam__0), 3, 2);
-lean_closure_set(v___f_404_, 0, v_e_399_);
-lean_closure_set(v___f_404_, 1, v_n_400_);
-v___x_405_ = lean_box(0);
-v___x_406_ = 1;
-if (v_logWrites_403_ == 0)
-{
-lean_object* v___x_407_; 
-v___x_407_ = l___private_Lean_Environment_0__Lean_EnvExtension_modifyStateCore(lean_box(0), v___x_401_, v_env_398_, v___f_404_, v_asyncMode_402_, v___x_405_, v___x_406_);
+v___f_403_ = lean_alloc_closure((void*)(l_Lean_cacheClosedTermName___lam__0), 3, 2);
+lean_closure_set(v___f_403_, 0, v_e_399_);
+lean_closure_set(v___f_403_, 1, v_n_400_);
+v___x_404_ = lean_box(0);
+v___x_405_ = 1;
+v___x_406_ = lean_box(0);
+v___x_407_ = l_Lean_EnvExtension_modifyState___redArg(v___x_401_, v_env_398_, v___f_403_, v_asyncMode_402_, v___x_404_, v___x_405_, v___x_406_);
 return v___x_407_;
 }
-else
-{
-lean_object* v___x_408_; lean_object* v___x_409_; 
-v___x_408_ = l___private_Lean_Environment_0__Lean_EnvExtension_panicUnloggedWrite(lean_box(0), v___x_401_, v_env_398_);
-lean_dec_ref(v_env_398_);
-v___x_409_ = l___private_Lean_Environment_0__Lean_EnvExtension_modifyStateCore(lean_box(0), v___x_401_, v___x_408_, v___f_404_, v_asyncMode_402_, v___x_405_, v___x_406_);
-return v___x_409_;
 }
-}
-}
-LEAN_EXPORT lean_object* l_Lean_getClosedTermName_x3f(lean_object* v_env_410_, lean_object* v_e_411_){
+LEAN_EXPORT lean_object* l_Lean_getClosedTermName_x3f(lean_object* v_env_408_, lean_object* v_e_409_){
 _start:
 {
-lean_object* v___x_412_; lean_object* v_asyncMode_413_; lean_object* v___x_414_; lean_object* v___x_415_; uint8_t v___x_416_; lean_object* v___x_417_; lean_object* v_map_418_; lean_object* v___x_419_; 
-v___x_412_ = l_Lean_closedTermCacheExt;
-v_asyncMode_413_ = lean_ctor_get(v___x_412_, 2);
-v___x_414_ = l_Lean_instInhabitedClosedTermCache_default;
-v___x_415_ = lean_box(0);
-v___x_416_ = 0;
-v___x_417_ = l___private_Lean_Environment_0__Lean_EnvExtension_getStateUnsafe___redArg(v___x_414_, v___x_412_, v_env_410_, v_asyncMode_413_, v___x_415_, v___x_416_);
-v_map_418_ = lean_ctor_get(v___x_417_, 0);
-lean_inc_ref(v_map_418_);
-lean_dec(v___x_417_);
-v___x_419_ = l_Lean_PersistentHashMap_find_x3f___at___00__private_Lean_Compiler_ClosedTermCache_0__Lean_initFn_00___x40_Lean_Compiler_ClosedTermCache_3797750415____hygCtx___hyg_2__spec__1___redArg(v_map_418_, v_e_411_);
-lean_dec_ref(v_map_418_);
-return v___x_419_;
+lean_object* v___x_410_; lean_object* v_asyncMode_411_; lean_object* v___x_412_; lean_object* v___x_413_; uint8_t v___x_414_; lean_object* v___x_415_; lean_object* v_map_416_; lean_object* v___x_417_; 
+v___x_410_ = l_Lean_closedTermCacheExt;
+v_asyncMode_411_ = lean_ctor_get(v___x_410_, 2);
+v___x_412_ = l_Lean_instInhabitedClosedTermCache_default;
+v___x_413_ = lean_box(0);
+v___x_414_ = 0;
+v___x_415_ = l___private_Lean_Environment_0__Lean_EnvExtension_getStateUnsafe___redArg(v___x_412_, v___x_410_, v_env_408_, v_asyncMode_411_, v___x_413_, v___x_414_);
+v_map_416_ = lean_ctor_get(v___x_415_, 0);
+lean_inc_ref(v_map_416_);
+lean_dec(v___x_415_);
+v___x_417_ = l_Lean_PersistentHashMap_find_x3f___at___00__private_Lean_Compiler_ClosedTermCache_0__Lean_initFn_00___x40_Lean_Compiler_ClosedTermCache_3797750415____hygCtx___hyg_2__spec__1___redArg(v_map_416_, v_e_409_);
+lean_dec_ref(v_map_416_);
+return v___x_417_;
 }
 }
-LEAN_EXPORT lean_object* l_Lean_getClosedTermName_x3f___boxed(lean_object* v_env_420_, lean_object* v_e_421_){
+LEAN_EXPORT lean_object* l_Lean_getClosedTermName_x3f___boxed(lean_object* v_env_418_, lean_object* v_e_419_){
 _start:
 {
-lean_object* v_res_422_; 
-v_res_422_ = l_Lean_getClosedTermName_x3f(v_env_420_, v_e_421_);
-lean_dec_ref(v_e_421_);
-return v_res_422_;
+lean_object* v_res_420_; 
+v_res_420_ = l_Lean_getClosedTermName_x3f(v_env_418_, v_e_419_);
+lean_dec_ref(v_e_419_);
+return v_res_420_;
 }
 }
-LEAN_EXPORT uint8_t l_Lean_isClosedTermName(lean_object* v_env_423_, lean_object* v_n_424_){
+LEAN_EXPORT uint8_t l_Lean_isClosedTermName(lean_object* v_env_421_, lean_object* v_n_422_){
 _start:
 {
-lean_object* v___x_425_; lean_object* v_asyncMode_426_; lean_object* v___x_427_; lean_object* v___x_428_; uint8_t v___x_429_; lean_object* v___x_430_; lean_object* v_constNames_431_; uint8_t v___x_432_; 
-v___x_425_ = l_Lean_closedTermCacheExt;
-v_asyncMode_426_ = lean_ctor_get(v___x_425_, 2);
-v___x_427_ = l_Lean_instInhabitedClosedTermCache_default;
-v___x_428_ = lean_box(0);
-v___x_429_ = 0;
-v___x_430_ = l___private_Lean_Environment_0__Lean_EnvExtension_getStateUnsafe___redArg(v___x_427_, v___x_425_, v_env_423_, v_asyncMode_426_, v___x_428_, v___x_429_);
-v_constNames_431_ = lean_ctor_get(v___x_430_, 1);
-lean_inc(v_constNames_431_);
-lean_dec(v___x_430_);
-v___x_432_ = l_Lean_NameSet_contains(v_constNames_431_, v_n_424_);
-lean_dec(v_constNames_431_);
-return v___x_432_;
+lean_object* v___x_423_; lean_object* v_asyncMode_424_; lean_object* v___x_425_; lean_object* v___x_426_; uint8_t v___x_427_; lean_object* v___x_428_; lean_object* v_constNames_429_; uint8_t v___x_430_; 
+v___x_423_ = l_Lean_closedTermCacheExt;
+v_asyncMode_424_ = lean_ctor_get(v___x_423_, 2);
+v___x_425_ = l_Lean_instInhabitedClosedTermCache_default;
+v___x_426_ = lean_box(0);
+v___x_427_ = 0;
+v___x_428_ = l___private_Lean_Environment_0__Lean_EnvExtension_getStateUnsafe___redArg(v___x_425_, v___x_423_, v_env_421_, v_asyncMode_424_, v___x_426_, v___x_427_);
+v_constNames_429_ = lean_ctor_get(v___x_428_, 1);
+lean_inc(v_constNames_429_);
+lean_dec(v___x_428_);
+v___x_430_ = l_Lean_NameSet_contains(v_constNames_429_, v_n_422_);
+lean_dec(v_constNames_429_);
+return v___x_430_;
 }
 }
-LEAN_EXPORT lean_object* l_Lean_isClosedTermName___boxed(lean_object* v_env_433_, lean_object* v_n_434_){
+LEAN_EXPORT lean_object* l_Lean_isClosedTermName___boxed(lean_object* v_env_431_, lean_object* v_n_432_){
 _start:
 {
-uint8_t v_res_435_; lean_object* v_r_436_; 
-v_res_435_ = l_Lean_isClosedTermName(v_env_433_, v_n_434_);
-lean_dec(v_n_434_);
-v_r_436_ = lean_box(v_res_435_);
-return v_r_436_;
+uint8_t v_res_433_; lean_object* v_r_434_; 
+v_res_433_ = l_Lean_isClosedTermName(v_env_431_, v_n_432_);
+lean_dec(v_n_432_);
+v_r_434_ = lean_box(v_res_433_);
+return v_r_434_;
 }
 }
 lean_object* runtime_initialize_Lean_Environment(uint8_t builtin);

@@ -6,6 +6,7 @@ Author: Sofia Rodrigues, Henrik Böving
 */
 #include "runtime/uv/dns.h"
 #include "runtime/uv/util.h"
+#include "runtime/io.h"
 #include <cstring>
 
 #ifndef LEAN_EMSCRIPTEN
@@ -46,6 +47,9 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_dns_get_info(b_obj_arg name, b_obj_a
         return lean_io_result_mk_error(lean_mk_io_error_invalid_argument(EINVAL, mk_string("service is not ASCII")));
     }
 
+    // A lookup in the machine's resolver configuration (`/etc/hosts`, `/etc/resolv.conf`) and the network, which no
+    // key determines
+    lean_io_record_name("Std.Internal.UV.DNS.getAddrInfo", "system", "query");
     uv_getaddrinfo_t* resolver = (uv_getaddrinfo_t*)malloc(sizeof(uv_getaddrinfo_t));
     if (resolver == nullptr) {
         return io_result_mk_enomem();
@@ -129,6 +133,9 @@ extern "C" LEAN_EXPORT lean_obj_res lean_uv_dns_get_info(b_obj_arg name, b_obj_a
 
 // Std.Internal.IO.Async.DNS.getNameInfo (host : @& SocketAddress) : IO (IO.Promise (Except IO.Error (String × String)))
 extern "C" LEAN_EXPORT lean_obj_res lean_uv_dns_get_name(b_obj_arg addr) {
+    // A lookup in the machine's resolver configuration (`/etc/hosts`, `/etc/resolv.conf`) and the network, which no
+    // key determines
+    lean_io_record_name("Std.Internal.UV.DNS.getNameInfo", "system", "query");
     uv_getnameinfo_t* req = (uv_getnameinfo_t*)malloc(sizeof(uv_getnameinfo_t));
     if (req == nullptr) {
         return io_result_mk_enomem();

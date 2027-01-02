@@ -15,6 +15,7 @@ extern "C" {
 #endif
 lean_object* l_Lean_Name_mkStr1(lean_object*);
 lean_object* l_Lean_mkAnnotation(lean_object*, lean_object*);
+lean_object* lean_expr_consume_type_annotations(lean_object*);
 lean_object* l_Lean_annotation_x3f(lean_object*, lean_object*);
 static const lean_string_object l_Lean_markBorrowed___closed__0_value = {.m_header = {.m_rc = 0, .m_cs_sz = 0, .m_other = 0, .m_tag = 249}, .m_size = 9, .m_capacity = 9, .m_length = 8, .m_data = "borrowed"};
 static const lean_object* l_Lean_markBorrowed___closed__0 = (const lean_object*)&l_Lean_markBorrowed___closed__0_value;
@@ -35,32 +36,33 @@ return v___x_6_;
 LEAN_EXPORT uint8_t l_Lean_isMarkedBorrowed(lean_object* v_e_7_){
 _start:
 {
-lean_object* v___x_8_; lean_object* v___x_9_; 
+lean_object* v___x_8_; lean_object* v___x_9_; lean_object* v___x_10_; 
 v___x_8_ = ((lean_object*)(l_Lean_markBorrowed___closed__1));
-v___x_9_ = l_Lean_annotation_x3f(v___x_8_, v_e_7_);
-if (lean_obj_tag(v___x_9_) == 0)
+v___x_9_ = lean_expr_consume_type_annotations(v_e_7_);
+v___x_10_ = l_Lean_annotation_x3f(v___x_8_, v___x_9_);
+lean_dec_ref(v___x_9_);
+if (lean_obj_tag(v___x_10_) == 0)
 {
-uint8_t v___x_10_; 
-v___x_10_ = 0;
-return v___x_10_;
+uint8_t v___x_11_; 
+v___x_11_ = 0;
+return v___x_11_;
 }
 else
 {
-uint8_t v___x_11_; 
-lean_dec_ref_known(v___x_9_, 1);
-v___x_11_ = 1;
-return v___x_11_;
+uint8_t v___x_12_; 
+lean_dec_ref_known(v___x_10_, 1);
+v___x_12_ = 1;
+return v___x_12_;
 }
 }
 }
-LEAN_EXPORT lean_object* l_Lean_isMarkedBorrowed___boxed(lean_object* v_e_12_){
+LEAN_EXPORT lean_object* l_Lean_isMarkedBorrowed___boxed(lean_object* v_e_13_){
 _start:
 {
-uint8_t v_res_13_; lean_object* v_r_14_; 
-v_res_13_ = l_Lean_isMarkedBorrowed(v_e_12_);
-lean_dec_ref(v_e_12_);
-v_r_14_ = lean_box(v_res_13_);
-return v_r_14_;
+uint8_t v_res_14_; lean_object* v_r_15_; 
+v_res_14_ = l_Lean_isMarkedBorrowed(v_e_13_);
+v_r_15_ = lean_box(v_res_14_);
+return v_r_15_;
 }
 }
 lean_object* runtime_initialize_Lean_Expr(uint8_t builtin);

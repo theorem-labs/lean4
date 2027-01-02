@@ -23,10 +23,14 @@ Author: Leonardo de Moura
 #include "kernel/quot.h"
 #include "kernel/inductive.h"
 
+/* Records that the kernel unfolded the value of a constant, for the usage data (`src/library/usage_digest.cpp`). */
+extern "C" void lean_usage_note_body_read(lean_object * n);
+
 namespace lean {
 static name * g_kernel_fresh = nullptr;
 static expr * g_dont_care    = nullptr;
 static name * g_bool_true    = nullptr;
+static name * g_bool_false   = nullptr;
 static name * g_eager_reduce = nullptr;
 /* Upper bound (in bytes) on the numerals the kernel computes while reducing `Nat`
    literals (see `reduce_nat`). Protects the kernel from spending unbounded memory
@@ -50,6 +54,30 @@ static expr * g_nat_lor      = nullptr;
 static expr * g_nat_xor      = nullptr;
 static expr * g_nat_shiftLeft  = nullptr;
 static expr * g_nat_shiftRight = nullptr;
+/* Typeclass `Nat` arithmetic `@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) a b` etc. (`reduce_nat_inst`). */
+static name * g_nat_hadd     = nullptr;
+static name * g_nat_hsub     = nullptr;
+static name * g_nat_hmul     = nullptr;
+static name * g_nat_hdiv     = nullptr;
+static name * g_nat_hmod     = nullptr;
+static name * g_nat_hpow     = nullptr;
+static expr * g_inst_hadd    = nullptr;
+static expr * g_inst_hsub    = nullptr;
+static expr * g_inst_hmul    = nullptr;
+static expr * g_inst_hdiv    = nullptr;
+static expr * g_inst_hmod    = nullptr;
+static expr * g_inst_hpow    = nullptr;
+/* `Decidable.decide` of `Decidable` instances decided on numerals (`reduce_dec_lit`). */
+static name * g_dec_decide      = nullptr;
+static name * g_nat_dec_eq      = nullptr;
+static name * g_nat_inst_dec_eq = nullptr;
+static name * g_nat_dec_le      = nullptr;
+static name * g_nat_dec_lt      = nullptr;
+static name * g_fin_inst_dec_eq = nullptr;
+static name * g_bv_dec_eq       = nullptr;
+static name * g_bv_inst_dec_eq  = nullptr;
+static name * g_fin_name        = nullptr;
+static name * g_bv_name         = nullptr;
 
 type_checker::state::state(environment const & env):
     m_env(env), m_ngen(*g_kernel_fresh) {}
@@ -574,6 +602,7 @@ optional<expr> type_checker::unfold_definition_core(expr const & e) {
         if (auto d = is_delta(e)) {
             levels const & us = const_levels(e);
             unsigned len = length(us);
+            lean_usage_note_body_read(d->get_name().raw());
             if (m_diag) {
                 m_diag->record_unfold(d->get_name());
             }
@@ -610,6 +639,9 @@ optional<expr> type_checker::unfold_definition(expr const & e) {
 
 expr mk_bool_true();
 expr mk_bool_false();
+static inline bool is_bool_lit(expr const & e) {
+    return is_constant(e) && (const_name(e) == *g_bool_true || const_name(e) == *g_bool_false);
+}
 
 static inline bool is_nat_lit_ext(expr const & e) { return e == *g_nat_zero || is_nat_lit(e); }
 static inline nat get_nat_val(expr const & e) {
@@ -676,6 +708,78 @@ template<typename F> optional<expr> type_checker::reduce_bin_nat_pred(F const & 
     return f(v1.raw(), v2.raw()) ? some_expr(mk_bool_true()) : some_expr(mk_bool_false());
 }
 
+/* `@HAdd.hAdd Nat Nat Nat (@instHAdd Nat instAddNat) a b` (the elaborated `a + b`) and its `HSub`/`HMul`/`HDiv`/
+   `HMod`/`HPow` siblings on two numerals: computed like `Nat.add a b`, which they reach by unfolding the projection,
+   `instHAdd` and `instAddNat`. Only for exactly these instance terms. */
+optional<expr> type_checker::reduce_nat_inst(expr const & e) {
+    expr const & f = get_app_fn(e);
+    if (!is_constant(f) || get_app_num_args(e) != 6) return none_expr();
+    name const & n = const_name(f);
+    expr const & inst = app_arg(app_fn(app_fn(e)));
+    if (n == *g_nat_hadd) return inst == *g_inst_hadd ? reduce_bin_nat_op(nat_add, e, /* check_size */ true) : none_expr();
+    if (n == *g_nat_hsub) return inst == *g_inst_hsub ? reduce_bin_nat_op(nat_sub, e, /* check_size */ true) : none_expr();
+    if (n == *g_nat_hmul) return inst == *g_inst_hmul ? reduce_bin_nat_op(nat_mul, e, /* check_size */ true) : none_expr();
+    if (n == *g_nat_hdiv) return inst == *g_inst_hdiv ? reduce_bin_nat_op(nat_div, e) : none_expr();
+    if (n == *g_nat_hmod) return inst == *g_inst_hmod ? reduce_bin_nat_op(nat_mod, e) : none_expr();
+    if (n == *g_nat_hpow) return inst == *g_inst_hpow ? reduce_pow(e) : none_expr();
+    return none_expr();
+}
+
+/* The numeral `whnf(e)` reduces to, if any. */
+static optional<nat> to_nat_val(type_checker & tc, expr const & e) {
+    expr v = tc.whnf(e);
+    if (!is_nat_lit_ext(v)) return optional<nat>();
+    return optional<nat>(get_nat_val(v));
+}
+
+/* `Decidable.decide p d` for `d` a `Decidable` instance of `Nat` equality or order, `Fin` equality or `BitVec`
+   equality whose arguments reduce to numerals: the Boolean literal that `whnf` reaches by unfolding `d` down to
+   `Nat.beq`/`Nat.ble` on the numerals (`Nat.decEq`/`instDecidableEqNat`/`Nat.decLe` directly, `Nat.decLt n m` as
+   `Nat.decLe (Nat.succ n) m`, `instDecidableEqFin` through `Nat.decEq` on `Fin.val`, `BitVec.decEq`/
+   `instDecidableEqBitVec` through `instDecidableEqFin` on `toFin`). Only `decide` is shortcut, never `d` itself:
+   `whnf d` stays the structure whose `decide` field is unevaluated, which is what projections in
+   `lazy_delta_reduction` compare against the other side. Like the `Nat` literal rules there, this only applies to
+   terms without free variables (or under `eagerReduce`): an open argument such as `x.toNat + 4294967244` unfolds
+   `Nat.add` once per unit of its literal.
+   Only `whnf` applies it, where the value is demanded, and `lazy_delta_reduction` when the other side is a Boolean
+   literal. Two closed `decide` terms are compared by their arguments, as without the rule, which settles
+   `decide (f (n + 1) = c) =?= decide (f m = c)` without evaluating `f`, however costly `f` is. */
+optional<expr> type_checker::reduce_dec_lit(expr const & e) {
+    if (get_app_num_args(e) != 2 || !is_constant(app_fn(app_fn(e)), *g_dec_decide)) return none_expr();
+    expr const & d = app_arg(e);
+    expr const & f = get_app_fn(d);
+    if (!is_constant(f)) return none_expr();
+    name const & n = const_name(f);
+    unsigned nargs = get_app_num_args(d);
+    bool is_nat = nargs == 2 && (n == *g_nat_dec_eq || n == *g_nat_inst_dec_eq || n == *g_nat_dec_le || n == *g_nat_dec_lt);
+    bool is_fin = nargs == 3 && n == *g_fin_inst_dec_eq;
+    bool is_bv  = nargs == 3 && (n == *g_bv_dec_eq || n == *g_bv_inst_dec_eq);
+    if (!is_nat && !is_fin && !is_bv) return none_expr();
+    if ((has_fvar(d) && !m_eager_reduce) || !is_delta(d)) return none_expr();
+    auto val_of = [&](expr const & a) {
+        if (is_nat) return to_nat_val(*this, a);
+        if (is_fin) return to_nat_val(*this, mk_proj(*g_fin_name, 0u, a));
+        return to_nat_val(*this, mk_proj(*g_fin_name, 0u, mk_proj(*g_bv_name, 0u, a)));
+    };
+    // Each decision is the one the unfolded instance computes, with the same runtime functions on the same values and
+    // in the same order, so it equals stock's on every literal the kernel can hold, including one not in normal form
+    // (a value below 2^63 in a big object, or a negative big object made by `unsafeCast`). `Nat.decEq` (and
+    // `instDecidableEqFin`, `BitVec.decEq` on the values) is `Nat.beq`, that is `nat_eq`; `Nat.decLe` is `Nat.ble`,
+    // that is `nat_le`; `Nat.decLt n m` is `Nat.decLe (Nat.succ n) m`, so it is `nat_le` of `n + 1`, which is computed
+    // and size-checked as `reduce_nat` reduces `Nat.succ`, before `m` is reduced, never `nat_lt`, which differs on such
+    // a literal.
+    bool is_lt = n == *g_nat_dec_lt;
+    optional<nat> a = val_of(app_arg(app_fn(d)));
+    if (!a) return none_expr();
+    if (is_lt) {
+        a = optional<nat>(*a + nat(1));
+        check_nat_size(env(), nat_size_in_bytes(*a));
+    }
+    optional<nat> b = val_of(app_arg(d));
+    if (!b) return none_expr();
+    bool val = (is_lt || n == *g_nat_dec_le) ? *a <= *b : *a == *b;
+    return some_expr(val ? mk_bool_true() : mk_bool_false());
+}
 optional<expr> type_checker::reduce_nat(expr const & e) {
     unsigned nargs = get_app_num_args(e);
     if (nargs == 1) {
@@ -688,6 +792,8 @@ optional<expr> type_checker::reduce_nat(expr const & e) {
             check_nat_size(env(), nat_size_in_bytes(v));
             return some_expr(mk_lit(literal(v)));
         }
+    } else if (nargs == 6) {
+        return reduce_nat_inst(e);
     } else if (nargs == 2) {
         expr const & f = app_fn(app_fn(e));
         if (!is_constant(f)) return none_expr();
@@ -705,6 +811,7 @@ optional<expr> type_checker::reduce_nat(expr const & e) {
         if (f == *g_nat_xor)  return reduce_bin_nat_op(nat_lxor, e);
         if (f == *g_nat_shiftLeft) return reduce_shiftLeft(e);
         if (f == *g_nat_shiftRight) return reduce_bin_nat_op(lean_nat_shiftr, e);
+        return none_expr();
     }
     return none_expr();
 }
@@ -736,7 +843,9 @@ expr type_checker::whnf(expr const & e) {
     expr t = e;
     while (true) {
         expr t1 = whnf_core(t);
-        if (auto v = reduce_nat(t1)) {
+        optional<expr> v = reduce_nat(t1);
+        if (!v) v = reduce_dec_lit(t1);
+        if (v) {
             m_st->m_whnf.insert(mk_pair(e, *v));
             return *v;
         } else if (auto next_t = unfold_definition(t1)) {
@@ -806,9 +915,10 @@ bool type_checker::is_def_eq(levels const & ls1, levels const & ls2) {
 }
 
 /** \brief This is an auxiliary method for is_def_eq. It handles the "easy cases". */
-lbool type_checker::quick_is_def_eq(expr const & t, expr const & s) {
-    /* Cheap structural check plus the positive `is_def_eq` cache. */
-    if (t == s || succeeded_before(t, s))
+lbool type_checker::quick_is_def_eq(expr const & t, expr const & s, bool use_hash) {
+    /* Cheap structural check plus the positive `is_def_eq` cache: the union-find closure once this checker switched to
+       it (`switch_to_closure`; see `state::m_eqv_manager`), else the pair cache, with the pair cache's answers. */
+    if (m_eqv_closure ? m_st->m_eqv_manager.is_equiv(t, s, use_hash) : (t == s || succeeded_before(t, s)))
         return l_true;
     if (t.kind() == s.kind()) {
         switch (t.kind()) {
@@ -943,11 +1053,70 @@ bool type_checker::succeeded_before(expr const & t, expr const & s) const {
     }
 }
 
+/* Variant 4's rule (LINUX-1736, dispatch://LINUX-1736/comment/af9fbdb7-db74-4346-85ac-7890299960bc): a checker that
+   `use_equiv_closure` marked switches from the pair cache `m_success` to the closure `m_eqv_manager` (see
+   `type_checker::state`) once its pair cache holds at least `CLOSURE_SWITCH_MIN_PAIRS` pairs and
+   `CLOSURE_SWITCH_CORE_PER_PAIR` x pairs >= its entries into `is_def_eq_core` (`m_core_steps`), that is, at least one
+   pair per 64 core calls on average. It counts the pairs in `state::m_success_pairs`, which lists the pairs of the
+   pair cache (see `use_equiv_closure`). The numbers come from the pair cache's growth, measured per declaration in
+   the diagnostic runs `l1736-count-a1-hqjs5` (pair cache only) and `l1736-threads-a1-7r4z4` (this rule; see
+   dispatch://LINUX-1736/comment/2beacaf8-37f4-4e03-8e13-3f6be7bc356c):
+   - Of the declarations that the closure made slower, three never hold 65,536 pairs (`snb0` 27,098,
+     `dnp_notifyInfo_eq` 4,611, `restH_keepX` 5,037), so the size bound keeps them on the pair cache.
+     `rcuSwRecsFrom_nil` holds 43,802 pairs after 67,108,864 core calls and 83,851 at its end, so from its 65,536th
+     pair on, 64 x pairs (at most 5,366,464) stays at least 12.5 times below its core count, and it never switches.
+   - In lean-nix-bootstrapping's two modules, which need the closure, every declaration that switches does so at its
+     65,536th pair, after 198,117 to 300,107 core calls: 0.22 to 0.33 pairs per core call, 13.9 to 21 times above
+     1/64, and at least 3.49 times before the latest switch at which both modules passed (1,048,576 core calls).
+   Both numbers are counts, so a declaration switches at the same query on every machine. */
+static const size_t   CLOSURE_SWITCH_MIN_PAIRS     = 65536;
+static const uint64_t CLOSURE_SWITCH_CORE_PER_PAIR = 64;
+
+static bool closure_switch_due(size_t pairs, uint64_t core_steps) {
+    return pairs >= CLOSURE_SWITCH_MIN_PAIRS && CLOSURE_SWITCH_CORE_PER_PAIR * pairs >= core_steps;
+}
+
 void type_checker::cache_success(expr const & t, expr const & s) {
+    bool added;
     if (hash(t) <= hash(s))
-        m_st->m_success.insert(mk_pair(t, s));
+        added = m_st->m_success.insert(mk_pair(t, s)).second;
     else
-        m_st->m_success.insert(mk_pair(s, t));
+        added = m_st->m_success.insert(mk_pair(s, t)).second;
+    /* The pair cache grows only here, and the core count only grows, so only a new pair can make the rule true:
+       `record_success_pair` checks it after each new pair, which finds the first query at which it holds. */
+    if (added && m_may_switch)
+        record_success_pair(t, s);
+}
+
+/* Append a pair that `cache_success` just added to the pair cache to `state::m_success_pairs`, and switch to the
+   closure if the rule now holds. The order inside the pair does not matter to `equiv_manager::add_equiv`. Out of
+   line, so that the vector's code adds nothing to the frame of `is_def_eq`, which stays live across the kernel's
+   recursion. */
+__attribute__((noinline)) void type_checker::record_success_pair(expr const & t, expr const & s) {
+    m_st->m_success_pairs.emplace_back(t, s);
+    if (closure_switch_due(m_st->m_success_pairs.size(), m_st->m_core_steps))
+        switch_to_closure();
+}
+
+/* Move every pair of the pair cache, which `state::m_success_pairs` lists, into the closure, free that list, and use
+   the closure instead of the pair cache from now on. Each moved pair is one that `is_def_eq` proved. Out of line, so
+   that its loop stays out of the frames of `is_def_eq` and of the reductions that recurse through it. */
+__attribute__((noinline)) void type_checker::switch_to_closure() {
+    for (expr_pair const & p : m_st->m_success_pairs)
+        m_st->m_eqv_manager.add_equiv(p.first, p.second);
+    std::vector<expr_pair>().swap(m_st->m_success_pairs);
+    m_eqv_closure = true;
+    m_may_switch  = false;
+}
+
+void type_checker::use_equiv_closure() {
+    if (m_eqv_closure)
+        return;
+    m_may_switch = true;
+    /* Precondition: the callers (environment.cpp) call this on a new checker, whose pair cache is empty. From here on,
+       `cache_success` appends each new pair to `state::m_success_pairs`, so that vector holds every pair of the pair
+       cache. It is empty now, so the rule cannot hold here. Pairs cached before this call would be missing from the
+       vector, so the closure would lack them, which can only make it answer `true` less often, never unsoundly. */
 }
 
 /**
@@ -1069,6 +1238,10 @@ lbool type_checker::lazy_delta_reduction(expr & t_n, expr & s_n) {
                 return to_lbool(is_def_eq_core(*t_v, s_n));
             } else if (auto s_v = reduce_nat(s_n)) {
                 return to_lbool(is_def_eq_core(t_n, *s_v));
+            } else if (is_bool_lit(s_n)) {
+                if (auto t_v = reduce_dec_lit(t_n)) return to_lbool(is_def_eq_core(*t_v, s_n));
+            } else if (is_bool_lit(t_n)) {
+                if (auto s_v = reduce_dec_lit(s_n)) return to_lbool(is_def_eq_core(t_n, *s_v));
             }
         }
 
@@ -1137,9 +1310,10 @@ bool type_checker::is_def_eq_unit_like(expr const & t, expr const & s) {
 }
 
 bool type_checker::is_def_eq_core(expr const & t, expr const & s) {
+    m_st->m_core_steps++; /* For the closure's switch rule (see `cache_success`). */
     scope_rec_depth guard;
     check_system("is_definitionally_equal", /* do_check_interrupted */ true);
-    lbool r = quick_is_def_eq(t, s);
+    lbool r = quick_is_def_eq(t, s, /* use_hash */ true);
     if (r != l_undef) return r == l_true;
 
     // Very basic support for proofs by reflection. If `t` has no free variables and `s` is `Bool.true`,
@@ -1215,8 +1389,12 @@ bool type_checker::is_def_eq_core(expr const & t, expr const & s) {
 
 bool type_checker::is_def_eq(expr const & t, expr const & s) {
     bool r = is_def_eq_core(t, s);
-    if (r)
-        cache_success(t, s);
+    if (r) {
+        if (m_eqv_closure)
+            m_st->m_eqv_manager.add_equiv(t, s);
+        else
+            cache_success(t, s);
+    }
     return r;
 }
 
@@ -1234,6 +1412,18 @@ inline static expr * new_persistent_expr_const(name const & n) {
     expr * e = new expr(mk_const(n));
     mark_persistent(e->raw());
     return e;
+}
+
+inline static name * new_persistent_name(name const & n) {
+    name * r = new name(n);
+    mark_persistent(r->raw());
+    return r;
+}
+
+inline static expr * new_persistent_expr(expr const & e) {
+    expr * r = new expr(e);
+    mark_persistent(r->raw());
+    return r;
 }
 
 /* Read `var` as a byte count, falling back to `default_value` when it is unset
@@ -1255,6 +1445,8 @@ void initialize_type_checker() {
     mark_persistent(g_kernel_fresh->raw());
     g_bool_true    = new name{"Bool", "true"};
     mark_persistent(g_bool_true->raw());
+    g_bool_false   = new name{"Bool", "false"};
+    mark_persistent(g_bool_false->raw());
     g_eager_reduce = new name{"eagerReduce"};
     g_dont_care    = new_persistent_expr_const("dontcare");
     g_nat_zero     = new_persistent_expr_const({"Nat", "zero"});
@@ -1274,12 +1466,42 @@ void initialize_type_checker() {
     g_nat_shiftLeft  = new_persistent_expr_const({"Nat", "shiftLeft"});
     g_nat_shiftRight = new_persistent_expr_const({"Nat", "shiftRight"});
     g_string_mk    = new_persistent_expr_const({"String", "ofList"});
+    g_nat_hadd     = new_persistent_name({"HAdd", "hAdd"});
+    g_nat_hsub     = new_persistent_name({"HSub", "hSub"});
+    g_nat_hmul     = new_persistent_name({"HMul", "hMul"});
+    g_nat_hdiv     = new_persistent_name({"HDiv", "hDiv"});
+    g_nat_hmod     = new_persistent_name({"HMod", "hMod"});
+    g_nat_hpow     = new_persistent_name({"HPow", "hPow"});
+    expr nat       = mk_constant({"Nat"});
+    levels l0(mk_level_zero());
+    levels l00{mk_level_zero(), mk_level_zero()};
+    auto inst_h = [&](char const * h, char const * inst) {
+        return new_persistent_expr(mk_app(mk_constant(name(h), l0), nat, mk_constant(name(inst))));
+    };
+    g_inst_hadd    = inst_h("instHAdd", "instAddNat");
+    g_inst_hsub    = inst_h("instHSub", "instSubNat");
+    g_inst_hmul    = inst_h("instHMul", "instMulNat");
+    g_inst_hdiv    = new_persistent_expr(mk_app(mk_constant(name("instHDiv"), l0), nat, mk_constant(name({"Nat", "instDiv"}))));
+    g_inst_hmod    = new_persistent_expr(mk_app(mk_constant(name("instHMod"), l0), nat, mk_constant(name({"Nat", "instMod"}))));
+    g_inst_hpow    = new_persistent_expr(mk_app(mk_constant(name("instHPow"), l00), nat, nat,
+                         mk_app(mk_constant(name("instPowNat"), l0), nat, mk_constant(name("instNatPowNat")))));
+    g_dec_decide      = new_persistent_name({"Decidable", "decide"});
+    g_nat_dec_eq      = new_persistent_name({"Nat", "decEq"});
+    g_nat_inst_dec_eq = new_persistent_name("instDecidableEqNat");
+    g_nat_dec_le      = new_persistent_name({"Nat", "decLe"});
+    g_nat_dec_lt      = new_persistent_name({"Nat", "decLt"});
+    g_fin_inst_dec_eq = new_persistent_name("instDecidableEqFin");
+    g_bv_dec_eq       = new_persistent_name({"BitVec", "decEq"});
+    g_bv_inst_dec_eq  = new_persistent_name("instDecidableEqBitVec");
+    g_fin_name        = new_persistent_name("Fin");
+    g_bv_name         = new_persistent_name("BitVec");
     register_name_generator_prefix(*g_kernel_fresh);
 }
 
 void finalize_type_checker() {
     delete g_kernel_fresh;
     delete g_bool_true;
+    delete g_bool_false;
     delete g_eager_reduce;
     delete g_dont_care;
     delete g_nat_succ;
@@ -1299,5 +1521,27 @@ void finalize_type_checker() {
     delete g_nat_shiftLeft;
     delete g_nat_shiftRight;
     delete g_string_mk;
+    delete g_nat_hadd;
+    delete g_nat_hsub;
+    delete g_nat_hmul;
+    delete g_nat_hdiv;
+    delete g_nat_hmod;
+    delete g_nat_hpow;
+    delete g_inst_hadd;
+    delete g_inst_hsub;
+    delete g_inst_hmul;
+    delete g_inst_hdiv;
+    delete g_inst_hmod;
+    delete g_inst_hpow;
+    delete g_dec_decide;
+    delete g_nat_dec_eq;
+    delete g_nat_inst_dec_eq;
+    delete g_nat_dec_le;
+    delete g_nat_dec_lt;
+    delete g_fin_inst_dec_eq;
+    delete g_bv_dec_eq;
+    delete g_bv_inst_dec_eq;
+    delete g_fin_name;
+    delete g_bv_name;
 }
 }
