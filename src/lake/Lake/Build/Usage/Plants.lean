@@ -30,7 +30,9 @@ namespace Lake.Usage
 /-- A defect planted in the comparison of a decision (`Lake.Usage.DeltaOpts`): `missedDeletion` drops the keys only the
 old record holds, `droppedAbsent` the keys only the new one holds, which a reader recorded as absent, `blindConflicts`
 takes every `importConflicts` answer as unchanged, `blindInits` every `inits` answer, `blindMoves` a module that moved
-as one that stays, `missingHolds` an old record that cannot be read as today's, and `blind` every answer.
+as one that stays, `blindRoots` a module with an instance at the root `*` that moved, joined, left or changed as one
+that did not (`DeltaPlan.rootMoved`), `missingHolds` an old record that cannot be read as today's, and `blind` every
+answer.
 
 The `untold` ones are for the comparison of the self-check (`SelfCheck.compareForms`): a toolchain module that the check
 leaves out gets a header, in memory, that has to be told (`ClosureModule.tells`): another module's name, an incomplete
@@ -38,7 +40,7 @@ recording, a read past the seal, a view that no digest vouches for, or an extens
 record does not answer. The `clean` ones take a record of a loaded library for clean (`Memo.cleanNatives`) whose header,
 in memory, says an incomplete recording, a read past the seal, or an `import all` of a module with sealed internals. -/
 public inductive DeltaPlant where
-  | none | missedDeletion | droppedAbsent | blindConflicts | blindInits | blindMoves | missingHolds | blind
+  | none | missedDeletion | droppedAbsent | blindConflicts | blindInits | blindMoves | blindRoots | missingHolds | blind
   | untoldName | untoldIncomplete | untoldSealed | untoldUnvouched | untoldUnsearched
   | cleanIncomplete | cleanSealed | cleanOpens
   deriving BEq, Repr
@@ -50,6 +52,7 @@ def DeltaPlant.ofName? : String → Option DeltaPlant
   | "blindConflicts" => some .blindConflicts
   | "blindInits" => some .blindInits
   | "blindMoves" => some .blindMoves
+  | "blindRoots" => some .blindRoots
   | "missingHolds" => some .missingHolds
   | "blind" => some .blind
   | "untoldName" => some .untoldName

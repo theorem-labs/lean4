@@ -477,6 +477,8 @@ public structure DeltaPlan where
   /-- Whether a module that left, joined or changed holds an instance at the root `*`, in its old or its new record
   (`DeltaPlan.rootMoved`). -/
   rooted : Bool := false
+  /-- `DeltaPlant.blindRoots`. -/
+  blindRoots : Bool := false
   /-- The entry's list, with each module's name: where the check of a decision (`DeltaOpts.check`) finds the order that
   holders stood in. -/
   listed : Array ListedModule := #[]
@@ -633,6 +635,7 @@ of the question's holders shows that they changed. Two such modules change place
 module that passes another moves. Where this holds, the rule of the instance paths (`OrderRule.instPaths`) passes over
 no pair, and each pair counts as it did before the rule. -/
 def DeltaPlan.rootMoved (p : DeltaPlan) (memo : Memo) : ExceptT Reason IO Bool := do
+  if p.blindRoots then return false
   if p.rooted then return true
   for m in p.moved do
     if (← memo.instPathsOf m.module).rooted then return true
@@ -857,7 +860,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
   let memo := store.memo
   let old ← was.named now store adm plant
   let mut p : DeltaPlan := {
-    blind := plant == .blind, modules := c.modules, listed := old
+    blind := plant == .blind, blindRoots := plant == .blindRoots, modules := c.modules, listed := old
     githash? := if githashThen == githash then none else some (githashThen, githash) }
   let initsOf (cm : ClosureModule) (c : Contrib) := c.initsRows cm.loadedView cm.irView
   -- module `cm` changed from record `old?` to `new?`, `none` where it was not there or is not there now

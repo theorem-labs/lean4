@@ -36,7 +36,10 @@
 #   refused   (inst-planted) Lake says that A's record does not hold the bytes its trace records, and removes it
 # PLANT=blindMoves, with CHECK=1, makes the swapped build compare with the rule "order never counts"
 # (`LAKE_USAGE_DELTA_PLANT`, which Lake applies only with the delta check on): the controls then fail, which shows that
-# the rows can fail. PLANT without CHECK=1 is refused, as it would change nothing.
+# the rows can fail. PLANT=blindRoots, with CHECK=1, makes the comparison blind to a module with an instance at the
+# root `*` that moved: inst-rootpass then fails its decision and result, and its check names the two modules with such
+# instances that changed places (`Answerer.rootMoved?`), which shows that the check can fail for that reason. PLANT
+# without CHECK=1 is refused, as it would change nothing.
 source ../common.sh
 ./clean.sh
 W=$PWD/work
