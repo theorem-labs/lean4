@@ -38,6 +38,7 @@ style of `../cacheTransfer/server.py`:
   `PUT`s of PATH lose to another writer that first writes BODY (a string) as
   the whole object, so the precondition fails with 412 and BODY stays;
   `{"status": {PATH: CODE}}` answers each request for PATH with CODE;
+  `{"readStatus": {PATH: CODE}}` answers each `GET` of PATH with CODE;
   `{"pageSize": N}` lists at most N objects a page.
 
 Each request is logged to stdout as `<METHOD> <path> -> <status> who=<name>`.
@@ -255,6 +256,10 @@ class Handler(BaseHTTPRequestHandler):
         if path is not None and "/" not in path and "prefix" in query:
             return self.list_objects(path, query)
         if not self.prelude("read", path):
+            return
+        code = read_json(FAULTS, {}).get("readStatus", {}).get(path)
+        if code is not None:
+            self.respond(int(code))
             return
         file = os.path.join(ROOT, path)
         with LOCK:

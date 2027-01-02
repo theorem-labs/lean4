@@ -103,12 +103,15 @@ public structure GcReport where
   deleted : Nat := 0
   freed : Nat := 0
   kept : Nat := 0
+  /-- The marks whose read failed: their blobs are left as they are, marks and times too (`collect`). -/
+  unread : Nat := 0
   manifestsDeleted : Nat := 0
 
 public def GcReport.line (r : GcReport) : String :=
   s!"usage-gc: listed {r.listed} blobs ({r.listedBytes} bytes), {r.referenced} referenced; marked {r.marked}, \
     unmarked {r.unmarked}; deleted {r.deleted} ({r.freed} bytes freed); {r.kept} kept by their preconditions; \
-    {r.manifestsDeleted} manifests older than 30 days deleted"
+    {r.manifestsDeleted} manifests older than 30 days deleted" ++
+    if r.unread == 0 then "" else s!"; {r.unread} marks not read, their blobs left as they are"
 
 /--
 Why a collection stopped, and each file that `error` names: its path below the store's root and its stamp (`stampOf`) when
@@ -191,7 +194,8 @@ it could not tell what is unreferenced: an index, a young manifest or a listed e
 those that its name or its row names, that is of a version outside `retainedVersions`, or that is of another identity
 than its index. It keeps what the list of an entry's closure names too (`listBlobs?`), and a list that it cannot read stops
 it as well. The error names the file and what lists it, and, unless the read itself failed, the one file to remove
-(`goOnWithout`). An entry of an older version keeps its blobs as any other does (`RetainedEntry`).
+(`goOnWithout`). An entry of an older version keeps its blobs as any other does (`RetainedEntry`). A mark whose read
+fails leaves its blob as it is, with the mark and its time, and the report counts it (`GcReport.unread`).
 -/
 public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option FilePath := none) :
     IO (Except GcFailure GcReport) := do
@@ -283,16 +287,21 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
     | .ok l => pure l
     | .error e => return ← fail s!"gc/unreferenced/: {e}"
   let mut marks : Std.HashMap String Mark := {}
-  -- the marks that cannot be read, those of version 1 among them
+  -- the marks whose bytes were read and cannot be used, those of version 1 among them: each counts as none, so its blob
+  -- is marked again, which only delays its deletion
   let mut unreadable : Std.HashSet String := {}
+  -- the marks whose read failed (a network error): what they hold is not known, so their blobs are left as they are,
+  -- marks and times too, until a collection reads them
+  let mut unread : Std.HashSet String := {}
   for (l, read) in (← mapBounded markList (fun l => do return (l, ← b.read s!"gc/unreferenced/{l.name}"))) do
-    -- a mark that cannot be read counts as none: the blob is marked again, which only delays its deletion
-    let m? : Option Mark := match read with
-      | .ok (some bytes) => ((String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse >>= Mark.fromJson?).toOption
-      | _ => none
-    match m? with
-    | some m => marks := marks.insert l.name m
-    | none => unreadable := unreadable.insert l.name
+    match read with
+    | .ok (some bytes) =>
+      match (String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse >>= Mark.fromJson? with
+      | .ok m => marks := marks.insert l.name m
+      | .error _ => unreadable := unreadable.insert l.name
+    -- removed since the listing: there is none
+    | .ok none => pure ()
+    | .error _ => unread := unread.insert l.name
   if let some hold := hold? then
     IO.FS.writeFile (hold.toString ++ ".waiting") ""
     let deadline := (← IO.monoMsNow) + 600000
@@ -307,6 +316,9 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
       if mark?.isSome then
         if let .error e ← b.removeMark blob.name then return ← fail e
         r := {r with unmarked := r.unmarked + 1}
+      continue
+    if unread.contains blob.name then
+      r := {r with unread := r.unread + 1}
       continue
     match mark? with
     | none =>

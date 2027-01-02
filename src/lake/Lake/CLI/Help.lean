@@ -1348,7 +1348,8 @@ listed: a writer of this Lake that reuses a marked blob refreshes it first,
 which changes one of the two numbers, so the mark's time starts again or the
 deletion fails. A writer of an older Lake, version-2 writers before this
 collection included, does not: stop every such writer before collecting. A mark
-that holds the generation alone, as an older Lake wrote it, counts as none. It
+that holds the generation alone, as an older Lake wrote it, counts as none; one
+whose read fails leaves its blob and itself as they are, and is counted. It
 removes the mark of a blob that is referenced again, and deletes each manifest
 older than 30 days. An index, manifest or entry it cannot read
 stops it before it deletes anything: the error names the file, and the one

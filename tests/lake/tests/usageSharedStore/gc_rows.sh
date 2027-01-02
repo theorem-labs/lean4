@@ -17,6 +17,8 @@
 #               it yet (the writer's comes after the listing): it stays and its mark's time starts again; a mark of
 #               version 1, which holds the generation alone, counts as none: the blob is marked again, and goes 8 days
 #               after that;
+#   day 70-80   (shared) the read of a blob's mark fails: the blob and its mark stay as they are, with its time, and the
+#               blob goes once the mark reads again;
 #   and a collection that lists no blob prints `UNKNOWN`.
 # Then, on a store of its own of each kind (`gcold`), the entries of an older version (`gc_old_rows`).
 
@@ -245,6 +247,27 @@ $(present "$y" && echo yes || echo no), mark $(cat "$root/gc/unreferenced/$y" 2>
   if ! present "$w" && ! present "$y"; then ok "gc $kind refresh, version 1: 8 days after their new marks, W and Y go"
   else fail "gc $kind refresh, version 1: on day 66 W present $(present "$w" && echo yes || echo no), Y present \
 $(present "$y" && echo yes || echo no): $(out day66)"; fi
+
+  # Day 70: Z is marked. Day 79: each read of Z's mark fails (HTTP 503, a transient failure, as a network error): Z and
+  # its mark stay as they are, the mark's time too, and the collection says so. Day 80, the read works again: Z goes.
+  if [ "$kind" = shared ]; then
+    local z
+    z=$(plant "gc $kind: the read of its mark fails, Z")
+    gc day70 70 || fail "gc $kind day 70: $(out day70)"
+    marked "$z" || fail "gc $kind unread: UNKNOWN: Z is not marked on day 70: $(out day70)"
+    printf '{"readStatus": {"gc-usage/usage/v1/gc/unreferenced/%s": 503}}\n' "$z" > "$work/faults.json"
+    rc=0
+    gc day79 79 || rc=$?
+    echo '{}' > "$work/faults.json"
+    if [ $rc = 0 ] && present "$z" && [ "$(mark_field "$z" first)" = $((T + 70 * day)) ] &&
+        grep -q '; 1 marks not read, their blobs left as they are' "$work/gc-$kind-day79.out"; then
+      ok "gc $kind unread: a mark whose read fails stays as it is, with its time, and so does its blob"
+    else fail "gc $kind unread: Z, whose mark's read failed 9 days after the mark: exit $rc, present \
+$(present "$z" && echo yes || echo no), mark $(cat "$root/gc/unreferenced/$z" 2>&1): $(out day79)"; fi
+    gc day80 80 || fail "gc $kind day 80: $(out day80)"
+    if ! present "$z"; then ok "gc $kind unread: once its mark reads again, the blob goes 10 days after the mark"
+    else fail "gc $kind unread: on day 80 Z is still there: mark $(cat "$root/gc/unreferenced/$z" 2>&1): $(out day80)"; fi
+  fi
 }
 
 # An index can list an entry of an older version: no build of this Lake uses it, and what it names stays (R5). A store
