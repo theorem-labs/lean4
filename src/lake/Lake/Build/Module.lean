@@ -1326,18 +1326,9 @@ def Module.recFetchPreSetup (mod : Module) : FetchM (Job ModulePreSetup) := ensu
   -- The seal walk reads only headers (the closure's `input` jobs), so it runs before the jobs bound below
   let libJobs ← mod.fetchLibJobs precompileImports
   let collect (group : String × Array (Job Dynlib)) := Job.collectArray group.2 group.1
-  let impLibsJob := collect libJobs.importLibs
-  let externLibsJob := collect libJobs.externLibs
-  let dynlibsJob := collect libJobs.dynlibs
-  let pluginsJob := collect libJobs.plugins
-
-  inputJob.bindM (sync := true) fun input => do
-  impInfoJob.bindM (sync := true) fun info => do
-  newTrace
-  impLibsJob.bindM (sync := true) fun impLibs => do
-  externLibsJob.bindM (sync := true) fun externLibs => do
-  dynlibsJob.bindM (sync := true) fun dynlibs => do
-  pluginsJob.mapM fun plugins => do
+  -- The setup once the module's input, its import info, and the libraries of each group are done
+  let body (input : ModuleInput) (info : ModuleImportInfo) (impLibs externLibs dynlibs plugins : Array Dynlib) :
+      JobM ModulePreSetup := do
     discard takeTrace
     let extra := (← getLeanOptOverrides).find? mod.pkg.baseName |>.getD {}
     let leanOptions := setupOptions {module := mod.leanOptions, overrides := extra}
@@ -1434,6 +1425,27 @@ def Module.recFetchPreSetup (mod : Module) : FetchM (Job ModulePreSetup) := ensu
     let presetup := presetup.withRuntime runtime?
     setTrace presetup.trace
     return presetup
+  -- Almost every module loads no shared library, and then each of its four groups is empty. A job for an empty group
+  -- and a step that waits for it cost several task operations each on the one thread that walks the build, where every
+  -- module's setup is fetched, so such a module waits for its input and import info alone. The steps dropped add
+  -- nothing to the result: an empty group's job holds an empty log and the default state, and the setup's trace
+  -- starts anew (`takeTrace`).
+  if libJobs.importLibs.2.isEmpty && libJobs.externLibs.2.isEmpty && libJobs.dynlibs.2.isEmpty &&
+      libJobs.plugins.2.isEmpty then
+    inputJob.bindM (sync := true) fun input => do
+    impInfoJob.mapM fun info => body input info #[] #[] #[] #[]
+  else
+    let impLibsJob := collect libJobs.importLibs
+    let externLibsJob := collect libJobs.externLibs
+    let dynlibsJob := collect libJobs.dynlibs
+    let pluginsJob := collect libJobs.plugins
+    inputJob.bindM (sync := true) fun input => do
+    impInfoJob.bindM (sync := true) fun info => do
+    newTrace
+    impLibsJob.bindM (sync := true) fun impLibs => do
+    externLibsJob.bindM (sync := true) fun externLibs => do
+    dynlibsJob.bindM (sync := true) fun dynlibs => do
+    pluginsJob.mapM fun plugins => body input info impLibs externLibs dynlibs plugins
 where
   traceOptions (opts : LeanOptions) (caption := "opts") : BuildTrace :=
     opts.values.foldl (init := .nil caption) fun t n v =>
