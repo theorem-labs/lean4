@@ -16,6 +16,8 @@ for i in $(seq 0 199); do
 done
 for i in $(seq 0 199); do echo "import P.M$i"; done > P.lean
 test_run build -q
+# The control: the build built the library, so each build below has its 200 modules to check
+test_exp -f .lake/build/lib/lean/P/M199.olean
 
 copy_to_work Probe.lean
 test_cmd env LEAN_PATH="$BUILD_DIR/lib/lean" "$BUILD_DIR/bin/lean" Probe.lean -c Probe.c

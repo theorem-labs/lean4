@@ -1,4 +1,6 @@
 name = "test"
+# a bare `lake build` builds the library
+defaultTargets = ["P"]
 
 [[lean_lib]]
 name = "P"
