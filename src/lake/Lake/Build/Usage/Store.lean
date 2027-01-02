@@ -14,6 +14,7 @@ public import Lake.Build.Usage.Control
 public import Lake.Build.Usage.Files
 public import Lake.Build.Usage.NameTable
 public import Lake.Build.Usage.Closure
+public import Lake.Build.Usage.Once
 public import Lean.Data.PersistentHashMap
 public import Lean.Data.PersistentHashSet
 public import Std.Sync.Mutex
@@ -372,6 +373,9 @@ public structure Memo where
   cleanNatives : IO.Ref (PersistentHashMap String Name)
   /-- What the comparison of the build's self-checks found (`SelfCheck.compareForms`). -/
   compared : IO.Ref ComparedChecks
+  /-- Whether each value that a `OnceTable` of the build gives is computed again and compared (`LAKE_USAGE_ONCE_CHECK=1`,
+  `OnceTable.get`'s `check`). -/
+  onceCheck : Bool := false
 
 public def Memo.new : BaseIO Memo := do
   return {
@@ -388,7 +392,13 @@ public def Memo.new : BaseIO Memo := do
     bound := ← IO.mkRef {}
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
-    decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {} }
+    decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {}
+    onceCheck := (← IO.getEnv "LAKE_USAGE_ONCE_CHECK") == some "1" }
+
+/-- Records `what`, a value of a `OnceTable` of the build that differs from the value computed again, as the build's
+first difference (`ComparedChecks.fault?`), for which the build fails at its end (`Lake.settleBuild`). -/
+public def Memo.onceFault (m : Memo) (what : String) : BaseIO Unit :=
+  m.compared.modify fun c => {c with fault? := c.fault?.orElse fun _ => some what}
 
 /-- The path of `mod`'s file with extension `ext` relative to a toolchain's `lib/lean`, `/`-separated. -/
 public def libRelPath (mod : Name) (ext : String) : FilePath :=
