@@ -730,22 +730,61 @@ def writeUsageEntries (bctx : BuildContext) (entries : Array Lake.Usage.Entry) :
       return
 
 /--
-The check of the toolchain against the build's start pin (`UsageContext.pin`, `Lean.Toolchain.admitAgainst`), and of
-each Lean runtime the build's keys bind (`UsageContext.runtimes`) against a fresh measurement (`measureRuntime`): `none`
-when both pass, else why. A toolchain without `compilerDigest` (bound by its githash) has no admission; its runtimes are
-still checked.
+`Lean.Toolchain.admitAgainst pin`, with its common case checked on several threads: the toolchain unchanged since the
+build pinned it. There, `Lean.Toolchain.checkText` takes the stamp of every file the pin names, one after the other
+(about twelve thousand in a release toolchain), which is most of a small build's last checkpoint. Here the file lines
+of the pin's `.verified` text are cut into `parts` parts, each with the text's first two lines, and `checkText` checks
+each part on its own thread: the stamps of the part's files, the manifest's stamp and the manifest's bytes. When the
+compiler digest is the pinned one and every part passes, every check of `admitAgainst`'s first step passed, and its
+answer is the pin. Any other outcome (a part that fails, an error, a text of another form) runs `admitAgainst` itself,
+and its answer is the answer: the same first file and reason, and the same new pin where only status-change times
+moved.
+-/
+def admitAgainstSplit (pin : Lean.Toolchain.Pin) (parts : Nat := 8) :
+    IO (Except (FilePath × String) Lean.Toolchain.Pin) := do
+  let whole := Lean.Toolchain.admitAgainst pin outputProc
+  let lines := pin.text.splitOn "\n"
+  unless parts > 1 && lines.length > 2 && lines.getLast? == some "" do return (← whole)
+  match ← (Lean.Toolchain.readCompilerDigest pin.root).toBaseIO with
+  | .ok (.ok digest) => unless digest == pin.digest do return (← whole)
+  | _ => return (← whole)
+  let head := lines.take 2
+  let files := (lines.drop 2).dropLast.toArray
+  let size := (files.size + parts - 1) / parts
+  let mut checks : Array (Task (Except IO.Error (Except (FilePath × String) String))) := #[]
+  for i in [0:parts] do
+    let part := files.extract (i * size) ((i + 1) * size)
+    if part.isEmpty && i > 0 then break
+    let text := "\n".intercalate (head ++ part.toList) ++ "\n"
+    checks := checks.push (← IO.asTask (prio := .dedicated) (Lean.Toolchain.checkText pin.root pin.verified text))
+  for check in checks do
+    unless ((← IO.wait check) matches .ok (.ok _)) do return (← whole)
+  return .ok pin
+
+/--
+The check of the toolchain against the build's start pin (`UsageContext.pin`, `admitAgainstSplit`), and of each Lean
+runtime the build's keys bind (`UsageContext.runtimes`) against a fresh measurement (`measureRuntime`): `none` when
+both pass, else why. A toolchain without `compilerDigest` (bound by its githash) has no admission; its runtimes are
+still checked. The measurements start first and run beside the admission: neither reads what the other writes. Each
+is handed the build's first measurement (`UsageContext.runtimeStamps?`), which `lean` takes in place of hashing the
+files again only where it maps the same files, each with its stamp; a file replaced or changed since has another
+stamp, and is hashed.
 -/
 def checkToolchain (bctx : BuildContext) (warn : String → BaseIO Unit) : BaseIO (Option String) := do
+  let mut measures : Array (RuntimePin × Task (Option String)) := #[]
+  for (_, p) in (← bctx.usage.runtimes.atomically get).toList do
+    let now ← BaseIO.asTask (prio := .dedicated) (measureRuntime p.lean p.env (stampsIn? := bctx.usage.runtimeStamps?))
+    measures := measures.push (p, now)
   if let some pin ← bctx.usage.pin.get then
-    match ← (Lean.Toolchain.admitAgainst pin outputProc).toBaseIO with
+    match ← (admitAgainstSplit pin).toBaseIO with
     | .ok (.ok now) =>
       if now.text != pin.text then
         bctx.usage.pin.set (some now)
         if let some file := now.rehashed? then warn (rehashedNote pin.root file)
     | .ok (.error (file, why)) => return some s!"{file}: {why}"
     | .error err => return some s!"could not check the toolchain at {pin.root}: {err}"
-  for (_, p) in (← bctx.usage.runtimes.atomically get).toList do
-    let now ← measureRuntime p.lean p.env
+  for (p, now) in measures do
+    let now ← IO.wait now
     unless now == p.digest? do
       return some s!"{p.lean} --runtime-digest: the Lean runtime changed during the build \
         ({p.digest?.getD "unmeasured"} when the build's keys took it, {now.getD "unmeasured"} now)"

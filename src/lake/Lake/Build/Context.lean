@@ -399,11 +399,14 @@ with a mapping that matches no file at its path (a deleted file or a `memfd`, sr
 `open_matched` and `lean_runtime_digest_startup`) and exits with an error. With `stampsOut?`, `lean` also writes there
 the digest with the stamps of the files it hashed (`--runtime-stamps-out`), which each compile of the build is handed
 (`--runtime-stamps`, `UsageContext.runtimeStamps?`) and takes in place of hashing those files again while each is the
-object of that stamp; it writes nothing where a file changed while it hashed it or in the two seconds before.
+object of that stamp; it writes nothing where a file changed while it hashed it or in the two seconds before. With
+`stampsIn?`, the measurement is handed such a file in the same way (a later check of the build, `Lake.checkToolchain`):
+`lean` gives its digest where it maps the same files, each with its stamp, and hashes them otherwise.
 -/
-public def measureRuntime (lean : FilePath) (env : Array (String × String)) (stampsOut? : Option FilePath := none) :
-    BaseIO (Option String) := do
-  let args := #["--runtime-digest"] ++ (stampsOut?.map (s!"--runtime-stamps-out={·}")).toArray
+public def measureRuntime (lean : FilePath) (env : Array (String × String)) (stampsOut? : Option FilePath := none)
+    (stampsIn? : Option FilePath := none) : BaseIO (Option String) := do
+  let args := #["--runtime-digest"] ++ (stampsIn?.map (s!"--runtime-stamps={·}")).toArray ++
+    (stampsOut?.map (s!"--runtime-stamps-out={·}")).toArray
   let out? ← (outputProc {
     cmd := lean.toString, args, env := env.map (fun (n, v) => (n, some v))
     inheritEnv := false}).toBaseIO
