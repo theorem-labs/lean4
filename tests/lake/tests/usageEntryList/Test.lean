@@ -78,7 +78,7 @@ def oldReadList (s : Store) (h : Sha256) : IO (Except String StoredList) := Exce
 
 def oldNamed (was : StoredList) (now : ClosureList) (store : Store) (adm : Admission) (plant : DeltaPlant) :
     ExceptT Reason IO (Array ListedModule) := do
-  let byRecord : Thunk (Std.HashMap String Name) := Thunk.mk fun _ =>
+  let byRecord : Thunk (Std.HashMap String Lean.Name) := Thunk.mk fun _ =>
     now.modules.foldl (init := {}) fun s m => s.insert m.record.hex m.name
   let mut out := #[]
   for h : i in [0:was.modules.size] do
@@ -175,8 +175,8 @@ def decodeCases (failures : IO.Ref (Array String)) : IO Unit := do
       check failures (sha256At? b i == oldSha256At? b i) s!"sha256At? at {i} of {b.toList}"
       swappedDiffers := swappedDiffers || swappedSha256At? b i != oldSha256At? b i
   -- the byte 0x00 and 0xff as digits, and a digest that is all of one byte
-  for x in [0x00, 0x0f, 0xf0, 0xff, 0x5a] do
-    let b := ByteArray.mk (Array.replicate 32 x.toUInt8)
+  for x in ([0x00, 0x0f, 0xf0, 0xff, 0x5a] : List UInt8) do
+    let b := ByteArray.mk (Array.replicate 32 x)
     check failures (sha256At? b 0 == oldSha256At? b 0) s!"sha256At? of 32 bytes {x}"
   check failures swappedDiffers "control: swapped digits read as the old reading reads them"
 
@@ -192,7 +192,9 @@ def readCases (failures : IO.Ref (Array String)) (dir : FilePath) : IO Unit := d
       check failures (got == want) s!"readList of {what} ({pass}): {got.take 300} where the old gives {want.take 300}"
       check failures (got.startsWith "ok") s!"readList of {what} ({pass}) reads no list: {got.take 300}"
   -- bytes that are no list, or that name a run that cannot be read
-  let .ok bytes ← store.readBlob lists[0]!.2 | check failures false "the base list is a blob"
+  -- the base list's SHA-256, put again: `Sha256` has no default value, so `lists[0]!` is no term
+  let baseList ← store.putList (listOf base)
+  let .ok bytes ← store.readBlob baseList | check failures false "the base list is a blob"
   let runAt := 5 + 32 + 3 * 35
   let mut wrong : Array (String × ByteArray) := #[("another magic", bytes.set! 0 0),
     ("another version", bytes.set! 4 2), ("a tag of no item", bytes.set! (5 + 32) 2),
@@ -211,14 +213,14 @@ def readCases (failures : IO.Ref (Array String)) (dir : FilePath) : IO Unit := d
   -- control: one other byte of a record is another list
   let other ← store.putBytes (bytes.set! (5 + 32 + 10) (bytes[5 + 32 + 10]! ^^^ 1))
   let fresh ← Store.ofDir store.root dir
-  check failures (showList (← fresh.readList other) != showList (← fresh.readList lists[0]!.2))
+  check failures (showList (← fresh.readList other) != showList (← fresh.readList baseList))
     "control: a list with one other byte reads as the list"
 
 def nameCases (failures : IO.Ref (Array String)) (dir : FilePath) : IO Unit := do
   let store ← Store.ofDir (dir / "names") dir
   let adm : Admission := Admission.mk (dir / "no toolchain") (fun _ => none) (Thunk.mk fun _ => {})
   let stored (ms : Array ListedModule) : IO StoredList := do IO.ofExcept (← store.readList (← store.putList (listOf ms)))
-  let reflag (ms : Array ListedModule) (name : Name) : Array ListedModule :=
+  let reflag (ms : Array ListedModule) (name : Lean.Name) : Array ListedModule :=
     ms.map fun m => if m.name == name then {m with flags := m.flags ^^^ 1} else m
   let cases : Array (String × Array ListedModule × Array ListedModule) := #[
     ("the same modules", base, base), ("a module with other flags", reflag base `W2, base),
@@ -229,16 +231,16 @@ def nameCases (failures : IO.Ref (Array String)) (dir : FilePath) : IO Unit := d
   let mut flaglessDiffers := false
   for (what, was, now) in cases do
     let was ← stored was
-    for plant in [DeltaPlant.none, .missingHolds] do
+    for (label, plant) in [("no plant", DeltaPlant.none), ("plant missingHolds", DeltaPlant.missingHolds)] do
       let got := showNamed (← (was.named (listOf now) store adm plant).run)
       let want := showNamed (← (oldNamed was (listOf now) store adm plant).run)
-      check failures (got == want) s!"named, {what} ({repr plant}): {got.take 300} where the old gives {want.take 300}"
+      check failures (got == want) s!"named, {what} ({label}): {got.take 300} where the old gives {want.take 300}"
       let flagless := showNamed (← (flaglessNamed was (listOf now) store adm plant).run)
       flaglessDiffers := flaglessDiffers || flagless != want
   check failures flaglessDiffers "control: a naming that drops the entry's flags names as the old one does"
 
 public def main : IO UInt32 := do
-  let failures ← IO.mkRef #[]
+  let failures ← IO.mkRef (#[] : Array String)
   IO.FS.withTempDir fun dir => do
     decodeCases failures
     readCases failures dir
