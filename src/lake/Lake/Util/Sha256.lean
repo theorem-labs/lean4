@@ -26,7 +26,7 @@ namespace Lake
 
 /--
 A SHA-256 digest: 64 lowercase hexadecimal digits, as `sha256sum` prints it. Only `sha256Bytes`,
-`sha256File` and `Sha256.ofHex?` make one, so its digits are always well-formed.
+`sha256File`, `Sha256.ofHex?` and `Sha256.ofBytesAt?` make one, so its digits are always well-formed.
 -/
 public structure Sha256 where
   private mk ::
@@ -48,6 +48,18 @@ def isLowerHexDigit (c : Char) : Bool :=
 /-- Parses a digest from its 64 lowercase hexadecimal digits. -/
 public def ofHex? (s : String) : Option Sha256 :=
   if s.length == 64 && s.all isLowerHexDigit then some ⟨s⟩ else none
+
+/-- The byte of the lowercase hexadecimal digit of value `n`, for `n < 16`. -/
+@[inline] def hexDigit (n : UInt8) : UInt8 := if n < 10 then n + 48 else n + 87
+
+/-- The digest whose 32 bytes stand at byte `i` of `b`, with the digits `ofRaw` gives those bytes; `none` where `b`
+ends before they do. It writes the digits into one array of bytes, and makes no other string to check. -/
+public def ofBytesAt? (b : ByteArray) (i : Nat) : Option Sha256 :=
+  if i + 32 ≤ b.size then
+    let digits := b.foldl (init := ByteArray.emptyWithCapacity 64) (start := i) (stop := i + 32) fun out x =>
+      (out.push (hexDigit (x / 16))).push (hexDigit (x % 16))
+    some ⟨String.fromUTF8! digits⟩
+  else none
 
 public instance : ToString Sha256 := ⟨Sha256.hex⟩
 

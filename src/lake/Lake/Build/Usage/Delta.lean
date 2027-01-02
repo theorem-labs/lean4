@@ -160,9 +160,8 @@ def pushModule (b : ByteArray) (m : ListedModule) : ByteArray :=
   pushSha256 (b.push (m.flags >>> 8).toUInt8 |>.push m.flags.toUInt8) m.record
 
 /-- The SHA-256 at byte `i` of `b`; `none` where `b` ends before it does. -/
-def sha256At? (b : ByteArray) (i : Nat) : Option Sha256 := do
-  guard (i + 32 ≤ b.size)
-  Sha256.ofHex? (Toolchain.hex (b.extract i (i + 32)))
+def sha256At? (b : ByteArray) (i : Nat) : Option Sha256 :=
+  Sha256.ofBytesAt? b i
 
 /-- The module at byte `i` of `b`: its record's SHA-256 and its flags. -/
 def moduleAt? (b : ByteArray) (i : Nat) : Option (Sha256 × UInt16) := do
@@ -236,21 +235,43 @@ public structure StoredList where
   shape : Sha256
   modules : Array (Sha256 × UInt16)
 
-/-- The list of SHA-256 `h`, each run read once per build (`Memo.runs`); or why it cannot be read. -/
+/-- Whether the bytes `b` from `i` to their end are the items of a list (`listItems?`): each of a known tag and whole. -/
+def itemsWhole (b : ByteArray) (i : Nat) : Bool := Id.run do
+  let mut i := i
+  for _ in [0:b.size] do
+    if i == b.size then return true
+    match b[i]! with
+    | 0 => if i + 35 ≤ b.size then i := i + 35 else return false
+    | 1 => if i + 33 ≤ b.size then i := i + 33 else return false
+    | _ => return false
+  return i == b.size
+
+/-- The list of SHA-256 `h`, each run read once per build (`Memo.runs`); or why it cannot be read. A decision reads the
+list of each entry it judges, so this makes no item of the list (`listItems?`): it checks the items' bytes first, then
+reads each module where it stands, and the runs in their order, as `listItems?` and the runs would give them. -/
 public def Store.readList (s : Store) (h : Sha256) : IO (Except String StoredList) := ExceptT.run do
   let bytes ← ExceptT.mk (s.readBlob h)
-  let some (shape, items) := listItems? bytes | throw s!"blob {h} is not a closure's list"
-  let mut modules := #[]
-  for item in items do
-    match item with
-    | .module record flags => modules := modules.push (record, flags)
-    | .run sha =>
+  let notList := s!"blob {h} is not a closure's list"
+  let some start := headerEnd? listMagic bytes | throw notList
+  let some shape := sha256At? bytes start | throw notList
+  unless itemsWhole bytes (start + 32) do throw notList
+  let mut i := start + 32
+  let mut modules : Array (Sha256 × UInt16) := Array.emptyWithCapacity ((bytes.size - i) / 35)
+  for _ in [0:bytes.size] do
+    if i ≥ bytes.size then break
+    if bytes[i]! == 0 then
+      let some m := moduleAt? bytes (i + 1) | throw notList
+      modules := modules.push m
+      i := i + 35
+    else
+      let some sha := sha256At? bytes (i + 1) | throw notList
       if let some ms := (← s.memo.runs.get).find? sha.hex then
         modules := modules ++ ms
       else
         let some ms := runModules? (← ExceptT.mk (s.readBlob sha)) | throw s!"blob {sha} is not a run of a list"
         s.memo.runs.modify (·.insert sha.hex ms)
         modules := modules ++ ms
+      i := i + 33
   return {shape, modules}
 
 /-- Puts the record of each workspace module of closure `c` into the store, once per build (`Memo.stored`): an entry of
@@ -676,13 +697,14 @@ def StoredList.named (was : StoredList) (now : ClosureList) (store : Store) (adm
     ExceptT Reason IO (Array ListedModule) := do
   let byRecord : Thunk (Std.HashMap String Name) := Thunk.mk fun _ =>
     now.modules.foldl (init := {}) fun s m => s.insert m.record.hex m.name
-  let mut out := #[]
+  let mut out : Array ListedModule := Array.emptyWithCapacity was.modules.size
   for h : i in [0:was.modules.size] do
     let (record, flags) := was.modules[i]
     -- the usual case: the module at this place is the one that was there
     if let some m := now.modules[i]? then
       if m.record == record then
-        out := out.push {name := m.name, record, flags}
+        -- with the entry's flags, today's module is the one the list names: its name, record and flags
+        out := out.push (if m.flags == flags then m else {m with flags := flags})
         continue
     if let some name := byRecord.get.get? record.hex then
       out := out.push {name, record, flags}
