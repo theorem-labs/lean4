@@ -25,9 +25,9 @@ gives, or gave, another item under one of the keys the question reads, in the vi
 (`Asked.readers`). What is left is the order. Two modules of which neither moved stand as they stood, so the order of
 the holders is the old one unless a holder moved and another holder now stands on its other side (`DeltaPlan.crossed?`).
 One kind says more of such a pair (`pairOrder`): the compile reads the instance tree by path, so two holders of an
-`inst` question that hold no instance at one path leave what the compile read, though not the answer, unless a module
-with an instance at the root `*` left, joined, changed or moved: the tree gives such an instance to every lookup,
-also where its module holds no item of the question (`DeltaPlan.rootMoved`). Any other such
+`inst` question that hold no instance at one path leave what the compile read, though not the answer. A module with
+an instance at the root `*` that left, joined, changed or moved moves every `inst` question: the tree gives such an
+instance to every lookup, and its module holds no item of the question (`DeltaPlan.rootMoved`). Any other such
 question has the answer the compile got. Each search of the compile is one question, or several whose data no one array
 mixes, so that the order between the holders of two questions is never read (doc/dev/usage-trace.md, C1; a reader that
 takes the order of two modules asks it, `moduleOrder`). The questions that
@@ -474,9 +474,9 @@ public structure DeltaPlan where
   githash? : Option (String × String) := none
   /-- `DeltaPlant.blind`. -/
   blind : Bool := false
-  /-- Whether a module that left, joined or changed holds an instance at the root `*`, in its old or its new record
+  /-- A module that left, joined or changed and holds an instance at the root `*`, in its old or its new record
   (`DeltaPlan.rootMoved`). -/
-  rooted : Bool := false
+  rooted? : Option Name := none
   /-- `DeltaPlant.blindRoots`. -/
   blindRoots : Bool := false
   /-- The entry's list, with each module's name: where the check of a decision (`DeltaOpts.check`) finds the order that
@@ -570,8 +570,8 @@ compile read.
   row of `C` counts: an older compiler wrote its record, with no paths. So does a holder whose view has a row whose
   first word is `0`: an instance whose root key names no constant (`*`, of a `no_index` type) is at a path that every
   lookup reaches, whatever its class, so its order against such an instance of a module that is no holder of `q`
-  reaches the reader too (`InstPaths.reached?`). For that reason the comparison also counts a pair that this rule
-  passes over where any module with such an instance left, joined, changed or moved, holder or not
+  reaches the reader too (`InstPaths.reached?`). For that reason a module with such an instance that left, joined,
+  changed or moved, holder or not, moves every `inst` question, and this rule passes over no pair
   (`DeltaPlan.rootMoved`).
 A `const` question has no rule, though two holders with one item leave its answer: each read of a constant by name also
 asks which module declares it (`resolve`), whose answer is its first holder, and that moves with the pair.
@@ -628,18 +628,18 @@ def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (seen : IO.Ref Passed) (key
         | .unread rule => if let some r := unread? then r.set (some rule)
   return none
 
-/-- Whether a module with an instance at the root `*` (`InstPaths.rooted`) left, joined, changed (`DeltaPlan.rooted`) or
-moved. The tree keeps the instances of one path in the order of their modules, and gives those at the root `*` to every
-lookup, whatever its class; a module whose instances of a class are all there holds no item of its question, so no pair
-of the question's holders shows that they changed. Two such modules change places only where one of them moved, as a
-module that passes another moves. Where this holds, the rule of the instance paths (`OrderRule.instPaths`) passes over
-no pair, and each pair counts as it did before the rule. -/
-def DeltaPlan.rootMoved (p : DeltaPlan) (memo : Memo) : ExceptT Reason IO Bool := do
-  if p.blindRoots then return false
-  if p.rooted then return true
+/-- A module with an instance at the root `*` (`InstPaths.rooted`) that left, joined, changed (`DeltaPlan.rooted?`) or
+moved. The tree keeps the instances of one path in the order of their modules and gives those at the root `*` to every
+lookup, whatever its class; a module whose instances of a class are all there holds no item of its question, so neither
+a key nor a pair of the question's holders shows such a change. Two such modules change places only where one of them
+moved, as a module that passes another moves. Where there is one, every `inst` question that the compile asked counts as
+moved (`DeltaPlan.moves`), and the rule of the instance paths (`OrderRule.instPaths`) passes over no pair. -/
+def DeltaPlan.rootMoved (p : DeltaPlan) (memo : Memo) : ExceptT Reason IO (Option Name) := do
+  if p.blindRoots then return none
+  if let some m := p.rooted? then return some m
   for m in p.moved do
-    if (← memo.instPathsOf m.module).rooted then return true
-  return false
+    if (← memo.instPathsOf m.module).rooted then return some m.module.name
+  return none
 
 /-- The record of SHA-256 `sha` and flags `flags` that an entry's list names and no module of today's closure has, its
 header read once per build (`Memo.heads`): a workspace module's from the store's `cas/`, a toolchain module's from the
@@ -888,7 +888,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
       changed := d.keys.fold (init := changed) fun changed key (old, new) =>
         changed.alter key fun items? => some ((items?.getD #[]).push {module := cm, view, old, new, record := y.2})
     p := {p with changed}
-    if !p.rooted && (InstPaths.rootedIn x.2 || InstPaths.rootedIn y.2) then p := {p with rooted := true}
+    if p.rooted?.isNone && (InstPaths.rootedIn x.2 || InstPaths.rootedIn y.2) then p := {p with rooted? := some cm.name}
     if p.inits?.isNone && initsOf cm x.2 != initsOf cm y.2 then p := {p with inits? := some cm.name}
     return p
   -- whether something that the import's check for conflicts reads is not as it was: the list, or of a module that stays
@@ -1091,6 +1091,13 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
   -- within one question alone: no rule holds for the kind, which no compile asks
   if asked.asksKind .index then
     out := out.push ({kind := .index}, .ofText (fun _ => "asked") fun _ => "unanswered (no rule for the kind)")
+  -- an instance at the root `*` is found by every lookup, whatever its class, and is no item of an `inst` question, so
+  -- no key shows it: where a module with one left, joined, changed or moved, every `inst` question may have another
+  -- answer (`rootMoved`)
+  let root? ← if asked.asksKind .inst then p.rootMoved memo else pure none
+  if let some m := root? then
+    out := out.push ({kind := .inst}, .ofText (fun _ => "as compiled")
+      (fun _ => s!"{m}, which holds an instance at the root `*`, left, joined, changed or moved") (some m))
   for (key, items) in p.changed do
     for x in items do
       for s in itemSelectors do
@@ -1107,8 +1114,6 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
   let passed ← IO.mkRef ({} : Passed)
   let unread ← IO.mkRef (none : Option OrderRule)
   let mut seen : Std.HashSet Question := {}
-  -- `rootMoved`, once per comparison and only where the rule of the instance paths passed over a pair
-  let mut rooted : Option Bool := none
   for (key, holders) in p.movedKeys do
     -- the strongest visibility of a namespace has no order
     if key.kind == .ns then continue
@@ -1123,26 +1128,20 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
           if let some (moved, other) ← p.crossed? memo passed (reads q).keys (some q) (some unread) then
             out := out.push (q, .ofText (fun _ => "as compiled") (fun _ => s!"{moved} and {other} changed places") moved)
           else if let some rule ← unread.get then
-            let mut off := false
-            if rule == .instPaths then
-              off ← match rooted with
-                | some b => pure b
-                | none => p.rootMoved memo
-              rooted := some off
-            if off then
-              -- the pair that the rule passed over counts, as every pair of holders did before the rule
-              let (moved, other) := (← p.crossed? memo passed (reads q).keys).getD (m.module.name, m.module.name)
-              out := out.push (q, .ofText (fun _ => "as compiled") (fun _ => s!"{moved} and {other} changed places, \
-                and a module with an instance at the root `*` left, joined, changed or moved") moved)
-            else if let some r := reordered? then r.modify (·.push (q, rule))
+            -- with `root?` every `inst` question moved above, and the rule passes over no pair
+            unless rule == .instPaths && root?.isSome do
+              if let some r := reordered? then r.modify (·.push (q, rule))
   return out
 
 /-- What the check of a decision (`DeltaOpts.check`) needs of a comparison beside its moves: each question whose holders
 changed places where a rule says that the compile's reads are as they were, with that rule (`DeltaPlan.moves`), and each
-module's place in the list of the entry's closure; empty where there is no such question. -/
+module's place in the list of the entry's closure (`wasAt`, empty where there is no such question, and `listed`). -/
 public structure Reordered where
   rules : Std.HashMap Question OrderRule := {}
   wasAt : Std.HashMap Name Nat := {}
+  /-- The entry's list (`DeltaPlan.listed`), from which the check finds the places of modules with an instance at the
+  root `*` (`Answerer.rootMoved?`). -/
+  listed : Array ListedModule := #[]
 
 /-- One comparison of a decision: `planDelta`, then the questions of `asked` that it moves (`DeltaPlan.moves`) with what
 the check needs beside them (`Reordered`), with what the log says of the plan. The records of modules that left, joined
@@ -1160,7 +1159,7 @@ public def compareClosure (store : Store) (adm : Admission) (was : StoredList) (
       let rules : Std.HashMap Question OrderRule := (← reordered.get).foldl (init := {}) fun m (q, r) => m.insert q r
       let wasAt : Std.HashMap Name Nat := if rules.isEmpty then {} else
         plan.listed.foldl (init := {}) fun m x => m.insert x.name m.size
-      return .ok (plan.text, moves.map fun ms => (ms, ({rules, wasAt} : Reordered)))
+      return .ok (plan.text, moves.map fun ms => (ms, ({rules, wasAt, listed := plan.listed} : Reordered)))
   finally
     let size ← room.get
     if size > 0 then store.memo.endComparison size

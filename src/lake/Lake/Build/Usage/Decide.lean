@@ -1022,6 +1022,9 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
     for (cand, moves, reordered) in plans do
       let (some answerer, some trace) := (answerer?, cand.trace?) | continue
       let changed : Std.HashSet Question := moves.foldl (init := {}) fun s (q, _) => s.insert q
+      -- a module with an instance at the root `*` that joined or changed places moves every `inst` question, which no
+      -- answer shows (`Lake.Usage.DeltaPlan.rootMoved`): found once for the plan, from today's records alone
+      let mut rootMoved? : Option (Option String) := none
       let mut moved := false
       let mut holds := true
       for (q, d) in trace.questions do
@@ -1030,9 +1033,16 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
             does not hold"
         let now ← answerer.answer q
         unless now.holds d do holds := false
-        if isAmong changed q then
+        if isAmong changed q || (q.kind == .inst && changed.contains {kind := .inst}) then
           moved := true
           continue
+        if q.kind == .inst then
+          if rootMoved?.isNone then
+            let wasAt := reordered.listed.foldl (init := {}) fun m x => m.insert x.name m.size
+            rootMoved? := some (answerer.rootMoved? wasAt)
+          if let some (some why) := rootMoved? then
+            throw <| IO.userError s!"LAKE_USAGE_DELTA_CHECK: {spec.module}: the comparison takes the answer to {q} as \
+              unchanged, and full evaluation finds that {why}"
         if let some rule := reordered.rules[q]? then
           if let some why ← answerer.reorderFault? q rule d reordered.wasAt then
             throw <| IO.userError s!"LAKE_USAGE_DELTA_CHECK: {spec.module}: the comparison takes the reads of {q} as \

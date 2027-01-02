@@ -575,7 +575,7 @@ modules that stand in the other order than in the entry's list, with what they d
 closure and the places of the entry's list alone (`wasAt`). A module that left is not in this closure, and the record
 that a module which changed had is not either: the comparison compares those (`Lake.Usage.DeltaPlan.rootMoved`), and not
 this check. -/
-def Answerer.rootMoved? (a : Answerer) (wasAt : Std.HashMap Name Nat) : Option String := Id.run do
+public def Answerer.rootMoved? (a : Answerer) (wasAt : Std.HashMap Name Nat) : Option String := Id.run do
   -- the module with an instance at the root `*` that stood last in the entry's list of those before this one today
   let mut last : Option (Nat × Name) := none
   for i in [0:a.closure.modules.size] do
