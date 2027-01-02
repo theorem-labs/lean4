@@ -124,5 +124,5 @@ match_text "warning: the toolchain at $W/tc is not the one Lake verified" early.
 test_exp "$(grep -F 'is not the one Lake verified' early.out)" = "$(grep -F 'is not the one Lake verified' late.out)"
 test_exp "$rc" = "$lrc"
 
-cd ..
+cd "$W/.."
 ./clean.sh
