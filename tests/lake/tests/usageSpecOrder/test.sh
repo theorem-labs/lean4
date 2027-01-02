@@ -21,8 +21,10 @@
 #   check     with CHECK=1 the swapped build runs with the delta check on (`LAKE_USAGE_DELTA_CHECK=1`): no decision
 #             throws, and no question of R is taken as unchanged by an order rule (the 11th field of
 #             `LAKE_USAGE_DELTA_COUNTS` is 0)
-# PLANT=blindMoves makes every build compare with the rule "order never counts" (`LAKE_USAGE_DELTA_PLANT`): the rows
-# then fail their decision rows, and spec-control and spec-sizes their result rows, which shows that the rows can fail.
+# PLANT=blindMoves with CHECK=1 makes every build compare with the rule "order never counts" (`LAKE_USAGE_DELTA_PLANT`).
+# Lake applies a plant only beside the check (`DeltaOpts.ofPlants`), and the check refuses what the plant keeps: each
+# row then fails its check row, which shows that the rows can fail. A plant without CHECK=1 would change nothing, so the
+# test refuses it.
 source ../common.sh
 ./clean.sh
 W=$PWD/work
@@ -31,6 +33,10 @@ export LAKE_ARTIFACT_CACHE=false
 unset LAKE_USAGE_DECISIONS LAKE_USAGE_KEEP LAKE_REMOTE_CACHE LAKE_CACHE_TOKEN_CMD LAKE_USAGE_DELTA_PLANT \
   LAKE_USAGE_DELTA_CHECK LAKE_USAGE_DELTA_COUNTS
 PLANT=${PLANT:-} CHECK=${CHECK:-0}
+if [ -n "$PLANT" ] && [ "$CHECK" != 1 ]; then
+  echo "FAIL setup: PLANT=$PLANT needs CHECK=1, since Lake applies a plant only beside the check"
+  exit 1
+fi
 failed=0 invalid=0
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; failed=$((failed + 1)); }
