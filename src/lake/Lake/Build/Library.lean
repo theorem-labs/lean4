@@ -27,33 +27,68 @@ namespace Lake
 /-! ## Build Lean & Static Lib -/
 
 /--
+The imports of each module that the walk of `localModules` reaches: the roots, and the modules of the library (`inLib`)
+that a reached module whose imports could be read imports. They are read one level at a time: the read of each module of
+a level is started (`start`) before any of them is awaited (`await`, which gives `none` if the imports cannot be read),
+so that the reads run side by side and the walk waits once for each level instead of once for each module.
+-/
+public def localImports [Monad m] [BEq α] [Hashable α] (roots : Array α) (start : α → m β)
+    (await : β → m (Option (Array α))) (inLib : α → Bool) : m (Std.HashMap α (Option (Array α))) := do
+  let mut seen : Std.HashSet α := {}
+  let mut level : Array α := #[]
+  for root in roots do
+    unless seen.contains root do
+      seen := seen.insert root
+      level := level.push root
+  let mut graph : Std.HashMap α (Option (Array α)) := {}
+  -- each module enters one level at most (`seen`), so the levels end
+  while !level.isEmpty do
+    let mut reads : Array (α × β) := #[]
+    for mod in level do
+      let read ← start mod
+      reads := reads.push (mod, read)
+    let mut next : Array α := #[]
+    for (mod, read) in reads do
+      let imps? ← await read
+      graph := graph.insert mod imps?
+      if let some imps := imps? then
+        for imp in imps do
+          if inLib imp && !seen.contains imp then
+            seen := seen.insert imp
+            next := next.push imp
+    level := next
+  return graph
+
+/--
 The modules of a library (`LeanLib.recCollectLocalModules`): from each root in order (`libraryModules`), depth-first,
 each module after the modules of the library (`inLib`) that it imports, each once. A root whose imports cannot be read
-(`imports` gives `none`) still counts; a module reached only through an import does not. `prefetch` is called on a
-module's unvisited imports in the library before any of them is walked, so that the build reads their sources side by
-side. The second component tells whether some imports could not be read.
+(`await` gives `none`) still counts; a module reached only through an import does not. The second component tells
+whether some imports could not be read.
+
+The imports are read first, level by level from the roots (`localImports`), and the walk then runs on what they gave,
+without waiting. The imports of each module that the walk reaches are read once, and no other module's: the modules
+whose imports a walk that awaited each module in turn read.
 -/
-partial def localModules [Monad m] [BEq α] [Hashable α] (roots : Array α) (imports : α → m (Option (Array α)))
-    (prefetch : α → m Unit) (inLib : α → Bool) : m (Array α × Bool) := do
+public partial def localModules [Monad m] [BEq α] [Hashable α] (roots : Array α) (start : α → m β)
+    (await : β → m (Option (Array α))) (inLib : α → Bool) : m (Array α × Bool) := do
+  let graph ← localImports roots start await inLib
   let mut st : Std.HashSet α × Array α × Bool := ({}, #[], false)
   for root in roots do
-    st ← go root st false
+    st := go graph root st false
   return (st.2.1, st.2.2)
 where
-  go (root : α) (st : Std.HashSet α × Array α × Bool) (viaImport : Bool) : m (Std.HashSet α × Array α × Bool) := do
+  go (graph : Std.HashMap α (Option (Array α))) (root : α) (st : Std.HashSet α × Array α × Bool) (viaImport : Bool) :
+      Std.HashSet α × Array α × Bool := Id.run do
     let (set, mods, hasErrors) := st
     if set.contains root then
       return st
     let set := set.insert root
-    let some imps ← imports root
+    let some imps := graph.getD root none
       | return (set, if viaImport then mods else mods.push root, true)
-    for mod in imps do
-      if inLib mod && !set.contains mod then
-        prefetch mod
     let mut st := (set, mods, hasErrors)
     for mod in imps do
       if inLib mod then
-        st ← go mod st true
+        st := go graph mod st true
     return (st.1, st.2.1.push root, st.2.2)
 
 /--
@@ -77,15 +112,12 @@ def LeanLib.recCollectLocalModules
     -- Compare module components, not their rendered paths, so a prefix precedes its descendants.
     (roots.map fun mod => (mod.name.components, mod)).qsort
       (fun a b => a.1.lex b.1 Name.lt) |>.map Prod.snd
-  -- The walk awaits each module's `imports` job before it walks the module's imports. Fetched first (here, and for
-  -- each module's imports), the sources are read side by side instead of one after another.
-  for mod in roots do discard mod.imports.fetch
+  -- The walk fetches the `imports` job of each module of a level (the roots first) before it awaits any of them, so the
+  -- sources are read side by side instead of one after another (`localImports`).
   -- Importers report failures reached through imports. Directly reached modules
   -- stay in the collection so their build jobs report those failures.
-  let (mods, hasErrors) ← localModules roots
-    (fun mod => do (← mod.imports.fetch).waitUnlessCanceled?)
-    (fun mod => discard mod.imports.fetch)
-    (·.lib.name == self.name)
+  let (mods, hasErrors) ← localModules (m := FetchM) roots (fun mod => mod.imports.fetch)
+    (fun job => do job.waitUnlessCanceled?) (·.lib.name == self.name)
   if hasErrors then
     -- This is not considered a fatal error because we want the modules
     -- built to provide better error categorization in the monitor.
