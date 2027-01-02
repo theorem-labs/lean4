@@ -113,7 +113,72 @@ grep -q 'reads.json. has another stat than its stamp' "$W/churn.out" ||
 echo "# TEST: changing"
 build rest false
 compiled rest
-disturbed touch $OUT/A3.ilean build changing false
+# The two processes that set the time can both pause while Lake reads the file, and a read between two of their writes
+# sees it at rest. So each open of the file for reading, by `lake` or a process it starts, also sets its modification
+# time (touch.c, for the inode that the output has now; a compile's new file is another one): no read falls between
+# two writes.
+cat > "$W/touch.c" << 'EOF'
+// After an open for reading of the file of inode TOUCH_INO, its modification time is set to another value
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static long n;
+static void touched(int fd, int flags) {
+    char const * ino = getenv("TOUCH_INO");
+    struct stat st;
+    if (fd < 0 || !ino || (flags & O_ACCMODE) != O_RDONLY || fstat(fd, &st) != 0) return;
+    if (st.st_ino != (ino_t)strtoull(ino, 0, 10)) return;
+    int e = errno;
+    struct timespec t[2] = {{0, UTIME_OMIT}, {st.st_mtim.tv_sec, (st.st_mtim.tv_nsec + 1000 * ++n) % 1000000000}};
+    futimens(fd, t);
+    char const * log = getenv("TOUCH_LOG");
+    int l = log ? ((int (*)(char const *, int, mode_t))dlsym(RTLD_NEXT, "open"))(log, O_WRONLY | O_APPEND | O_CREAT, 0644) : -1;
+    if (l >= 0) { (void)!write(l, "touched\n", 8); close(l); }
+    errno = e;
+}
+static mode_t mode_of(int flags, va_list a) { return (flags & (O_CREAT | O_TMPFILE)) ? va_arg(a, mode_t) : 0; }
+int open(char const * path, int flags, ...) {
+    va_list a; va_start(a, flags); mode_t mode = mode_of(flags, a); va_end(a);
+    int fd = ((int (*)(char const *, int, mode_t))dlsym(RTLD_NEXT, "open"))(path, flags, mode);
+    touched(fd, flags); return fd;
+}
+int open64(char const * path, int flags, ...) {
+    va_list a; va_start(a, flags); mode_t mode = mode_of(flags, a); va_end(a);
+    int fd = ((int (*)(char const *, int, mode_t))dlsym(RTLD_NEXT, "open64"))(path, flags, mode);
+    touched(fd, flags); return fd;
+}
+int openat(int dir, char const * path, int flags, ...) {
+    va_list a; va_start(a, flags); mode_t mode = mode_of(flags, a); va_end(a);
+    int fd = ((int (*)(int, char const *, int, mode_t))dlsym(RTLD_NEXT, "openat"))(dir, path, flags, mode);
+    touched(fd, flags); return fd;
+}
+int openat64(int dir, char const * path, int flags, ...) {
+    va_list a; va_start(a, flags); mode_t mode = mode_of(flags, a); va_end(a);
+    int fd = ((int (*)(int, char const *, int, mode_t))dlsym(RTLD_NEXT, "openat64"))(dir, path, flags, mode);
+    touched(fd, flags); return fd;
+}
+static FILE * opened(FILE * f, char const * how) {
+    if (f && how[0] == 'r' && !strchr(how, '+')) touched(fileno(f), O_RDONLY);
+    return f;
+}
+FILE * fopen(char const * path, char const * how) {
+    return opened(((FILE * (*)(char const *, char const *))dlsym(RTLD_NEXT, "fopen"))(path, how), how);
+}
+FILE * fopen64(char const * path, char const * how) {
+    return opened(((FILE * (*)(char const *, char const *))dlsym(RTLD_NEXT, "fopen64"))(path, how), how);
+}
+EOF
+cc -shared -fPIC -O1 -o "$W/touch.so" "$W/touch.c" -ldl || unknown "changing: touch.c does not compile"
+disturbed touch $OUT/A3.ilean build changing false LD_PRELOAD="$W/touch.so" TOUCH_INO="$(stat -c %i $OUT/A3.ilean)" \
+  TOUCH_LOG="$W/touched"
+[ -s "$W/touched" ] || unknown "changing: no read of A3.ilean set its time (touch.c saw no open of it)"
 compiled changing T.A3
 grep -qE '^trace: T\.A3: its output .*A3\.ilean. changed around each of Lake.s [0-9]+ reads of it' "$W/changing.out" ||
   { grep 'T.A3' "$W/changing.out"; fail "changing: the log gives no reason for the compile"; }
