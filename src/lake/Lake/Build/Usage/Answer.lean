@@ -152,6 +152,11 @@ public def ModuleKeys.keyFor (k : ModuleKeys) (cm : ClosureModule) (q : Question
 def declarerQuestion (n : Name) : Question :=
   {kind := .const, names := #[n], selector := .loaded, field := .exact}
 
+/-- The name of the specialization cache's extension (`Lean.Compiler.LCNF.Specialize.specCacheExt`, private to its
+module), which a `whole` question names. -/
+public def specCacheExt : Name :=
+  .mkNum (`_private ++ `Lean.Compiler.LCNF.Specialize) 0 ++ `Lean.Compiler.LCNF.Specialize.specCacheExt
+
 /--
 Adds one record view's items to the index, once per record and view, in one update of each shared map. The view's
 items (`items ()`) are made only when the view is not indexed yet, and under the memo's index lock, so one job of the
@@ -524,6 +529,73 @@ public def Answerer.answer (a : Answerer) (q : Question) : BaseIO Answer := do
   let ans ← a.compute q
   a.answers.modify (·.insert q ans)
   return ans
+
+/-- A rule by which the comparison of a decision passes over two holders of a question's key that changed places, where
+the question's answer is another one and what the compile read is as it was (`Lake.Usage.PairOrder.unread`). The check
+of a decision takes each rule's condition from the whole records (`Answerer.reorderFault?`). -/
+public inductive OrderRule where
+  /-- The `whole` question of the specialization cache (`specCacheExt`): the two holders give no `spec` key in common,
+  in any view of their records, and the view that each gives its item in holds a `spec` row. -/
+  | specKeys
+  deriving BEq, Repr
+
+/-- The rule's name, for people. -/
+public def OrderRule.label : OrderRule → String
+  | .specKeys => "specKeys"
+
+/-- Why rule `rule` does not hold for `pairs`, holders of `q`'s key in this closure that changed places, each in today's
+order; `none` where it holds for every pair. From the whole records of this closure alone. -/
+def Answerer.orderRuleFault? (a : Answerer) (rule : OrderRule) (q : Question) (pairs : Array (Name × Name)) :
+    Option String := Id.run do
+  match rule with
+  | .specKeys =>
+    unless q.kind == .whole && q.names == #[specCacheExt] do
+      return some "the rule of the `spec` keys is for the `whole` question of the specialization cache alone"
+    -- a holder's `spec` keys, where the view it gives its item in holds a `spec` row; once per holder
+    let keysOf (m : Name) : Option (Std.HashSet (Array UInt64)) := do
+      let cm ← a.closure.find? m
+      let v ← cm.viewFor q.selector
+      let rows := SpecRows.of (← a.record? m)
+      guard (rows.views.contains v)
+      return rows.keys
+    let mut known : Std.HashMap Name (Option (Std.HashSet (Array UInt64))) := {}
+    for (m, n) in pairs do
+      for x in [m, n] do
+        unless known.contains x do known := known.insert x (keysOf x)
+      let (some (some x), some (some y)) := (known[m]?, known[n]?)
+        | return some s!"{m} and {n} changed places, and the view that one of them gives its item in holds no `spec` \
+            row"
+      let (small, large) := if x.size ≤ y.size then (x, y) else (y, x)
+      if small.fold (init := false) fun shared k => shared || large.contains k then
+        return some s!"{m} and {n} changed places and give one `spec` key"
+    return none
+
+/--
+Why the recorded answer `d` to `q` does not hold for the compile over this closure, where the comparison found that
+holders of `q`'s key changed places and its rule `rule` says that the compile's reads are as they were
+(`Lake.Usage.PairOrder.unread`); `none` where that is so. `wasAt` gives each module's place in the list of the entry's
+closure. It is computed from the whole records of this closure alone, with none of the comparison's steps: today's
+holders, put in the order of the entry's list, give `d`, so that their order alone changed; and the rule's condition
+holds for every two of them whose order is not the one they had (`Answerer.orderRuleFault?`). Only a question whose
+answer folds the holders of its own key alone has such a rule.
+-/
+public def Answerer.reorderFault? (a : Answerer) (q : Question) (rule : OrderRule) (d : Digest)
+    (wasAt : Std.HashMap Name Nat) : BaseIO (Option String) := do
+  let .items r := reads q | return some "its answer does not fold the holders of one key"
+  if r.declarer?.isSome || r.support?.isSome then
+    return some "its answer does not fold the holders of its own key alone"
+  let held ← a.holdersKinds r.item
+  let some placed := held.mapM fun (m, kinds, x) => wasAt[m]?.map (·, m, kinds, x)
+    | return some "a module that holds its key is not in the list of the entry's closure"
+  let was := placed.qsort (·.1 < ·.1) |>.map (·.2)
+  unless (Lean.ModuleUsage.Answer.mixOutside (Question.combine q was) a.outside?).vouchedEq d do
+    return some "today's items in the order of the entry's list give another answer: more than their order changed"
+  -- `placed` is in today's order: a pair whose places in the entry's list are in the other order changed places
+  let mut pairs : Array (Name × Name) := #[]
+  for h : i in [0:placed.size] do
+    for h' : j in [i + 1:placed.size] do
+      if placed[j].1 < placed[i].1 then pairs := pairs.push (placed[i].2.1, placed[j].2.1)
+  return a.orderRuleFault? rule q pairs
 
 /-- The first question of `t`'s table (canonical order) whose answer does not hold the one `t` recorded, with the
 recorded and the current answer. -/

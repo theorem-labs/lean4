@@ -959,8 +959,8 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   let mut kept? : Option Candidate := none
   -- the newest entry's first failure, with the entry where it could be read
   let mut failed? : Option (Reason × Option Candidate) := none
-  -- for the check: each candidate that was compared
-  let mut plans : Array (Candidate × Array (Question × Hit)) := #[]
+  -- for the check: each candidate that was compared, with what the check needs beside its moves
+  let mut plans : Array (Candidate × Array (Question × Hit) × Reordered) := #[]
   for name in names do
     if kept?.isSome then break
     match ← read name with
@@ -988,9 +988,9 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
           | .ok (text, moves) =>
             out := {out with judged := out.judged.push (cand.name, text)}
             match moves with
-            | .ok moves =>
+            | .ok (moves, reordered) =>
               refused? := firstMove? moves
-              if opts.check then plans := plans.push (cand, moves)
+              if opts.check then plans := plans.push (cand, moves, reordered)
             | .error r => refused? := some r
             if refused?.isNone then out := {out with assumed := out.assumed + cand.asked.size}
       answerNs := answerNs + ((← IO.monoNanosNow) - t0)
@@ -1015,9 +1015,11 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
     -- Every question of the full trace that the comparison takes as unchanged must be one that the key record holds,
     -- and have the recorded answer over today's records, whatever the verdict: a wrong one can stand beside another that
     -- did change. The other direction is no fault: a question can read a key that changed and have the same answer, and
-    -- the module compiles where a full answer would have kept it.
+    -- the module compiles where a full answer would have kept it. A question whose holders changed places where its
+    -- rule says that the compile's reads are as they were has another answer: the check takes its rule's condition from
+    -- the whole records instead (`Answerer.reorderFault?`).
     let answerer? ← if plans.isEmpty then pure none else some <$> orStop answererOf
-    for (cand, moves) in plans do
+    for (cand, moves, reordered) in plans do
       let (some answerer, some trace) := (answerer?, cand.trace?) | continue
       let changed : Std.HashSet Question := moves.foldl (init := {}) fun s (q, _) => s.insert q
       let mut moved := false
@@ -1030,6 +1032,12 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
         unless now.holds d do holds := false
         if isAmong changed q then
           moved := true
+          continue
+        if let some rule := reordered.rules[q]? then
+          if let some why ← answerer.reorderFault? q rule d reordered.wasAt then
+            throw <| IO.userError s!"LAKE_USAGE_DELTA_CHECK: {spec.module}: the comparison takes the reads of {q} as \
+              unchanged by its rule {rule.label}, where its holders changed places, and full evaluation finds that {why}"
+          out := {out with reordered := out.reordered + 1}
           continue
         unless now.holds d do
           throw <| IO.userError s!"LAKE_USAGE_DELTA_CHECK: {spec.module}: the comparison takes the answer to {q} as \

@@ -22,9 +22,12 @@ module whose flags changed did both. An answer that reads items is a function of
 with its name, its kinds and its item (`reads`). Take the modules that left out of the old list one at a time, change
 the records of those of both lists, and put the joined ones in: a step moves such an answer only where that module
 gives, or gave, another item under one of the keys the question reads, in the view its selector chooses for that module
-(`Asked.readers`). What is left is the order. Two modules of which neither moved stand as they stood, so the order
-of the holders is the old one unless a holder moved and another holder now stands on its other side
-(`DeltaPlan.crossed?`). Any other such question has the answer the compile got. Each search of the compile is one
+(`Asked.readers`). What is left is the order. Two modules of which neither moved stand as they stood, so the order of
+the holders is the old one unless a holder moved and another holder now stands on its other side (`DeltaPlan.crossed?`).
+Two kinds say more of such a pair (`pairOrder`): a `const` question folds the kinds byte and the item of each holder, so
+two that give one of each leave its answer; and the compile reads the specialization cache by key, the last holder of a
+key winning, so two holders of its `whole` question that give no `spec` key in common leave what the compile read,
+though not the answer. Any other such question has the answer the compile got. Each search of the compile is one
 question, or several whose data no one array mixes, so that the order between the holders of two questions is never read
 (doc/dev/usage-trace.md, C1; a reader that takes the order of two modules asks it, `moduleOrder`). The questions that
 read more than keys have a rule each:
@@ -470,6 +473,9 @@ public structure DeltaPlan where
   githash? : Option (String × String) := none
   /-- `DeltaPlant.blind`. -/
   blind : Bool := false
+  /-- The entry's list, with each module's name: where the check of a decision (`DeltaOpts.check`) finds the order that
+  holders stood in. -/
+  listed : Array ListedModule := #[]
 
 /-- Whether the closure lists the modules the entry's compile was built against, in the same order and with the same
 flags. -/
@@ -486,7 +492,8 @@ def DeltaPlan.touched? (p : DeltaPlan) (k : Question) : Option ChangedItem :=
   (p.changed.getD k.itemKey #[]).find? fun x => x.module.serves k.kind k.selector x.view
 
 /-- The keys under which closure module `cm` gives an item in view `v`, one of `cm.views`: taken once per record and view
-in the build (`Memo.keySets`), by one job. The build does not keep the record. -/
+in the build (`Memo.keySets`), by one job, with the record's `spec` rows (`Memo.specRows`). The build does not keep the
+record. -/
 def Memo.keysOf (m : Memo) (cm : ClosureModule) (v : View) : ExceptT Reason IO (Std.HashSet Question) := do
   let slot (v : View) := s!"{cm.loaded.sha256.hex}:{itemsKey v cm.isExported}"
   if let some s := (← m.keySets.get).find? (slot v) then return s
@@ -498,7 +505,36 @@ def Memo.keysOf (m : Memo) (cm : ClosureModule) (v : View) : ExceptT Reason IO (
       let s : Std.HashSet Question := (c.items w cm.isExported).foldl (init := {}) fun s (q, _) => s.insert q
       m.keySets.modify (·.insert (slot w) s)
       if w == v then out := s
+    m.specRows.modify (·.insert cm.loaded.sha256.hex (SpecRows.of c))
     return out
+
+/-- The `spec` rows of closure module `cm`'s record, once per record in the build (`Memo.specRows`): most often from the
+pass of `Memo.keysOf` over it. The build does not keep the record. -/
+def Memo.specRowsOf (m : Memo) (cm : ClosureModule) : ExceptT Reason IO SpecRows := do
+  let sha := cm.loaded.sha256.hex
+  if let some s := (← m.specRows.get).find? sha then return s
+  m.contribLock.atomically (m := ExceptT Reason IO) do
+    if let some s := (← m.specRows.get).find? sha then return s
+    let s := SpecRows.of (← m.wholeOnce cm.loaded)
+    m.specRows.modify (·.insert sha s)
+    return s
+
+/-- The item of closure module `cm` in view `v` under `const` key `k` (`Question.itemKey`), with the kinds byte of its
+name there, as `Contrib.items` and the index give them (`contributorsOf`); `none` where the view holds none. Once per
+record, view and key in the build (`Memo.constItems`). The build does not keep the record. -/
+def Memo.constItem? (m : Memo) (cm : ClosureModule) (v : View) (k : Question) :
+    ExceptT Reason IO (Option (UInt8 × Digest)) := do
+  let slot := (s!"{cm.loaded.sha256.hex}:{v.tag}", k)
+  if let some x := (← m.constItems.get).find? slot then return x
+  m.contribLock.atomically (m := ExceptT Reason IO) do
+    if let some x := (← m.constItems.get).find? slot then return x
+    let c ← m.wholeOnce cm.loaded
+    let x := (k.names[0]? >>= c.constRow? v).bind fun r =>
+      let d := match k.field with
+        | .semantic => r.semantic | .exact => r.exact | .value => r.value | .sig => r.sig | _ => Digest.absent
+      if d == Digest.absent then none else some (r.kinds, d)
+    m.constItems.modify (·.insert slot x)
+    return x
 
 /-- The size of the file of record `l`; 0 where it cannot be had: such a file cannot be read whole either, and that read
 says why. -/
@@ -525,10 +561,60 @@ structure Passed where
   modules : Std.HashSet Nat := {}
   bytes : Nat := 0
 
+/-- What the order of two holders of what a question reads, which changed places, does to its answer. -/
+inductive PairOrder where
+  /-- It may change the answer, and the module compiles. -/
+  | counts
+  /-- The answer is the one the compile got. -/
+  | same
+  /-- The answer is another one, and by rule `rule` what the compile read is what it read. -/
+  | unread (rule : OrderRule)
+
+/--
+What the order of `a` and `b`, two holders of what question `q` reads that changed places, does to the answer, where a
+rule of `q`'s kind says more than that it may change it (`PairOrder.counts`), from today's records of both. A holder
+whose item changed moves `q` of its own (`DeltaPlan.changed`), so the items that the rules compare are those the
+compile read.
+- A `const` question folds the kinds byte and the item of each holder of its own key, in order (`Answer.declared`).
+  The `resolve` key of its name, which it also reads, counts only as whether its declarers are ambiguous
+  (`ambiguousIn`), which no order changes. Two holders with one kinds byte and one item under its own key leave the
+  answer as it was (`same`).
+- The `whole` question of the specialization cache (`specCacheExt`): the imported cache keeps, for each key, the entry
+  of its last holder, and a compile reads it by key alone. Two holders that give no key in common leave every read as
+  it was, though the answer, their items in order, is another one (`unread`, `OrderRule.specKeys`). The keys are the
+  `spec` rows of every view of each record, more than the holder's own view gives. A holder whose own view has no
+  `spec` row counts: its record does not name the keys of its entries there.
+A record that cannot be read counts, as any pair did before these rules.
+-/
+def pairOrder (memo : Memo) (q : Question) (a b : ClosureModule) : IO PairOrder := do
+  let both {α : Type} (f : ClosureModule → ExceptT Reason IO (Option α)) : IO (Option (α × α)) := do
+    match (← (f a).run, ← (f b).run) with
+    | (.ok (some x), .ok (some y)) => return some (x, y)
+    | _ => return none
+  if q.kind == .const then
+    let item (cm : ClosureModule) : ExceptT Reason IO (Option (UInt8 × Digest)) := do
+      let some v := cm.viewFor q.selector | return none
+      memo.constItem? cm v q.itemKey
+    let some (x, y) ← both item | return .counts
+    return if x == y && x.2 != unvouchedDigest then .same else .counts
+  if q.kind == .whole && q.names == #[specCacheExt] then
+    let rows (cm : ClosureModule) : ExceptT Reason IO (Option SpecRows) := do
+      let some v := cm.viewFor q.selector | return none
+      let s ← memo.specRowsOf cm
+      return if s.views.contains v then some s else none
+    let some (x, y) ← both rows | return .counts
+    let (small, large) := if x.keys.size ≤ y.keys.size then (x.keys, y.keys) else (y.keys, x.keys)
+    return if small.fold (init := false) (fun shared k => shared || large.contains k) then .counts
+      else .unread .specKeys
+  return .counts
+
 /-- The first moved module that gives an item under one of `keys` and has passed another module that gives one under one
-of them, with that one: the holders of these keys no longer stand in the order they stood in. `seen` holds what the
-decision looked at so far; over `passedBytes` it ends here. -/
-def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (seen : IO.Ref Passed) (keys : Array Question) :
+of them, with that one: the holders of these keys no longer stand in the order they stood in. Where the keys are those of
+question `q?`, a pair whose order its rule says leaves the compile's reads as they were (`pairOrder`) is passed over, and
+`unread?` is set to the rule where its answer is another one (`PairOrder.unread`). `seen` holds what the decision looked
+at so far; over `passedBytes` it ends here. -/
+def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (seen : IO.Ref Passed) (keys : Array Question)
+    (q? : Option Question := none) (unread? : Option (IO.Ref (Option OrderRule)) := none) :
     ExceptT Reason IO (Option (Name × Name)) := do
   for k in keys do
     for (i, view) in p.movedKeys.getD k.itemKey #[] do
@@ -542,11 +628,20 @@ def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (seen : IO.Ref Passed) (key
             throw <| largeImportChange s!"{m.module.name} moved in its imports since its stored compile, over modules \
               whose records hold more than the {passedBytes >>> 20} MiB that a decision looks at"
           seen.modify fun s => {modules := s.modules.insert j, bytes}
+        let mut holds := false
         for k in keys do
           for v in cm.views do
             unless cm.serves k.kind k.selector v do continue
             if (← memo.keysOf cm v).contains k.itemKey then
-              return some (m.module.name, cm.name)
+              holds := true
+              break
+          if holds then break
+        unless holds do continue
+        let some q := q? | return some (m.module.name, cm.name)
+        match ← pairOrder memo q m.module cm with
+        | .counts => return some (m.module.name, cm.name)
+        | .same => pure ()
+        | .unread rule => if let some r := unread? then r.set (some rule)
   return none
 
 /-- The record of SHA-256 `sha` and flags `flags` that an entry's list names and no module of today's closure has, its
@@ -768,7 +863,7 @@ public def planDelta (store : Store) (adm : Admission) (was : StoredList) (c : C
   let memo := store.memo
   let old ← was.named now store adm plant
   let mut p : DeltaPlan := {
-    blind := plant == .blind, modules := c.modules
+    blind := plant == .blind, modules := c.modules, listed := old
     githash? := if githashThen == githash then none else some (githashThen, githash) }
   let initsOf (cm : ClosureModule) (c : Contrib) := c.initsRows cm.loadedView cm.irView
   -- module `cm` changed from record `old?` to `new?`, `none` where it was not there or is not there now
@@ -978,8 +1073,11 @@ def DeltaPlan.listMoves (p : DeltaPlan) (asked : Asked) : Array (Question × Hit
 
 /-- Every question that the compile asked (`asked`) and whose answer may not be the one it got, with why: each question
 that reads an item that changed, or an order that did, and those that the rules of the kinds that read more than keys
-give. A question can be there more than once. -/
-public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) :
+give. A question can be there more than once. Each question whose holders changed places where its rule says that the
+compile's reads are as they were, though its answer is another one (`PairOrder.unread`), goes to `reordered?` with that
+rule. -/
+public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked)
+    (reordered? : Option (IO.Ref (Array (Question × OrderRule))) := none) :
     ExceptT Reason IO (Array (Question × Hit)) := do
   if p.blind then return #[]
   let mut out := p.listMoves asked
@@ -1009,6 +1107,7 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) :
               new := {new with textThunk := Thunk.mk fun _ => s!"{m} ({kindsLabel r.kinds})"}
           out := out.push (q, {provider? := some m, old := itemAnswer q x.old m, new})
   let passed ← IO.mkRef ({} : Passed)
+  let unread ← IO.mkRef (none : Option OrderRule)
   let mut seen : Std.HashSet Question := {}
   for (key, holders) in p.movedKeys do
     -- the strongest visibility of a namespace has no order
@@ -1020,21 +1119,37 @@ public def DeltaPlan.moves (p : DeltaPlan) (memo : Memo) (asked : Asked) :
         for q in asked.readers key s do
           if seen.contains q then continue
           seen := seen.insert q
-          if let some (moved, other) ← p.crossed? memo passed (reads q).keys then
+          unread.set none
+          if let some (moved, other) ← p.crossed? memo passed (reads q).keys (some q) (some unread) then
             out := out.push (q, .ofText (fun _ => "as compiled") (fun _ => s!"{moved} and {other} changed places") moved)
+          else if let some rule ← unread.get then
+            if let some r := reordered? then r.modify (·.push (q, rule))
   return out
 
-/-- One comparison of a decision: `planDelta`, then the questions of `asked` that it moves (`DeltaPlan.moves`), with what
-the log says of the plan. The records of modules that left, joined or moved live as long as this call, and it waits
-until the build has room for them (`comparedAtOnce`). -/
+/-- What the check of a decision (`DeltaOpts.check`) needs of a comparison beside its moves: each question whose holders
+changed places where a rule says that the compile's reads are as they were, with that rule (`DeltaPlan.moves`), and each
+module's place in the list of the entry's closure; empty where there is no such question. -/
+public structure Reordered where
+  rules : Std.HashMap Question OrderRule := {}
+  wasAt : Std.HashMap Name Nat := {}
+
+/-- One comparison of a decision: `planDelta`, then the questions of `asked` that it moves (`DeltaPlan.moves`) with what
+the check needs beside them (`Reordered`), with what the log says of the plan. The records of modules that left, joined
+or moved live as long as this call, and it waits until the build has room for them (`comparedAtOnce`). -/
 public def compareClosure (store : Store) (adm : Admission) (was : StoredList) (c : Closure) (now : ClosureList)
     (githashThen githash : String) (plant : DeltaPlant) (asked : Asked) :
-    IO (Except Reason (String × Except Reason (Array (Question × Hit)))) := do
+    IO (Except Reason (String × Except Reason (Array (Question × Hit) × Reordered))) := do
   let room ← IO.mkRef 0
   try
     match ← planDelta store adm was c now githashThen githash plant (some room) with
     | .error r => return .error r
-    | .ok plan => return .ok (plan.text, ← (plan.moves store.memo asked).run)
+    | .ok plan =>
+      let reordered ← IO.mkRef (#[] : Array (Question × OrderRule))
+      let moves ← (plan.moves store.memo asked (some reordered)).run
+      let rules : Std.HashMap Question OrderRule := (← reordered.get).foldl (init := {}) fun m (q, r) => m.insert q r
+      let wasAt : Std.HashMap Name Nat := if rules.isEmpty then {} else
+        plan.listed.foldl (init := {}) fun m x => m.insert x.name m.size
+      return .ok (plan.text, moves.map fun ms => (ms, ({rules, wasAt} : Reordered)))
   finally
     let size ← room.get
     if size > 0 then store.memo.endComparison size
@@ -1131,11 +1246,15 @@ public structure DeltaOut where
   kept? : Option Entry := none
   /-- How many modules of the closure came from the build's table of toolchain modules (`CompileSpec.closure`). -/
   tabled : Nat := 0
+  /-- How many questions of the full trace the check found with another answer, where the holders of their keys changed
+  places and their rule says that the compile's reads are as they were, and found that rule's condition to hold
+  (`Answerer.reorderFault?`). -/
+  reordered : Nat := 0
 
 /-- Appends `<module>\t<evaluated>\t<assumed>\t<judged>\t<kinds>\t<checked>\t<needless>\t<opened>\t<indexed>\t<tabled>`
-to the file that `opts` names (`DeltaOpts.counts?`), `<judged>` an `<entry>=<what the comparison did>` for each
-candidate. `<opened>` and `<indexed>` are the build's own so far: how many whole records it decoded (`Memo.whole`), and
-how many record views it indexed (`Memo.indexItems`), none in a build without a test's switch. -/
+`\t<reordered>` to the file that `opts` names (`DeltaOpts.counts?`), `<judged>` an `<entry>=<what the comparison did>`
+for each candidate. `<opened>` and `<indexed>` are the build's own so far: how many whole records it decoded
+(`Memo.whole`), and how many record views it indexed (`Memo.indexItems`), none in a build without a test's switch. -/
 public def DeltaOut.log (o : DeltaOut) (opts : DeltaOpts) (memo : Memo) (mod : Name) : BaseIO Unit := do
   let some f := opts.counts? | return
   let opened := (← memo.contribs.get).foldl (fun n _ _ => n + 1) 0
@@ -1143,7 +1262,7 @@ public def DeltaOut.log (o : DeltaOut) (opts : DeltaOpts) (memo : Memo) (mod : N
   let kinds := ",".intercalate (o.kinds.toList.map fun (k, n) => s!"{k}={n}")
   let judged := ",".intercalate (o.judged.toList.map fun (name, what) => s!"{name.hex}={what}")
   let own := s!"{mod}\t{o.evaluated}\t{o.assumed}\t{judged}\t{kinds}\t{o.checked}\t{o.needless}"
-  let line := s!"{own}\t{opened}\t{indexed}\t{o.tabled}\n"
+  let line := s!"{own}\t{opened}\t{indexed}\t{o.tabled}\t{o.reordered}\n"
   discard <| (do (← IO.FS.Handle.mk f .append).putStr line : IO Unit).toBaseIO
 
 end Lake.Usage

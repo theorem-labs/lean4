@@ -1091,6 +1091,86 @@ def randomConflicts (failures : IO.Ref (Array String)) (env : DeltaEnv) (trials 
       {covered} with a conflict that a direct import covers, {uncovered} where the edit uncovers one; \
       wrong {wrong.size}, {missed} of them a conflict that it missed: {wrong.extract 0 4}"
 
+/-- What the comparison does with question `q` when `A` and `C`, which hold `putA` and `putC`, change places around `B`:
+whether `q` moves; whether it goes to the check as reordered by the rule of the specialization cache's keys
+(`PairOrder.unread`, `OrderRule.specKeys`); whether its full answer changed; what the check finds of it by that rule
+(`Answerer.reorderFault?`, given the places of the entry's list); and whether `witness?`, a question of the same holders
+that no order rule covers, moves: that the two were found to change places. `putNow` is what `A` holds after the swap. -/
+structure Swapped where
+  moved : Bool
+  reordered : Bool
+  changed : Bool
+  fault? : Option String
+  witnessMoved : Bool
+
+def swapped (env : DeltaEnv) (q : Question) (putA putC : Contrib → Contrib) (plant : DeltaPlant := .none)
+    (putNow : Contrib → Contrib := putA) (witness? : Option Question := none) : IO Swapped := do
+  let (a, b, c) := (record `A, record `B, record `C)
+  let was ← closureOf env.store {recs := #[putA a, b, putC c]}
+  let now ← closureOf env.store {recs := #[putC c, b, putNow a]}
+  let before ← answererOf env.store was
+  let table ← (#[q] ++ witness?.toArray).mapM fun x => return (x, (← before.answer x).digest)
+  let answerer ← answererOf env.store now
+  let wasAt : Std.HashMap Name Nat := was.modules.foldl (init := {}) fun m cm => m.insert cm.name m.size
+  let (moved, reordered, witnessMoved) ← match ← compareClosure env.store env.adm (← stored env.store was) now
+      (listOf now) "g" "g" plant (askedOf table) with
+    | .ok (_, .ok (moves, r)) =>
+      pure (isMoved moves q, r.rules[q]? == some OrderRule.specKeys, witness?.any (isMoved moves ·))
+    | _ => throw <| IO.userError s!"{q.render}: no comparison"
+  let recorded := (table[0]?.map (·.2)).getD Digest.absent
+  return {moved, reordered, witnessMoved, changed := (← answerer.answer q).digest != recorded
+          fault? := ← answerer.reorderFault? q .specKeys recorded wasAt}
+
+/-- The rules that say more of two holders that changed places (`pairOrder`): for each, the twin that it keeps, where a
+question of the same holders without a rule moves, and the control, whose answer is another one, which it moves and which
+the rule "order never counts" (`DeltaPlant.blindMoves`) misses. -/
+def orderRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := do
+  -- a constant that two modules declare for the kernel, with one copy or with two
+  let x := ask {kind := .const, names := #[`X], field := .exact}
+  let declarers := ask {kind := .resolve, names := #[`X]}
+  let copy (n : Nat) (kinds : UInt8 := 1) (r : Contrib) : Contrib := {r with consts := #[constRow n .exact kinds]}
+  let s ← swapped env x (copy 0) (copy 0) (witness? := some declarers)
+  check failures (!s.moved && !s.reordered && !s.changed && s.witnessMoved)
+    s!"order, const, twin (one copy in both): kept, answer the same, its declarers moved: \
+      {repr (s.moved, s.reordered, s.changed, s.witnessMoved)}"
+  let s ← swapped env x (copy 0) (copy 1)
+  check failures (s.moved && s.changed) s!"order, const, control (two copies): moved, answer changed: \
+    {repr (s.moved, s.changed)}"
+  let s ← swapped env x (copy 0) (copy 1) (plant := .blindMoves)
+  check failures (!s.moved && s.changed) s!"order, const, control under 'order never counts': kept wrongly: \
+    {repr (s.moved, s.changed)}"
+  let s ← swapped env x (copy 0) (copy 0 (kinds := 3))
+  check failures s.moved s!"order, const, one copy under another kinds byte: moved, as the rule compares kinds too"
+  -- the whole specialization cache: each holder gives its item and the key of each of its entries
+  let cache := ask {kind := .whole, names := #[specCacheExt]}
+  let entries (ext : Name) (n : Nat) (keys : Array (Array UInt64)) (r : Contrib) : Contrib :=
+    {r with whole := #[(.plain, ext, dig n)], spec := keys.map fun ws => (View.plain, ws, dig 50)}
+  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[3, 4]])
+  check failures (!s.moved && s.reordered && s.changed && s.fault?.isNone)
+    s!"order, specialization cache, twin (no key in common): kept as reordered, answer changed, the check finds the \
+      rule's condition: {repr (s.moved, s.reordered, s.changed, s.fault?)}"
+  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[1, 2], #[3, 4]])
+  check failures (s.moved && s.changed && s.fault?.isSome) s!"order, specialization cache, control (a key in common): \
+    moved, and the check finds the shared key: {repr (s.moved, s.changed, s.fault?)}"
+  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[1, 2], #[3, 4]])
+    (plant := .blindMoves)
+  check failures (!s.moved && s.changed) s!"order, specialization cache, control under 'order never counts': kept \
+    wrongly: {repr (s.moved, s.changed)}"
+  let s ← swapped env cache (entries specCacheExt 1 #[]) (entries specCacheExt 2 #[#[3, 4]])
+  check failures (s.moved && s.fault?.isSome) s!"order, specialization cache, a holder without `spec` rows: moved, and \
+    the check refuses: {repr (s.moved, s.fault?)}"
+  let s ← swapped env {cache with names := #[`ext]} (entries `ext 1 #[#[1, 2]]) (entries `ext 2 #[#[3, 4]])
+  check failures (s.moved && s.fault?.isSome) s!"order, the whole of another extension: moved, no rule: \
+    {repr (s.moved, s.fault?)}"
+  -- the check's own control: the entry's order holds another item of `A` than today's record gives
+  let s ← swapped env cache (entries specCacheExt 1 #[#[1, 2]]) (entries specCacheExt 2 #[#[3, 4]])
+    (putNow := entries specCacheExt 5 #[#[1, 2]])
+  check failures (s.moved && s.fault?.isSome) s!"order, specialization cache, an item that changed too: moved, and the \
+    check finds more than the order changed: {repr (s.moved, s.fault?)}"
+  let named := "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt"
+  check failures (specCacheExt.toString == named)
+    s!"order, the name of the specialization cache's extension as a record gives it: {specCacheExt}"
+
 def main : IO UInt32 := do
   let failures ← IO.mkRef #[]
   IO.FS.withTempDir fun dir => do
@@ -1108,6 +1188,7 @@ def main : IO UInt32 := do
     refusals failures env dir
     largeChanges failures env.adm dir
     headerHits failures env.adm dir
+    orderRules failures env
     readersOf failures
     unvouched failures dir
     lists failures store
