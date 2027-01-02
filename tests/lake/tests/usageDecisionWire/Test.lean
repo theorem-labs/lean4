@@ -189,6 +189,27 @@ def main : IO UInt32 := do
     m.insert n {a with toArrays := a.toArrays.map (·.map away), contrib? := a.contrib?.map away}
   check failures (compileBinding {spec with setup := {spec.setup with importArts := moved}} == b0)
     "the same compile with every import's file elsewhere (as in Lake's artifact cache) gives the same binding"
+  -- `compileBindingOf`, with the identity that a decision computed, gives the bytes of the binding as it was made with
+  -- COMPILE.json as its guard (`reference`, the definition before), for each spec above; and `none`, as that guard does,
+  -- for a module whose name COMPILE.json cannot write
+  let reference (c : CompileSpec) : Option Sha256 := do
+    discard <| c.toJson.toOption
+    let closure := c.setup.importArts.foldl (init := #[]) fun acc n a =>
+      acc.push <| Json.mkObj [("module", toJson n.toString), ("origin", toJson a.origin?),
+        ("parts", toJson (handedParts a)), ("contrib", optJson (c.contribDigests.find? n))]
+    return sha256Bytes (canonicalJson (Json.mkObj [("identity", toJson (compileIdentity c)),
+      ("githash", toJson c.toolchainGithash), ("closure", .arr closure)])).toUTF8
+  let variants : Array (String × CompileSpec) := #[("the spec", spec),
+    ("another githash", {spec with toolchainGithash := spec.toolchainGithash ++ "x"}),
+    ("every import elsewhere", {spec with setup := {spec.setup with importArts := moved}}),
+    ("a module name with a number", {spec with module := spec.module.num 3}),
+    ("no closure", {spec with setup := {spec.setup with importArts := {}}})]
+  for (what, c) in variants do
+    let now := compileBindingOf c (compileIdentity c)
+    check failures (now == reference c && compileBinding c == now)
+      s!"{what}: the compile binding is the one COMPILE.json's guard gave ({(now.map (·.hex)).getD "none"})"
+  check failures ((reference spec).isSome && (reference {spec with module := spec.module.num 3}).isNone)
+    "the reference binds the spec, and binds no module whose name has a number"
   for r in Rule.all.filter (·.isDecision) do
     let d := recordOf spec.module (some identity) (.compile {rule := r, detail := "why"}) 2 17 1234 3
     roundTrip failures s!"a compile with rule {r.label}" d

@@ -884,6 +884,20 @@ public def handedParts (arts : ImportArtifacts) : Array String :=
   if arts.contrib?.isSome then parts.push "qcontrib" else parts
 
 /--
+The compile binding of `c` (`DecisionRecord.compile`, `compileBinding`), where `identity` is the compile identity of `c`
+(`compileIdentity c`), which a decision has computed already (`Lake.Usage.decide`). COMPILE.json can be made exactly when
+each component of the module's name is a string: that is the one failure of `CompileSpec.toJson`, so that is tested, and
+no COMPILE.json is made.
+-/
+public def compileBindingOf (c : CompileSpec) (identity : Sha256) : Option Sha256 := do
+  discard <| (nameComponents c.module).toOption
+  let closure := c.setup.importArts.foldl (init := #[]) fun acc n a =>
+    acc.push <| Json.mkObj [("module", Lean.toJson n.toString), ("origin", Lean.toJson a.origin?),
+      ("parts", Lean.toJson (handedParts a)), ("contrib", optJson (c.contribDigests.find? n))]
+  return sha256Bytes (canonicalJson (Json.mkObj [("identity", Lean.toJson identity),
+    ("githash", Lean.toJson c.toolchainGithash), ("closure", .arr closure)])).toUTF8
+
+/--
 The compile binding of `c` (`DecisionRecord.compile`): the SHA-256 of canonical JSON of
 - its identity (`compileIdentity`: its source, options and package, imports, flags and environment as the identity
   normalizes them, its plugins' and libraries' digests, the runtime, the compiler and the platform, `identityJson`);
@@ -894,13 +908,8 @@ The compile binding of `c` (`DecisionRecord.compile`): the SHA-256 of canonical 
 It holds no file path: a build that found the setup's files in Lake's artifact cache and an audit that finds them in
 the build directory bind the same compile. `none` when COMPILE.json cannot be made.
 -/
-public def compileBinding (c : CompileSpec) : Option Sha256 := do
-  discard <| c.toJson.toOption
-  let closure := c.setup.importArts.foldl (init := #[]) fun acc n a =>
-    acc.push <| Json.mkObj [("module", Lean.toJson n.toString), ("origin", Lean.toJson a.origin?),
-      ("parts", Lean.toJson (handedParts a)), ("contrib", optJson (c.contribDigests.find? n))]
-  return sha256Bytes (canonicalJson (Json.mkObj [("identity", Lean.toJson (compileIdentity c)),
-    ("githash", Lean.toJson c.toolchainGithash), ("closure", .arr closure)])).toUTF8
+public def compileBinding (c : CompileSpec) : Option Sha256 :=
+  compileBindingOf c (compileIdentity c)
 
 /-- The keys of a decision line of version `v` (2 or `decisionVersion`): version 3 added `store` and `writer`. -/
 def decisionKeys (v : Nat) : Array String :=

@@ -864,12 +864,14 @@ The decision for one candidate compile (C5), in this order, each failure a `comp
 `files` gives the parts' digests and the file checks' observations (`DecideFiles.disk` for a build). `delta?` says how
 the decision uses the delta: a build gives what its environment sets (`UsageContext.delta`). `plant` rewrites each
 candidate's question trace after step 5 bound it: an offline fault of `lake usage replay --plant`, never passed by
-`lake build`. Both need entries with question traces (`readTrace`).
+`lake build`. Both need entries with question traces (`readTrace`). With `bindCompile` false a keep's record names no
+compile binding (`DecisionRecord.compile`, a walk of the whole closure): a build passes that when it writes no decision
+line, since only the line holds it (`Lake.Module.decideModule`); the verdict is the same.
 -/
 public def decide (admission : Except (FilePath × String) Admission) (spec : CompileSpec) (store : Store)
     (entries? : Option (Array EntryName) := none) (files : DecideFiles := .disk)
     (plant : Option (Trace → Trace) := none) (delta? : Option DeltaOpts := none)
-    (out? : Option (IO.Ref DeltaOut) := none) : IO (Verdict × DecisionRecord) := do
+    (out? : Option (IO.Ref DeltaOut) := none) (bindCompile := true) : IO (Verdict × DecisionRecord) := do
   let adm ← match Admission.check admission spec.toolchainRoot with
     | .ok adm => pure adm
     | .error reason => return ← refuseUnidentified spec.module store reason
@@ -1062,7 +1064,7 @@ public def decide (admission : Except (FilePath × String) Admission) (spec : Co
   out.log opts store.memo spec.module
   if let some ref := out? then ref.set out
   let questions := reported?.elim 0 (·.asked.size)
-  let compile? := if verdict matches .keep _ then compileBinding handed else none
+  let compile? := if bindCompile && verdict matches .keep _ then compileBindingOf handed identity else none
   let held? ← kept?.mapM fun cand => do return (← store.holds cand.name, cand.entry.writtenBy)
   return (verdict, recordOf spec.module (some identity) verdict names.size questions answerNs generation compile? held?)
 

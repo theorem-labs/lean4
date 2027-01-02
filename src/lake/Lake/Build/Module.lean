@@ -4880,9 +4880,11 @@ build service, `pin?` is the runtime the build pinned for its compiles there, so
 runtime. On both routes a keep takes only an entry whose compile read no file that this build would not hand it
 (`handedDecideFiles`). An entry whose service outputs were lost is not kept (`heldEntryRetired`), and neither is one of a
 `module` file over a marked module that its compile does not load (`Lake.Usage.checkBelow`). A build that keeps no module
-(`LAKE_USAGE_KEEP=off`) reads no entry: a module that has one compiles by rule `keep-off`. It writes nothing.
+(`LAKE_USAGE_KEEP=off`) reads no entry: a module that has one compiles by rule `keep-off`. It writes nothing. With
+`bindCompile` false a keep's record names no compile binding (`Lake.Usage.decide`).
 -/
-def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Option ServiceRuntimePin := none) :
+def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Option ServiceRuntimePin := none)
+    (bindCompile := true) :
     JobM (Option Lake.Usage.CompileSpec × Lake.Usage.Verdict × Lake.Usage.DecisionRecord × Lake.Usage.DeltaOut) := do
   let store := (← getBuildContext).usage.store
   let refuse (reason : Lake.Usage.Reason) : IO (Option Lake.Usage.CompileSpec × Lake.Usage.Verdict ×
@@ -4919,7 +4921,7 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
   let out ← IO.mkRef ({} : Lake.Usage.DeltaOut)
   let delta := (← getBuildContext).usage.delta
   let (verdict, record) ← Lake.Usage.decide admission spec store (files := heldFiles) (delta? := some delta)
-    (out? := some out)
+    (out? := some out) (bindCompile := bindCompile)
   if let .keep name := verdict then
     let refused? : Option Lake.Usage.Reason ← do
       if ← heldEntryRetired (some name) then pure <| some (retiredHeldEntryReason name)
@@ -4941,11 +4943,13 @@ def Module.usageDecision (mod : Module) (presetup : ModulePreSetup) (pin? : Opti
 The decision of a module whose Lake trace is stale (`Module.usageDecision`, with the service's pinned runtime `pin?`):
 its record, with its route, goes to `LAKE_USAGE_DECISIONS`, and `lake build -v` prints `Kept <M> (<N> questions hold)` or
 `Compiling <M>: <reason>`. A selected entry must also restore its local blobs or verify its held outputs, and its line
-must be written first (`Module.keepFromStore`).
+must be written first (`Module.keepFromStore`). A keep's record names its compile binding only where a line is written
+(a decision file, or the test's `LAKE_TEST_MESSAGES`, which keys a keep's messages by its line): elsewhere no one reads it.
 -/
 def Module.decideModule (mod : Module) (presetup : ModulePreSetup) (depTrace : BuildTrace)
     (pin? : Option ServiceRuntimePin := none) : JobM DecideOutcome := do
-  let (spec?, verdict, record, out) ← mod.usageDecision presetup pin?
+  let bindCompile := (← getBuildContext).decisionSink?.isSome || (← Lake.Usage.messagesDir?).isSome
+  let (spec?, verdict, record, out) ← mod.usageDecision presetup pin? bindCompile
   let route? ← mod.decisionRoute? pin?
   let record := {record with route := route?}
   let store := (← getBuildContext).usage.store
