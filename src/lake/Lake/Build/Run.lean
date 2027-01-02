@@ -874,7 +874,14 @@ def Workspace.startBuild
     nativeBuildState? := some (← Std.Mutex.new none)}
   let compute : SpawnM (Job α) := Job.async (caption := caption) do
     build
-  compute.run.run'.run bctx |>.run nilTrace
+  -- The store of the build's jobs, which each job that fetches holds: the last of them to end would free it, and with it
+  -- every job and result of the build, on one thread before the build ends (about a second in a tree of twenty thousand
+  -- modules). A build whose process exits after it (`BuildConfig.forgetContext`) leaves it allocated, as it leaves the
+  -- build context (`Workspace.runPasses`). The store holds no open file or lock of a job, and the build ends only when
+  -- the monitor has seen each of its jobs end (`monitorJob`); a process that runs more builds frees it as before.
+  let store ← IO.mkRef ({} : BuildStore)
+  if bctx.forgetContext then Runtime.forget store
+  (RecBuildT.runIn store compute.run).run bctx |>.run nilTrace
 
 def finalizeBuild
   (cfg : BuildConfig) (bctx : BuildContext) (mctx : MonitorContext) (result : BuildResult α)

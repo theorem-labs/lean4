@@ -71,6 +71,13 @@ public abbrev RecBuildM := RecBuildT LogIO
   [Monad m] [MonadLiftT (ST IO.RealWorld) m] (build : RecBuildT m α)
 : BuildT m α := (·.1) <$> build.run {} {}
 
+/--
+Run a recursive build in the build store that `store` holds, from an empty call stack. The caller holds the store, so it
+can keep it after the build (`Workspace.startBuild`).
+-/
+@[inline] public def RecBuildT.runIn (store : IO.Ref BuildStore) (build : RecBuildT m α) : BuildT m α :=
+  build none [] store
+
 /-- A build function for any element of the Lake build index. -/
 public abbrev IndexBuildFn (m : Type → Type v) :=
   -- `DFetchFn BuildInfo (Job <| BuildData ·.key) m` with less imports
