@@ -337,10 +337,16 @@ if [ "$off" -lt 0 ]; then echo "FAILURE: UNKNOWN: no section-header string table
 mktree w6
 cd w6
 rm -f "$GATES/rt" "$GATES/rt.waiting"
+# The build's one measurement writes its stamps (`runtime.stamps`), which each later check hands to `lean`, only when
+# every file's status-change time is more than two seconds before it: the copy made above must be older than that
+sleep 3
 setsid env LAKE_LEAN_ENV=LD_LIBRARY_PATH LD_LIBRARY_PATH="$RTL" LAKE_TEST_HOLD_AFTER="lake-test-hold-kill=$GATES/rt" \
   "$LAKE" build Bc.B > "$TEST/rt.out" 2>&1 &
 pid=$!
 await_file "$GATES/rt.waiting" $pid
+# The check after the change takes the stamps, in which the copy is: it must see the change by its stamp
+test_exp -f .lake/build/runtime.stamps
+match_text "/rtlib/libm.so.6	" .lake/build/runtime.stamps
 mt=$(stat -c '%y' "$RTL/libm.so.6")
 printf '[' | dd of="$RTL/libm.so.6" bs=1 seek="$off" conv=notrunc status=none
 touch -d "$mt" "$RTL/libm.so.6"
