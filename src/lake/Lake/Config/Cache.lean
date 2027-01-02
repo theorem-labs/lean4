@@ -1097,8 +1097,9 @@ public def deleteRemoteObjectIf
 /--
 Rewrites the object at `url` onto itself (with the cache token; see `requestRemoteObject`): a copy whose source,
 `source`, is the object itself as `<bucket>/<name>`, which keeps its bytes. Cloud Storage keeps its generation too: a
-copy of an object onto itself must replace its metadata (`x-goog-metadata-directive: REPLACE`), so it is an update of
-the metadata, which raises the metageneration alone. A reader that must see the rewrite compares both numbers
+copy of an object onto itself is an update of its metadata (this one replaces it, `x-goog-metadata-directive: REPLACE`,
+as Cloud Storage's documentation asks; Cloud Storage answers one without it the same way), which raises the
+metageneration alone. A reader that must see the rewrite compares both numbers
 (`Lake.Usage.Mark`). The answer has code 200 if it did, and 404 if there is no such object.
 -/
 public def rewriteRemoteObject (service : CacheService) (url source : String) : LogIO RemoteObjectResponse :=

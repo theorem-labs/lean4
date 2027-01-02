@@ -25,7 +25,7 @@ the limit (7 days), and only if the blob still has the generation and metagenera
 last reference stays at least the limit, whatever its age, and a writer that reuses a marked blob refreshes it first
 (`SharedStore.refresh`, `Store.putBytes`), which changes one of those two numbers: a refresh before the listing starts
 the mark's time again, and one after it fails the deletion's precondition. The mark holds both numbers because Cloud
-Storage keeps the generation of an object that is copied onto itself, the shared refresh: such a copy must replace the
+Storage keeps the generation of an object that is copied onto itself, the shared refresh: such a copy updates the
 object's metadata, which raises the metageneration alone. It also deletes each manifest older than 30 days.
 
 The shared backend is a Cloud Storage bucket: the listing is its XML API's, from the usage endpoint's origin and bucket
