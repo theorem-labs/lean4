@@ -102,9 +102,9 @@ outcome() {
   fi
   sha256sum "$1/.lake/build/lib/lean/T/R.olean" "$1/.lake/build/ir/T/R.c" 2> /dev/null | awk '{print $1}' | paste -sd, -
 }
-show() {  # NAME: the end of build NAME's output and R's decisions
+show() {  # NAME: the end of build NAME's output and R's decisions; a build that wrote none of R's goes on (`set -e`)
   tail -n 12 "$W/$1.out" | cut -c1-400 | sed 's/^/    /'
-  grep -h '"module":"T.R"' "$W/$1.dec" 2> /dev/null | cut -c1-1500 | sed 's/^/    /'
+  { grep -h '"module":"T.R"' "$W/$1.dec" 2> /dev/null || true; } | cut -c1-1500 | sed 's/^/    /'
 }
 # decided NAME: R's verdict, rule, question and what changed in build NAME, for the log
 decided() {
