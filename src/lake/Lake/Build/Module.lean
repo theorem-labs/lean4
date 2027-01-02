@@ -7904,6 +7904,26 @@ def isCacheEntry (cache : Cache) (descr : ArtifactDescr) (m : IO.FS.Metadata) : 
   return m.device == e.device && m.inode == e.inode
 
 /--
+The object of the build-directory output `path`, whose metadata is `m`, where it is the artifact cache's entry of
+`descr` (`isCacheEntry`) and one read of it gives `descr`'s hash (`importAtRest`, as for an import): with no wait for its
+status to settle, since every link and unlink of the entry by a tree that restores from the cache moves its
+status-change time. Where the stat moved during the read in its status-change time or link count alone, or the file is
+racily clean, the object's state is `racy`: it matches no stat, so no stamp takes it and a compile that imports it reads
+it again after the compile. It is `m`'s object but for its state. `none` where the file is no link of the entry, or the
+read found other bytes or another object: the caller then reads it at rest.
+-/
+def entryOutputAtRest? (cache : Cache) (descr : ArtifactDescr) (path : FilePath) (m : IO.FS.Metadata)
+    (reads : IO.Ref Nat) : JobM (Option FileObj) := do
+  unless (← isCacheEntry cache descr m) do return none
+  let some obj ← importAtRest path descr.hash (reads? := some reads) | return none
+  let stated : FileObj := ((m.device, m.inode), stateOf m)
+  unless obj.sameIgnoringStatus stated do return none
+  if obj == stated then
+    let ctx ← getBuildContext
+    (ctx.outputObjs.atomically (modify (·.insert obj descr.hash)) : BaseIO Unit)
+  return some obj
+
+/--
 Removes the module's output at `path`, which a check read as other bytes than the ones that `descrs`, the description of
 its saved trace, gives it (`descr`). Under the publication lock (`Module.lockPublication`), and only if the trace there
 still describes these outputs and the file still differs: since the check read the trace, another build that shares the
@@ -7959,6 +7979,9 @@ def Module.dropRewrittenOutputs (mod : Module) (descrs : ModuleOutputDescrs) (st
     let .ok m ← path.metadata.toBaseIO | continue
     let some line := old.get? descr.relPath.toString | continue
     if line == stampLine descr.relPath.toString m && !(← isRacy m) then continue
+    -- A link of the cache entry: one read with no wait (`entryOutputAtRest?`); other bytes, or a file that moved
+    -- otherwise, are read again below
+    if (← entryOutputAtRest? cache descr path m (← IO.mkRef 0)).isSome then continue
     unless (← readAtRest path descr.hash) matches .differs do continue
     -- Under `--no-build` the build writes nothing: the output stays as it is found (`Workspace.tryNoBuild`)
     if (← getNoBuild) then
@@ -8016,15 +8039,23 @@ def Module.unchangedOutputs? (mod : Module) (savedTrace : SavedTrace) (inputHash
   let restamp := stamp? != some now
   -- Each file's object as the stamp stored it with the trace's hash, or as Lake reads it again
   let mut objs : Array (Option FileObj) := files.map fun (_, _, m) => some ((m.device, m.inode), stateOf m)
+  -- Whether every file read again was at rest as the new stamp states it (`entryOutputAtRest?`)
+  let mut settled := true
   if restamp then
     for h : i in [0:files.size] do
       let (descr, path, m) := files[i]
       -- A racily clean file (`isRacy`) may have changed within its tick since the stamp, with no change of its stat
       if old.get? descr.relPath.toString == some (stampLine descr.relPath.toString m) && !(← isRacy m) then continue
-      -- Not the object the stamp stored (a link or an unlink since, a rewrite, or no stamp), or racily clean: Lake
-      -- reads its bytes again, as git's index does for a file whose stat changed
       let reads ← IO.mkRef 0
       let start ← IO.monoNanosNow
+      if let some obj ← entryOutputAtRest? cache descr path m reads then
+        logVerbose s!"{mod.name}: its output '{path}' changed status since its stamp, so Lake hashed it again: its \
+          bytes are the ones its trace records ({← reads.get} reads, {((← IO.monoNanosNow) - start) / 1000000} ms)"
+        unless obj == ((m.device, m.inode), stateOf m) do settled := false
+        objs := objs.set! i (some obj)
+        continue
+      -- Not the object the stamp stored (a link or an unlink since, a rewrite, or no stamp), or racily clean: Lake
+      -- reads its bytes again, as git's index does for a file whose stat changed
       let atRest ← mod.outputAtRest path descr.hash reads
       let took := s!"{← reads.get} reads, {((← IO.monoNanosNow) - start) / 1000000} ms"
       if atRest matches .unsettled | .unreadable then return none
@@ -8057,7 +8088,9 @@ def Module.unchangedOutputs? (mod : Module) (savedTrace : SavedTrace) (inputHash
     if hashFiles then
       unless (← hashFilesHold files) do return none
   unless (← admit) do return none
-  if restamp then
+  -- A file whose stat moved around its read, or that is racily clean, is not stamped: the old stamp stays, which it does
+  -- not match, so the next build reads it again
+  if restamp && settled then
     unless (← getNoBuild) do
       setStamp mod.outputsStampFile mod.name.toString now
   -- The trace is current (checked above), so this replays its log

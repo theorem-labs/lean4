@@ -1447,6 +1447,17 @@ public inductive AtRest where
   | unsettled
 
 /--
+The waits of `readAtRest` in this process for a racily clean file to leave its window, and their length in
+milliseconds, since the last `Internal.takeRacyWaits`: a build prints them at its end, so that a test can hold that a
+build waited for none.
+-/
+builtin_initialize racyWaits : IO.Ref (Nat × Nat) ← IO.mkRef (0, 0)
+
+/-- **For internal use only.** The waits of `readAtRest` since the last call (`racyWaits`), which it sets to none. -/
+public def Internal.takeRacyWaits : BaseIO (Nat × Nat) :=
+  racyWaits.modifyGet fun w => (w, (0, 0))
+
+/--
 Reads `path` at rest (`withFileObj`) against the hash `hash`, as git's index looks at the bytes of a file whose stat
 changed. A file racily clean (`racyFor`) for at most 1.2 s more is read again once the window is past; one for longer
 (a file system with whole-second or coarser times, changed within its tick) is unsettled.
@@ -1468,7 +1479,9 @@ public def readAtRest (path : FilePath) (hash : Hash) (text := false) (churn := 
     let .ok m ← path.metadata.toBaseIO | return .differs
     let left := racyForAt (if churn then m.modified else m.statusChanged) (← realtimeNs)
     if left > 1200000000 then return .unsettled
-    IO.sleep ((max left 0) / 1000000 + 5).toNat.toUInt32
+    let ms := ((max left 0) / 1000000 + 5).toNat
+    racyWaits.modify fun (n, t) => (n + 1, t + ms)
+    IO.sleep ms.toUInt32
   return .unsettled
 
 /-- The object of `path` read at rest whose bytes have the hash `hash` (`readAtRest`), if any. -/

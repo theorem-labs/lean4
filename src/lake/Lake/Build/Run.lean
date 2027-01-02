@@ -946,6 +946,11 @@ def settleBuild (bctx : BuildContext) (logger : MonadLog BaseIO) (discard? : Opt
   unless queued == 0 do
     logger.logEntry (.trace s!"publications: the build queued {queued} writes outside the workspace (Lake cache \
       mappings, remote cache queue lines)")
+  -- A build whose outputs are all taken by their stamps or their cache entries' stats waits for none. The line is
+  -- printed also then, so that a check that reads 0 reads a count, not a missing line
+  let (waits, waitedMs) ← Internal.takeRacyWaits
+  logger.logEntry (.trace s!"reads at rest: the build waited {waits} times, {waitedMs} ms in all, for a file whose \
+    status had changed within its timestamp's tick (`readAtRest`)")
   for w in ← bctx.usage.checkpointWarnings.atomically (modifyGet fun ws => (ws, #[])) do
     warn w
   if let some why ← bctx.usage.storeUnwritable.atomically get then

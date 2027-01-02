@@ -269,3 +269,35 @@ test_cmd test "$(inode $OLEAN)" = "$(inode "$(entry)")"
 test_cmd cmp $OLEAN "$(entry)"
 test_cmd cp A.orig T/A.lean
 test_run build T
+
+# Links and unlinks of the cache's entries by other trees (here a loop that links and unlinks every entry, as trees that
+# restore from the same cache do) move the status-change time of each output that is a link of its entry, so the
+# outputs' records do not match. The build reads each such output again (its verbose log names it), once and with no
+# wait for its status to settle: the log counts no wait for a racily clean file. A file read while its status moved is
+# not recorded; once the links stop, the next build reads the outputs once more and records them, and the one after it
+# reads none
+test_run build T
+test_cmd rm -rf churn && mkdir churn
+python3 - "$ARTS" "$PWD/churn" <<'PY' &
+import os, sys
+src, dst = sys.argv[1], sys.argv[2]
+while True:
+    for e in os.listdir(src):
+        p, q = os.path.join(src, e), os.path.join(dst, e)
+        try:
+            os.link(p, q)
+            os.unlink(q)
+        except OSError:
+            pass
+PY
+churn_pid=$!
+trap 'kill $churn_pid 2> /dev/null || true' EXIT
+sleep 0.5
+lake_out build T -v
+kill $churn_pid; wait $churn_pid 2> /dev/null || true
+match_text "T/A.olean' changed status since its stamp, so Lake hashed it again" produced.out
+match_text 'reads at rest: the build waited 0 times' produced.out
+sleep 0.2
+test_out "changed status since its stamp" build T -v
+test_not_out "changed status since its stamp" build T -v
+test_out 'reads at rest: the build waited 0 times' build T -v
