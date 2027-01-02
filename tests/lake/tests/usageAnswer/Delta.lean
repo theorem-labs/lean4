@@ -1093,54 +1093,42 @@ def randomConflicts (failures : IO.Ref (Array String)) (env : DeltaEnv) (trials 
 
 /-- What the comparison does with question `q` when `A` and `C`, which hold `putA` and `putC`, change places around `B`:
 whether `q` moves; whether it goes to the check as reordered by the rule of the specialization cache's keys
-(`PairOrder.unread`, `OrderRule.specKeys`); whether its full answer changed; what the check finds of it by that rule
-(`Answerer.reorderFault?`, given the places of the entry's list); and whether `witness?`, a question of the same holders
-that no order rule covers, moves: that the two were found to change places. `putNow` is what `A` holds after the swap. -/
+(`PairOrder.unread`, `OrderRule.specKeys`); whether its full answer changed; and what the check finds of it by that rule
+(`Answerer.reorderFault?`, given the places of the entry's list). `putNow` is what `A` holds after the swap. -/
 structure Swapped where
   moved : Bool
   reordered : Bool
   changed : Bool
   fault? : Option String
-  witnessMoved : Bool
 
 def swapped (env : DeltaEnv) (q : Question) (putA putC : Contrib → Contrib) (plant : DeltaPlant := .none)
-    (putNow : Contrib → Contrib := putA) (witness? : Option Question := none) : IO Swapped := do
+    (putNow : Contrib → Contrib := putA) : IO Swapped := do
   let (a, b, c) := (record `A, record `B, record `C)
   let was ← closureOf env.store {recs := #[putA a, b, putC c]}
   let now ← closureOf env.store {recs := #[putC c, b, putNow a]}
   let before ← answererOf env.store was
-  let table ← (#[q] ++ witness?.toArray).mapM fun x => return (x, (← before.answer x).digest)
+  let table := #[(q, (← before.answer q).digest)]
   let answerer ← answererOf env.store now
   let wasAt : Std.HashMap Name Nat := was.modules.foldl (init := {}) fun m cm => m.insert cm.name m.size
-  let (moved, reordered, witnessMoved) ← match ← compareClosure env.store env.adm (← stored env.store was) now
+  let (moved, reordered) ← match ← compareClosure env.store env.adm (← stored env.store was) now
       (listOf now) "g" "g" plant (askedOf table) with
-    | .ok (_, .ok (moves, r)) =>
-      pure (isMoved moves q, r.rules[q]? == some OrderRule.specKeys, witness?.any (isMoved moves ·))
+    | .ok (_, .ok (moves, r)) => pure (isMoved moves q, r.rules[q]? == some OrderRule.specKeys)
     | _ => throw <| IO.userError s!"{q.render}: no comparison"
   let recorded := (table[0]?.map (·.2)).getD Digest.absent
-  return {moved, reordered, witnessMoved, changed := (← answerer.answer q).digest != recorded
+  return {moved, reordered, changed := (← answerer.answer q).digest != recorded
           fault? := ← answerer.reorderFault? q .specKeys recorded wasAt}
 
-/-- The rules that say more of two holders that changed places (`pairOrder`): for each, the twin that it keeps, where a
-question of the same holders without a rule moves, and the control, whose answer is another one, which it moves and which
-the rule "order never counts" (`DeltaPlant.blindMoves`) misses. -/
+/-- The rule that says more of two holders that changed places (`pairOrder`): the twin that it keeps, and the control,
+whose reads are others, which it moves and which the rule "order never counts" (`DeltaPlant.blindMoves`) misses. A
+pair of holders of a constant counts, though with one copy in both its answer is the same. -/
 def orderRules (failures : IO.Ref (Array String)) (env : DeltaEnv) : IO Unit := do
-  -- a constant that two modules declare for the kernel, with one copy or with two
+  -- a constant that two modules declare for the kernel with one copy: no rule, since each read of it by name also asks
+  -- which module declares it, the first of the two
   let x := ask {kind := .const, names := #[`X], field := .exact}
-  let declarers := ask {kind := .resolve, names := #[`X]}
-  let copy (n : Nat) (kinds : UInt8 := 1) (r : Contrib) : Contrib := {r with consts := #[constRow n .exact kinds]}
-  let s ← swapped env x (copy 0) (copy 0) (witness? := some declarers)
-  check failures (!s.moved && !s.reordered && !s.changed && s.witnessMoved)
-    s!"order, const, twin (one copy in both): kept, answer the same, its declarers moved: \
-      {repr (s.moved, s.reordered, s.changed, s.witnessMoved)}"
-  let s ← swapped env x (copy 0) (copy 1)
-  check failures (s.moved && s.changed) s!"order, const, control (two copies): moved, answer changed: \
-    {repr (s.moved, s.changed)}"
-  let s ← swapped env x (copy 0) (copy 1) (plant := .blindMoves)
-  check failures (!s.moved && s.changed) s!"order, const, control under 'order never counts': kept wrongly: \
-    {repr (s.moved, s.changed)}"
-  let s ← swapped env x (copy 0) (copy 0 (kinds := 3))
-  check failures s.moved s!"order, const, one copy under another kinds byte: moved, as the rule compares kinds too"
+  let copy (r : Contrib) : Contrib := {r with consts := #[constRow 0 .exact 1]}
+  let s ← swapped env x copy copy
+  check failures (s.moved && !s.reordered && !s.changed)
+    s!"order, const, one copy in both: moved, no rule: {repr (s.moved, s.reordered, s.changed)}"
   -- the whole specialization cache: each holder gives its item and the key of each of its entries
   let cache := ask {kind := .whole, names := #[specCacheExt]}
   let entries (ext : Name) (n : Nat) (keys : Array (Array UInt64)) (r : Contrib) : Contrib :=

@@ -24,8 +24,7 @@ the records of those of both lists, and put the joined ones in: a step moves suc
 gives, or gave, another item under one of the keys the question reads, in the view its selector chooses for that module
 (`Asked.readers`). What is left is the order. Two modules of which neither moved stand as they stood, so the order of
 the holders is the old one unless a holder moved and another holder now stands on its other side (`DeltaPlan.crossed?`).
-Two kinds say more of such a pair (`pairOrder`): a `const` question folds the kinds byte and the item of each holder, so
-two that give one of each leave its answer; and the compile reads the specialization cache by key, the last holder of a
+One kind says more of such a pair (`pairOrder`): the compile reads the specialization cache by key, the last holder of a
 key winning, so two holders of its `whole` question that give no `spec` key in common leave what the compile read,
 though not the answer. Any other such question has the answer the compile got. Each search of the compile is one
 question, or several whose data no one array mixes, so that the order between the holders of two questions is never read
@@ -519,23 +518,6 @@ def Memo.specRowsOf (m : Memo) (cm : ClosureModule) : ExceptT Reason IO SpecRows
     m.specRows.modify (·.insert sha s)
     return s
 
-/-- The item of closure module `cm` in view `v` under `const` key `k` (`Question.itemKey`), with the kinds byte of its
-name there, as `Contrib.items` and the index give them (`contributorsOf`); `none` where the view holds none. Once per
-record, view and key in the build (`Memo.constItems`). The build does not keep the record. -/
-def Memo.constItem? (m : Memo) (cm : ClosureModule) (v : View) (k : Question) :
-    ExceptT Reason IO (Option (UInt8 × Digest)) := do
-  let slot := (s!"{cm.loaded.sha256.hex}:{v.tag}", k)
-  if let some x := (← m.constItems.get).find? slot then return x
-  m.contribLock.atomically (m := ExceptT Reason IO) do
-    if let some x := (← m.constItems.get).find? slot then return x
-    let c ← m.wholeOnce cm.loaded
-    let x := (k.names[0]? >>= c.constRow? v).bind fun r =>
-      let d := match k.field with
-        | .semantic => r.semantic | .exact => r.exact | .value => r.value | .sig => r.sig | _ => Digest.absent
-      if d == Digest.absent then none else some (r.kinds, d)
-    m.constItems.modify (·.insert slot x)
-    return x
-
 /-- The size of the file of record `l`; 0 where it cannot be had: such a file cannot be read whole either, and that read
 says why. -/
 def recordBytes (l : LoadedContrib) : BaseIO Nat := do
@@ -565,8 +547,6 @@ structure Passed where
 inductive PairOrder where
   /-- It may change the answer, and the module compiles. -/
   | counts
-  /-- The answer is the one the compile got. -/
-  | same
   /-- The answer is another one, and by rule `rule` what the compile read is what it read. -/
   | unread (rule : OrderRule)
 
@@ -575,15 +555,13 @@ What the order of `a` and `b`, two holders of what question `q` reads that chang
 rule of `q`'s kind says more than that it may change it (`PairOrder.counts`), from today's records of both. A holder
 whose item changed moves `q` of its own (`DeltaPlan.changed`), so the items that the rules compare are those the
 compile read.
-- A `const` question folds the kinds byte and the item of each holder of its own key, in order (`Answer.declared`).
-  The `resolve` key of its name, which it also reads, counts only as whether its declarers are ambiguous
-  (`ambiguousIn`), which no order changes. Two holders with one kinds byte and one item under its own key leave the
-  answer as it was (`same`).
 - The `whole` question of the specialization cache (`specCacheExt`): the imported cache keeps, for each key, the entry
   of its last holder, and a compile reads it by key alone. Two holders that give no key in common leave every read as
   it was, though the answer, their items in order, is another one (`unread`, `OrderRule.specKeys`). The keys are the
   `spec` rows of every view of each record, more than the holder's own view gives. A holder whose own view has no
   `spec` row counts: its record does not name the keys of its entries there.
+A `const` question has no rule, though two holders with one item leave its answer: each read of a constant by name also
+asks which module declares it (`resolve`), whose answer is its first holder, and that moves with the pair.
 A record that cannot be read counts, as any pair did before these rules.
 -/
 def pairOrder (memo : Memo) (q : Question) (a b : ClosureModule) : IO PairOrder := do
@@ -591,12 +569,6 @@ def pairOrder (memo : Memo) (q : Question) (a b : ClosureModule) : IO PairOrder 
     match (← (f a).run, ← (f b).run) with
     | (.ok (some x), .ok (some y)) => return some (x, y)
     | _ => return none
-  if q.kind == .const then
-    let item (cm : ClosureModule) : ExceptT Reason IO (Option (UInt8 × Digest)) := do
-      let some v := cm.viewFor q.selector | return none
-      memo.constItem? cm v q.itemKey
-    let some (x, y) ← both item | return .counts
-    return if x == y && x.2 != unvouchedDigest then .same else .counts
   if q.kind == .whole && q.names == #[specCacheExt] then
     let rows (cm : ClosureModule) : ExceptT Reason IO (Option SpecRows) := do
       let some v := cm.viewFor q.selector | return none
@@ -640,7 +612,6 @@ def DeltaPlan.crossed? (p : DeltaPlan) (memo : Memo) (seen : IO.Ref Passed) (key
         let some q := q? | return some (m.module.name, cm.name)
         match ← pairOrder memo q m.module cm with
         | .counts => return some (m.module.name, cm.name)
-        | .same => pure ()
         | .unread rule => if let some r := unread? then r.set (some rule)
   return none
 

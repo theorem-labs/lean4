@@ -262,9 +262,6 @@ public structure Memo where
   /-- The `spec` rows of a record, once per record (`Memo.specRowsOf`); only for the modules that moved in a reader's
   closure, and those they passed. -/
   specRows : IO.Ref (PersistentHashMap String SpecRows)
-  /-- The item of a record's view under one `const` key, with its kinds byte, once per record, view and key
-  (`Memo.constItem?`); `none` where the view holds none. -/
-  constItems : IO.Ref (PersistentHashMap (String × Question) (Option (UInt8 × Digest)))
   /-- Each toolchain closure module that a decision of the build found to be the admitted toolchain's (`checkClosure`),
   by its record's SHA-256: where its files resolve to and what the manifest lists. A decision whose setup names other
   files for the module checks it again. -/
@@ -299,7 +296,7 @@ public def Memo.new : BaseIO Memo := do
     comparing := ← Std.Mutex.new {}
     runs := ← IO.mkRef {}, stored := ← IO.mkRef {}
     diffs := ← IO.mkRef {}, keySets := ← IO.mkRef {}, unvouchedSets := ← IO.mkRef {}, specRows := ← IO.mkRef {}
-    constItems := ← IO.mkRef {}, bound := ← IO.mkRef {}
+    bound := ← IO.mkRef {}
     control := ← Std.Mutex.new none
     sharedOnly := ← IO.mkRef {}, keptShared := ← IO.mkRef 0, sharedReads := ← IO.mkRef (0, 0, none)
     decisions := ← IO.mkRef 0, cleanNatives := ← IO.mkRef {}, compared := ← IO.mkRef {} }
