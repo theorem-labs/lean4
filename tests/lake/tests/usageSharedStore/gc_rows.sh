@@ -19,6 +19,7 @@
 #               after that;
 #   day 70-80   (shared) the read of a blob's mark fails: the blob and its mark stay as they are, with its time, and the
 #               blob goes once the mark reads again;
+#   day 81      a mark of version 1 on a referenced blob goes;
 #   and a collection that lists no blob prints `UNKNOWN`.
 # Then, on a store of its own of each kind (`gcold`), the entries of an older version (`gc_old_rows`).
 
@@ -268,6 +269,17 @@ $(present "$z" && echo yes || echo no), mark $(cat "$root/gc/unreferenced/$z" 2>
     if ! present "$z"; then ok "gc $kind unread: once its mark reads again, the blob goes 10 days after the mark"
     else fail "gc $kind unread: on day 80 Z is still there: mark $(cat "$root/gc/unreferenced/$z" 2>&1): $(out day80)"; fi
   fi
+
+  # Day 81: a mark of version 1 on C's .olean, which C's entry references: the collection removes it, as it removes the
+  # mark of each referenced blob
+  if present "$C_olean" && ! marked "$C_olean"; then
+    printf '{"first":%d,"generation":"1","v":1}' $((T + 70 * day)) > "$root/gc/unreferenced/$C_olean"
+    gc day81 81 || fail "gc $kind day 81: $(out day81)"
+    if present "$C_olean" && ! marked "$C_olean"; then
+      ok "gc $kind version 1: the mark of version 1 of a referenced blob goes"
+    else fail "gc $kind version 1: C's .olean, referenced: present $(present "$C_olean" && echo yes || echo no), mark \
+$(cat "$root/gc/unreferenced/$C_olean" 2>&1): $(out day81)"; fi
+  else fail "gc $kind version 1: UNKNOWN: before day 81, C's .olean is gone or marked"; fi
 }
 
 # An index can list an entry of an older version: no build of this Lake uses it, and what it names stays (R5). A store

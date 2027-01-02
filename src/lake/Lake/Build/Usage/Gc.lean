@@ -313,7 +313,8 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
     let mark? := marks[blob.name]?
     if refs.contains blob.name then
       r := {r with referenced := r.referenced + 1}
-      if mark?.isSome then
+      -- its mark goes, also one that cannot be read or whose read failed: a writer refreshes each marked blob it reuses
+      if mark?.isSome || unreadable.contains blob.name || unread.contains blob.name then
         if let .error e ← b.removeMark blob.name then return ← fail e
         r := {r with unmarked := r.unmarked + 1}
       continue
