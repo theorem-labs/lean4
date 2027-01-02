@@ -176,7 +176,7 @@ def unlistedFiles (files : DecideFiles) : DecideFiles :=
 local store of the workspace in the current directory, read through to the shared store Lake's configuration names),
 with the given entries as the candidates (each put into the store's `cas/` first, named by its bytes) or, with none,
 the entries the store's index holds for the compile's identity. It admits the compile's toolchain first, once
-(`Lean.Toolchain.admitPinned`, with `<store>/../toolchain-verified` as the fallback for a read-only toolchain, as `lake
+(`Lake.Usage.admitToolchain`, with `<store>/../toolchain-verified` as the fallback for a read-only toolchain, as `lake
 build` uses its cache's; `Admission.ofStart`), and the decision refuses without that admission (`toolchain-unverified`).
 An entry whose compile read a file outside the toolchain is never kept (`unlistedFiles`), so `lake decide` can compile
 where `lake build` keeps, and does not keep where `lake build` compiles because of such a file.
@@ -213,9 +213,7 @@ public def decideCli (args : CliArgs) (sel : StoreSelection) : IO Unit := do
       names := names.push (← store.putBytes entry.bytes)
     let entries? := if args.entries.isEmpty then none else some names
     let verified := store.root / ".." / "toolchain-verified"
-    let start ← match ← (Lean.Toolchain.admitPinned spec.toolchainRoot verified outputProc).toBaseIO with
-      | .ok r => pure r
-      | .error e => pure (.error (spec.toolchainRoot, toString e))
+    let start ← Lake.Usage.admitToolchain spec.toolchainRoot verified
     let admitted := start matches .ok _
     -- a record that does not bind COMPILE.json refuses after the rules before the binding check, admission included
     let refusal? ← match graphRefusal?, ← store.control with

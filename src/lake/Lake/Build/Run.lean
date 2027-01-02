@@ -466,7 +466,7 @@ def lakeDigest? (ws : Workspace) (manifest : Except String Lean.Toolchain.Manife
 `offline`), which reads nothing until a decision or a kept module's trace needs it, its memo with the toolchain's manifest; the
 directory beside the store where the toolchain's verification
 goes when the toolchain's own directory is not writable; the toolchain's admission now, with its pin
-(`Lean.Toolchain.admitPinned`; none for a toolchain without `compilerDigest`), if it is still the compiler Lake started
+(`Lake.Usage.admitToolchain`; none for a toolchain without `compilerDigest`), if it is still the compiler Lake started
 with (`admittedSinceStart`); the manifest that admission read
 (`.error` without one), the build's one read of it; and `lean --runtime-digest` in the environment a compile gets,
 started first in a task of its own, which the build's runtime pin takes (`Lake.localRuntimeDigest`), so that the
@@ -514,9 +514,8 @@ def mkUsageContext (ws : Workspace) (cfg : BuildConfig) (plants : Lake.Usage.Pla
   let before ← Lean.Toolchain.stampOf manifestFile
   let start ← if let some first := first? then pure first.start else
     if lean.compilerDigest.isEmpty then pure none else
-    match ← (Lean.Toolchain.admitPinned lean.sysroot verifiedFallback outputProc).toBaseIO with
-    | .ok r => pure (some (r.bind (admittedSinceStart lean)))
-    | .error e => pure (some (.error (lean.sysroot, toString e)))
+    let admitted ← Lake.Usage.admitToolchain lean.sysroot verifiedFallback
+    pure (some (admitted.bind (admittedSinceStart lean)))
   -- The build's one read of the manifest is its admission's: the toolchain traces, the decisions, the toolchain
   -- facts (`usageToolchain`) and the read checks' listed files take it; a failed admission, or none, gives
   -- `.error`, and each of them its fallback
@@ -556,11 +555,18 @@ def rehashedNote (root file : FilePath) : String :=
   s!"the toolchain at {root} was touched after Lake last verified it ({file} was the first such file; a hard link, \
     chmod or touch does that). Lake hashed all its files again and no byte changed, so the build goes on as usual."
 
-/-- What a user is told when the toolchain at `root` is not admitted: `why`, about its file `file`. -/
+/-- What a user is told when the toolchain at `root` is not admitted: `why`, about its file `file`. The last sentence
+fits the reason: `lean --verify-toolchain` reads the manifest's lines, so for a file on no line it passes and cannot
+help (`Lake.Usage.unlistedWhy`). -/
 def unadmittedNote (root file : FilePath) (why : String) : String :=
+  let advice :=
+    if why == Lake.Usage.unlistedWhy then
+      s!"`{root / "bin" / "lean"} --verify-toolchain` checks the files the manifest lists, so it passes here. Write \
+        the manifest again after every file of Lake is in place, or install the toolchain again."
+    else
+      s!"Run `{root / "bin" / "lean"} --verify-toolchain`; if that fails too, install the toolchain again."
   s!"the toolchain at {root} is not the one Lake verified: {file}: {why}. This build compiles every module that it \
-    would otherwise reuse, and no later build reuses its results. Run `{root / "bin" / "lean"} --verify-toolchain`; \
-    if that fails too, install the toolchain again."
+    would otherwise reuse, and no later build reuses its results. {advice}"
 
 def mkBuildContext
   (ws : Workspace) (plants : Lake.Usage.Plants) (cfg : BuildConfig) (jobs : JobQueue)

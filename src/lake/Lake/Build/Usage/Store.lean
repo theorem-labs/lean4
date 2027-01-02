@@ -130,6 +130,65 @@ public def Admission.ofStart (start : Except (FilePath × String) Lean.Toolchain
     pin.manifest.paths.foldl (init := {}) fun m p =>
       if p.endsWith ".qcontrib" then (pin.manifest.exact? p).elim m (m.insert · p) else m
 
+/-- Whether the toolchain's manifest leaves out a file or directory named `name` under `lib` by rule: a record of the
+toolchain's own build, which no install has (`LIB_EXCLUDED` of script/usage/compiler-digest.py). -/
+def buildOnlyName (name : String) : Bool :=
+  name == "temp" || #[".export", ".hash", ".trace", ".rsp", ".filelist", ".usage"].any (name.endsWith ·)
+
+/-- A file under the directory `dir` of the toolchain at `root` that its manifest `m` does not list, or `none`. In `dir`
+itself only the names that `take` accepts count; under its directories, all. A directory that is not there has none, so
+a toolchain without `lake` is not refused for that. -/
+partial def unlistedUnder? (root : FilePath) (m : Lean.Toolchain.Manifest) (dir : String)
+    (take : String → Bool := fun _ => true) : IO (Option String) := do
+  let entries ← try (root / dir).readDir catch
+    | .noFileOrDirectory .. => return none
+    | e => throw e
+  for entry in entries do
+    let name := entry.fileName
+    if buildOnlyName name || !take name then continue
+    let rel := s!"{dir}/{name}"
+    if (m.exact? rel).isSome then continue
+    unless (← entry.path.metadata).type == .dir do return some rel
+    if let some found ← unlistedUnder? root m rel then return some found
+  return none
+
+/--
+A file of the toolchain's Lake that its manifest `m` does not list, or `none`: the programs `lake` and
+`lake-launch`, the libraries `libLake*` in `lib`, where the loader looks for them first, and in `lib/lean`, and the
+files of Lake's modules. `compilerDigest` leaves these files out, so it is no evidence that the manifest lists them all,
+as it is for the compiler's own.
+-/
+def unlistedLakeFile? (root : FilePath) (m : Lean.Toolchain.Manifest) : IO (Option String) := do
+  let library (name : String) :=
+    name == "Lake" || name.startsWith "Lake." || name.startsWith "LakeMain." || name.startsWith "libLake"
+  let program (name : String) := #["lake", "lake-launch"].contains (name.dropSuffix ".exe").copy
+  if let some found ← unlistedUnder? root m "bin" program then return some found
+  if let some found ← unlistedUnder? root m "lib" (·.startsWith "libLake") then return some found
+  unlistedUnder? root m "lib/lean" library
+
+/--
+Why a toolchain is not admitted when its manifest leaves a file of Lake out (`admitToolchain`). It is its own reason
+because `lean --verify-toolchain` cannot find this fault: that command checks the files the manifest lists, and this
+file is on no line, so it passes. What a user is told says so (`Lake.unadmittedNote`).
+-/
+public def unlistedWhy : String := "the toolchain's manifest does not list it"
+
+/--
+Admits the toolchain at `root` for a build, a `lake decide` or a `lake cache usage-record`: `Lean.Toolchain.admitPinned`
+checks each file that the manifest lists, and then the manifest must list each file of Lake (`unlistedLakeFile?`). A
+Lake file that no line of the manifest binds could change with nothing to tell, so such an installation is refused, as
+one with a changed file is. The error names the file, with why.
+-/
+public def admitToolchain (root fallback : FilePath) : BaseIO (Except (FilePath × String) Lean.Toolchain.Pin) := do
+  match ← (Lean.Toolchain.admitPinned root fallback outputProc).toBaseIO with
+  | .error e => return .error (root, toString e)
+  | .ok (.error e) => return .error e
+  | .ok (.ok pin) =>
+    match ← (unlistedLakeFile? root pin.manifest).toBaseIO with
+    | .ok none => return .ok pin
+    | .ok (some rel) => return .error (root / rel, unlistedWhy)
+    | .error e => return .error (root, s!"its Lake files could not be listed: {e}")
+
 /-- What one check of a toolchain closure module covered (`checkClosure`): the module, the admitted root, its record's
 path, the record its `importArts` entry names and the parts it names. -/
 public structure BoundRecord where
