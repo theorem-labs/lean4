@@ -16,8 +16,11 @@ style of `../cacheTransfer/server.py`:
   object has generation G (0: the object does not exist), and one with
   `x-goog-if-metageneration-match: M` only if it has metageneration M;
   otherwise the answer is 412 and nothing changes.
-- A `PUT` with `x-goog-copy-source: <bucket>/<name>` copies that object (a
-  rewrite onto itself gives the object a new generation and keeps its bytes).
+- A `PUT` with `x-goog-copy-source: <bucket>/<name>` copies that object into a
+  new generation. A copy of an object onto itself is a metadata update, as in
+  Cloud Storage: it needs `x-goog-metadata-directive: REPLACE` (else 400), and
+  keeps the object's bytes, generation and write time, and raises its
+  metageneration.
 - `GET /<bucket>?prefix=P&marker=M` lists the objects whose names start with P
   and sort after M, as `ListBucketResult` XML with each object's `Key`,
   `Generation`, `MetaGeneration`, `Size` and `LastModified`, at most 1000 (the
@@ -283,6 +286,17 @@ class Handler(BaseHTTPRequestHandler):
             exists = os.path.isfile(file)
             if not self.preconditions(path, exists):
                 self.respond(412, b"<Error><Code>PreconditionFailed</Code></Error>")
+                return
+            if source is not None and source == path:
+                if self.headers.get("x-goog-metadata-directive") != "REPLACE":
+                    self.respond(400, b"<Error><Code>InvalidArgument</Code></Error>")
+                    return
+                if not exists:
+                    self.respond(404, b"<Error><Code>NoSuchKey</Code></Error>")
+                    return
+                meta(path)[1] += 1
+                headers = self.headers_of(path)
+                self.respond(200, b"<CopyObjectResult/>", headers)
                 return
             if source is not None:
                 try:

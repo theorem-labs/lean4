@@ -753,9 +753,11 @@ def objectSource (url : String) : String :=
 
 /--
 Rewrites each blob of `names` that a collection marked as referenced by nothing (`marked`, the names below
-`gc/unreferenced/`) onto itself, a new generation, so that the collection's deletion, whose precondition is the
-generation it listed, keeps it: what a writer does to each blob it reuses before it writes the index or manifest that
-names it (`Lake.Usage.collect`). A blob a collection deleted already is an error naming it.
+`gc/unreferenced/`) onto itself (`rewriteRemoteObject`), which raises its metageneration and keeps its generation, so
+that a collection keeps it: one that lists it after the rewrite finds another metageneration than its mark holds and
+starts the mark's time again, and one that listed it before finds its deletion's precondition, the generation and
+metageneration it listed, failing. This is what a writer does to each blob it reuses before it writes the index or
+manifest that names it (`Lake.Usage.collect`). A blob a collection deleted already is an error naming it.
 -/
 public def SharedStore.refresh (s : SharedStore) (names : Array Sha256) (marked : Std.HashSet String) :
     IO (Except String Unit) := do

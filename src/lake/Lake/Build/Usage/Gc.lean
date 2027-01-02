@@ -19,11 +19,14 @@ import Std.Data.HashMap
 A blob is referenced when an index (`idx/`) names it as an entry, when an entry an index names names it, or when a
 manifest (`manifests/`) younger than 30 days names it. A collection (`collect`) first lists `cas/`, then reads every
 index and manifest. It marks each blob nothing references (`gc/unreferenced/<sha256>`, `Mark`) with the time it first saw
-it so and the generation it had then, removes the mark of a blob referenced again or rewritten since, and deletes a
-blob only when its mark is older than the limit (7 days), and only if the blob still has the generation and
-metageneration it listed. So a blob that loses its last reference stays at least the limit, whatever its age, and a
-writer that reuses a marked blob rewrites it first (`SharedStore.refresh`, `Store.putBytes`), which the deletion's
-precondition then sees. It also deletes each manifest older than 30 days.
+it so and the generation and metageneration it had then, removes the mark of a blob referenced again, starts the time
+again for a blob that has another generation or metageneration since, and deletes a blob only when its mark is older than
+the limit (7 days), and only if the blob still has the generation and metageneration it listed. So a blob that loses its
+last reference stays at least the limit, whatever its age, and a writer that reuses a marked blob refreshes it first
+(`SharedStore.refresh`, `Store.putBytes`), which changes one of those two numbers: a refresh before the listing starts
+the mark's time again, and one after it fails the deletion's precondition. The mark holds both numbers because Cloud
+Storage keeps the generation of an object that is copied onto itself, the shared refresh: such a copy must replace the
+object's metadata, which raises the metageneration alone. It also deletes each manifest older than 30 days.
 
 The shared backend is a Cloud Storage bucket: the listing is its XML API's, from the usage endpoint's origin and bucket
 (`<origin>/<bucket>[/<prefix>]`, the path-style URL Lake's services use). The local backend keeps its marks in the
@@ -48,19 +51,34 @@ public structure Listed where
   size : Nat
   written : Int
 
-/-- The mark of a blob nothing references (`gc/unreferenced/<sha256>`): when a collection first saw it so, in seconds
-since the epoch, and the generation it had then. -/
+/--
+The mark of a blob nothing references (`gc/unreferenced/<sha256>`): when a collection first saw it so, in seconds since
+the epoch, and the generation and metageneration the blob had then (`Listed`). A blob that has another of either since
+was refreshed by a writer that reuses it, so its time starts again. A mark of version 1 held the generation alone, which
+a shared refresh does not change: it counts as none, so the blob is marked again, which only delays its deletion.
+-/
 public structure Mark where
   first : Int
   generation : String
+  metageneration : String
+
+/-- The mark of the listed blob `l`, first seen so at `now`. -/
+def Mark.ofListed (now : Int) (l : Listed) : Mark :=
+  {first := now, generation := l.generation, metageneration := l.metageneration}
+
+/-- Whether the blob `l` is as it was when it was marked: the same generation and the same metageneration. -/
+def Mark.holds (m : Mark) (l : Listed) : Bool :=
+  m.generation == l.generation && m.metageneration == l.metageneration
 
 def Mark.toJson (m : Mark) : Json :=
-  Json.mkObj [("v", Lean.toJson 1), ("first", Lean.toJson m.first), ("generation", Lean.toJson m.generation)]
+  Json.mkObj [("v", Lean.toJson 2), ("first", Lean.toJson m.first), ("generation", Lean.toJson m.generation),
+    ("metageneration", Lean.toJson m.metageneration)]
 
 def Mark.fromJson? (j : Json) : Except String Mark := do
-  checkVersion "mark" j 1
-  exactKeys "mark" j #["first", "generation", "v"]
-  return {first := ← j.getObjValAs? Int "first", generation := ← j.getObjValAs? String "generation"}
+  checkVersion "mark" j 2
+  exactKeys "mark" j #["first", "generation", "metageneration", "v"]
+  return {first := ← j.getObjValAs? Int "first", generation := ← j.getObjValAs? String "generation",
+          metageneration := ← j.getObjValAs? String "metageneration"}
 
 /-- What a collection lists, reads and changes of one backend of a store. -/
 public structure Backend where
@@ -256,11 +274,16 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
     | .ok l => pure l
     | .error e => return ← fail s!"gc/unreferenced/: {e}"
   let mut marks : Std.HashMap String Mark := {}
+  -- the marks that cannot be read, those of version 1 among them
+  let mut unreadable : Std.HashSet String := {}
   for (l, read) in (← mapBounded markList (fun l => do return (l, ← b.read s!"gc/unreferenced/{l.name}"))) do
     -- a mark that cannot be read counts as none: the blob is marked again, which only delays its deletion
-    let .ok (some bytes) := read | continue
-    if let .ok m := (String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse >>= Mark.fromJson? then
-      marks := marks.insert l.name m
+    let m? : Option Mark := match read with
+      | .ok (some bytes) => ((String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse >>= Mark.fromJson?).toOption
+      | _ => none
+    match m? with
+    | some m => marks := marks.insert l.name m
+    | none => unreadable := unreadable.insert l.name
   if let some hold := hold? then
     IO.FS.writeFile (hold.toString ++ ".waiting") ""
     let deadline := (← IO.monoMsNow) + 600000
@@ -278,13 +301,17 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
       continue
     match mark? with
     | none =>
-      if let .error e ← b.putMark blob.name {first := now, generation := blob.generation} then return ← fail e
+      -- a mark that is there and cannot be read is replaced, since `putMark` leaves a mark that is there as it is
+      if unreadable.contains blob.name then
+        if let .error e ← b.removeMark blob.name then return ← fail e
+        r := {r with unmarked := r.unmarked + 1}
+      if let .error e ← b.putMark blob.name (Mark.ofListed now blob) then return ← fail e
       r := {r with marked := r.marked + 1}
     | some m =>
-      if m.generation != blob.generation then
-        -- rewritten since it was marked: a writer reused it, so its time starts again
+      if !m.holds blob then
+        -- refreshed since it was marked, or rewritten: a writer reused it, so its time starts again
         if let .error e ← b.removeMark blob.name then return ← fail e
-        if let .error e ← b.putMark blob.name {first := now, generation := blob.generation} then return ← fail e
+        if let .error e ← b.putMark blob.name (Mark.ofListed now blob) then return ← fail e
         r := {r with unmarked := r.unmarked + 1, marked := r.marked + 1}
       else if now - m.first > unreferencedFor then
         match ← b.delete s!"cas/{blob.name}" blob with
@@ -294,9 +321,9 @@ public def collect (b : Backend) (now unreferencedFor : Int) (hold? : Option Fil
         | .ok false => r := {r with kept := r.kept + 1}
         | .error e => return ← fail e
   let listedNames : Std.HashSet String := cas.foldl (·.insert ·.name) {}
-  for (name, _) in marks do
-    unless listedNames.contains name do
-      if let .error e ← b.removeMark name then return ← fail e
+  for l in markList do
+    unless listedNames.contains l.name do
+      if let .error e ← b.removeMark l.name then return ← fail e
   for m in old do
     match ← b.delete s!"manifests/{m.name}" m with
     | .ok true => r := {r with manifestsDeleted := r.manifestsDeleted + 1}

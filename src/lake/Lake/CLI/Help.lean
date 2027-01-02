@@ -1341,14 +1341,16 @@ A blob is referenced when an index (`idx/`) names it as an entry, when such
 an entry names it, or when a manifest (`manifests/`) younger than 30 days names
 it. The collection lists `cas/`, reads every index and manifest, and marks each
 blob nothing references (`gc/unreferenced/<sha256>`) with the time it first
-saw it so. It deletes a blob only once its mark is older than
+saw it so and the blob's generation and metageneration (in a local store, its
+inode and modification time). It deletes a blob only once its mark is older than
 `--unreferenced-for` (default 7d), and only if the blob is still the one it
-listed (its generation and metageneration; in a local store, its inode and
-modification time): a writer of this Lake that reuses a marked blob rewrites it
-first. A writer of an older Lake, version-2 writers before this collection
-included, does not: stop every such writer before collecting. It
-removes the mark of a blob that is referenced again or rewritten, and deletes
-each manifest older than 30 days. An index, manifest or entry it cannot read
+listed: a writer of this Lake that reuses a marked blob refreshes it first,
+which changes one of the two numbers, so the mark's time starts again or the
+deletion fails. A writer of an older Lake, version-2 writers before this
+collection included, does not: stop every such writer before collecting. A mark
+that holds the generation alone, as an older Lake wrote it, counts as none. It
+removes the mark of a blob that is referenced again, and deletes each manifest
+older than 30 days. An index, manifest or entry it cannot read
 stops it before it deletes anything: the error names the file, and the one
 index or manifest to remove to go on without it.
 

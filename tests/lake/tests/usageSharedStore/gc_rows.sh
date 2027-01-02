@@ -13,6 +13,10 @@
 #   day 40, 48  during a collection held between its reads and its changes (`--hold`), a writer reuses an evicted
 #               entry's marked blobs and a blob gets a metadata-only update: both are kept by the deletion's
 #               preconditions, and the writer's next keep restores every part;
+#   day 50-66   a blob marked 8 days before is refreshed by a writer before the collection lists it, while no index names
+#               it yet (the writer's comes after the listing): it stays and its mark's time starts again; a mark of
+#               version 1, which holds the generation alone, counts as none: the blob is marked again, and goes 8 days
+#               after that;
 #   and a collection that lists no blob prints `UNKNOWN`.
 # Then, on a store of its own of each kind (`gcold`), the entries of an older version (`gc_old_rows`).
 
@@ -204,6 +208,43 @@ $(present "$B_olean" && echo yes || echo no)"; fi
   esac
   if usage_kept "$work/gc-keep-$kind.dec" Demo.A; then ok "gc $kind reuse: the writer's next keep restores every part"
   else fail "gc $kind reuse: A is not kept after the collection"; fi
+
+  # Day 50: W and Y are marked. Day 58, before the collection: a writer that reuses W refreshes it, as Lake does (shared:
+  # a copy onto itself, which Cloud Storage answers with the same generation and a higher metageneration; local: a new
+  # file under its name), and the index that will name W is not up until after the collection has listed `idx/`, so here
+  # none names it. Y's mark is put back as an older Lake wrote it (version 1: the generation alone).
+  local w y gen
+  mark_field() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' \
+    "$root/gc/unreferenced/$1" "$2" 2> /dev/null; }
+  w=$(plant "gc $kind: refreshed W")
+  y=$(plant "gc $kind: version-1 mark Y")
+  gc day50 50 || fail "gc $kind day 50: $(out day50)"
+  marked "$w" && marked "$y" || fail "gc $kind day 50: W or Y is not marked: $(out day50)"
+  case $kind in
+    shared)
+      code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT --data-binary '' -H "Authorization: Bearer writer-token" \
+        -H 'Content-Type: application/octet-stream' -H "x-goog-copy-source: gc-usage/usage/v1/cas/$w" \
+        -H 'x-goog-metadata-directive: REPLACE' "$gcurl/cas/$w")
+      [ "$code" = 200 ] || fail "gc shared refresh: the copy of W onto itself got HTTP $code" ;;
+    local)
+      cp "$root/cas/$w" "$work/gc-w" && mv "$work/gc-w" "$root/cas/$w" ;;
+  esac
+  gen=$(mark_field "$y" generation)
+  [ -n "$gen" ] || fail "gc $kind version 1: UNKNOWN: Y's mark names no generation"
+  printf '{"first":%d,"generation":"%s","v":1}' $((T + 50 * day)) "$gen" > "$root/gc/unreferenced/$y"
+  gc day58 58 || fail "gc $kind day 58: $(out day58)"
+  if present "$w" && [ "$(mark_field "$w" first)" = $((T + 58 * day)) ]; then
+    ok "gc $kind refresh: a blob refreshed before the collection listed it stays, and its mark's time starts again"
+  else fail "gc $kind refresh: W, refreshed 8 days after its mark, before the collection: present \
+$(present "$w" && echo yes || echo no), mark $(cat "$root/gc/unreferenced/$w" 2>&1): $(out day58)"; fi
+  if present "$y" && [ "$(mark_field "$y" v)" = 2 ] && [ "$(mark_field "$y" first)" = $((T + 58 * day)) ]; then
+    ok "gc $kind version 1: a mark that holds the generation alone counts as none, and is marked again"
+  else fail "gc $kind version 1: Y, with a mark of version 1 from 8 days before: present \
+$(present "$y" && echo yes || echo no), mark $(cat "$root/gc/unreferenced/$y" 2>&1): $(out day58)"; fi
+  gc day66 66 || fail "gc $kind day 66: $(out day66)"
+  if ! present "$w" && ! present "$y"; then ok "gc $kind refresh, version 1: 8 days after their new marks, W and Y go"
+  else fail "gc $kind refresh, version 1: on day 66 W present $(present "$w" && echo yes || echo no), Y present \
+$(present "$y" && echo yes || echo no): $(out day66)"; fi
 }
 
 # An index can list an entry of an older version: no build of this Lake uses it, and what it names stays (R5). A store
