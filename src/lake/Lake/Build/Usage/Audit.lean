@@ -358,6 +358,9 @@ def partOf (parts : Array (String × Option Sha256)) (p : String) : Option Sha25
 public def partsDiffering (among : Array String) (a b : Array (String × Option Sha256)) : Array String :=
   among.filter fun p => partOf a p != partOf b p
 
+/-- What is said of the modules whose difference is unconfirmed. -/
+public def differenceLeft : String := "difference found, not confirmed"
+
 /-- What an audit found for one kept module (`CleanModule`). -/
 public inductive CleanOutcome where
   /-- Its clean compile made what the cutoff build kept. -/
@@ -366,6 +369,10 @@ public inductive CleanOutcome where
   | notComparable (why : String)
   /-- Its clean compile differs on `parts`; no fresh compiles were given to confirm it. -/
   | needsConfirmation (parts : Array String)
+  /-- Its clean compile differs on `parts`, and the two more fresh compiles that would confirm or clear the difference
+  could not be had, or are of another identity, as `why` says (`differenceLeft`): the keep is neither confirmed nor
+  cleared, so the audit does not pass, and it disables nothing. -/
+  | unconfirmed (parts : Array String) (why : String)
   /-- Two more fresh compiles agree with each other and differ from the kept outputs on `parts`, where the clean compile
   differs from them too (`confirmAgainstFirst`): a wrong keep. Fresh compiles differ from each other on `unstable`, which
   hides none of `parts`. -/
@@ -424,7 +431,8 @@ public def confirmAgainstFirst (parts agreed between first : Array String) : Arr
   (wrong, if gave.isEmpty then between else parts.filter fun q => between.contains q || gave.contains q)
 
 /--
-The outcome of a kept module whose clean compile differs on `differs`, given two more fresh compiles of it. Only the
+The outcome of a kept module whose clean compile differs on `differs`, given two more fresh compiles of it. Fresh
+compiles of another identity than the keep's say nothing of it: the difference stays unconfirmed. Only the
 parts of `among` that a fresh compile made (a digest, not `none` and not left out) are compared: a part that the fresh
 path does not make (in Lake mode, the code-generation outputs of a module that postpones code generation, its IR record
 `ir.qcontrib` included, which its code-generation job writes, not its compile) can be neither confirmed nor cleared, so
@@ -436,7 +444,7 @@ outputs hold it is a result that a fresh compile gives, and the module is nondet
 public def confirmMismatch (kept : CompileParts) (differs : Array String) (f1 f2 : CompileParts) (among : Array String) :
     CleanOutcome :=
   if f1.identity != kept.identity || f2.identity != kept.identity then
-    .notComparable "a fresh compile is of another identity"
+    .unconfirmed differs "a fresh compile is of another identity"
   else
     let made := among.filter fun p => (partOf f1.parts p).isSome || (partOf f2.parts p).isSome
     if !differs.any made.contains then
@@ -466,7 +474,8 @@ public def judgeIngested (kept f1 f2 : Array (String × Option Sha256)) : CleanO
 /--
 The clean audit's comparison: each kept module (`kept`, with the name of the manifest that says so) against
 its clean compile (`clean`), over the parts `among`; each mismatch against two more fresh compiles (`confirm`, which
-gives `.error why` when they cannot be had for the module), or, without `confirm`, left for confirmation.
+gives `.error why` when they cannot be had for the module: the difference stays unconfirmed), or, without `confirm`,
+left for confirmation.
 -/
 public def auditKept (kept : Array (String × Name × CompileParts)) (clean : Name → IO (Option CompileParts))
     (confirm? : Option (Name → IO (Except String (CompileParts × CompileParts)))) (among : Array String) :
@@ -481,17 +490,19 @@ public def auditKept (kept : Array (String × Name × CompileParts)) (clean : Na
           | some confirm =>
             match ← confirm module with
             | .ok (f1, f2) => pure (confirmMismatch k differs f1 f2 among)
-            | .error why => pure (.notComparable s!"its fresh compiles: {why}")
+            | .error why => pure (.unconfirmed differs s!"its fresh compiles: {why}")
     return {module, source, outcome}
 
-/-- An audit's counts: kept modules, those compared (identity equal), not comparable, confirmed mismatches and
-nondeterministic modules, and those left for confirmation. -/
+/-- An audit's counts: kept modules, those compared (with a result: the same, confirmed, nondeterministic or left for
+confirmation), not comparable, confirmed mismatches, nondeterministic modules, those whose difference is unconfirmed,
+and those left for confirmation. -/
 public structure CleanCounts where
   kept : Nat
   compared : Nat
   notComparable : Nat
   differ : Nat
   nondeterministic : Nat
+  unconfirmed : Nat := 0
   confirm : Array Name
 
 public def CleanCounts.of (ms : Array CleanModule) : CleanCounts :=
@@ -502,6 +513,7 @@ public def CleanCounts.of (ms : Array CleanModule) : CleanCounts :=
     | .same => {c with compared := c.compared + 1}
     | .notComparable _ => {c with notComparable := c.notComparable + 1}
     | .needsConfirmation _ => {c with compared := c.compared + 1, confirm := c.confirm.push m.module}
+    | .unconfirmed .. => {c with unconfirmed := c.unconfirmed + 1}
     | .confirmed .. => {c with compared := c.compared + 1, differ := c.differ + 1}
     | .nondeterministic _ => {c with compared := c.compared + 1, nondeterministic := c.nondeterministic + 1}
 
@@ -511,9 +523,11 @@ public def unstableSuffix (unstable : Array String) : String :=
 
 /-- The lines an audit prints: one per kept module that is not the same (`usage audit: differs: <Module>: <parts>
 (confirmed)`, followed by `; nondeterministic: <parts>` when its fresh compiles differ from each other on other parts,
-`nondeterministic: <Module>: <parts>`, `not comparable: <Module>: <why>`, `needs confirmation: <Module>`), then `usage
-audit: <N> kept modules recompiled, <D> differ`, or `UNKNOWN` when it compared nothing. The JSON (`CleanCounts.json`)
-names the manifest each module came from. -/
+`nondeterministic: <Module>: <parts>`, `difference found, not confirmed: <Module>: <parts>; <why>`, `not comparable:
+<Module>: <why>`, `needs confirmation: <Module>`), then `usage audit: <N> kept modules recompiled, <D> differ`, or
+`UNKNOWN` when it compared nothing. With no confirmed difference, a module not comparable or whose difference is
+unconfirmed adds `usage audit: UNKNOWN: <X> not comparable, <U> difference found, not confirmed`: the audit does not
+pass. The JSON (`CleanCounts.json`) names the manifest each module came from. -/
 public def CleanCounts.lines (c : CleanCounts) (ms : Array CleanModule) : Array String := Id.run do
   let mut out := #[]
   for m in ms do
@@ -521,38 +535,48 @@ public def CleanCounts.lines (c : CleanCounts) (ms : Array CleanModule) : Array 
     | .same => pure ()
     | .notComparable why => out := out.push s!"usage audit: not comparable: {m.module}: {why}"
     | .needsConfirmation _ => out := out.push s!"usage audit: needs confirmation: {m.module}"
+    | .unconfirmed ps why =>
+      out := out.push s!"usage audit: {differenceLeft}: {m.module}: {", ".intercalate ps.toList}; {why}"
     | .confirmed ps us =>
       out := out.push s!"usage audit: differs: {m.module}: {", ".intercalate ps.toList} (confirmed){unstableSuffix us}"
     | .nondeterministic ps => out := out.push s!"usage audit: nondeterministic: {m.module}: {", ".intercalate ps.toList}"
+  let left := if c.unconfirmed == 0 then "" else s!", {c.unconfirmed} {differenceLeft}"
   if c.compared == 0 then
     out := out.push s!"usage audit: UNKNOWN: no kept module could be compared ({c.kept} kept, {c.notComparable} not \
-      comparable)"
+      comparable{left})"
   else
     out := out.push s!"usage audit: {c.compared} kept modules recompiled, {c.differ} differ"
+    if c.differ == 0 && (c.notComparable > 0 || c.unconfirmed > 0) then
+      out := out.push s!"usage audit: UNKNOWN: {c.notComparable} not comparable, {c.unconfirmed} {differenceLeft}"
   return out
 
 /-- The audit as one JSON object (`--json`). A confirmed module whose fresh compiles differ from each other on other
-parts names them as `unstable`. -/
+parts names them as `unstable`; an unconfirmed one has the parts its clean compile differs on and why, as the sampled
+audit's `unconfirmed` has them. -/
 public def CleanCounts.json (c : CleanCounts) (ms : Array CleanModule) : Json :=
   let outcomeJson (o : CleanOutcome) : String × Json × Array String := match o with
     | .same => ("same", .null, #[])
     | .notComparable why => ("notComparable", .str why, #[])
     | .needsConfirmation ps => ("needsConfirmation", Lean.toJson ps, #[])
+    | .unconfirmed ps why => ("unconfirmed", Json.mkObj [("parts", Lean.toJson ps), ("why", .str why)], #[])
     | .confirmed ps us => ("confirmed", Lean.toJson ps, us)
     | .nondeterministic ps => ("nondeterministic", Lean.toJson ps, #[])
   Json.mkObj [("kept", Lean.toJson c.kept), ("compared", Lean.toJson c.compared),
     ("notComparable", Lean.toJson c.notComparable), ("differ", Lean.toJson c.differ),
-    ("nondeterministic", Lean.toJson c.nondeterministic), ("confirm", Lean.toJson (c.confirm.map (·.toString))),
+    ("nondeterministic", Lean.toJson c.nondeterministic), ("unconfirmed", Lean.toJson c.unconfirmed),
+    ("confirm", Lean.toJson (c.confirm.map (·.toString))),
     ("modules", Lean.toJson <| ms.map fun m =>
       let (o, detail, unstable) := outcomeJson m.outcome
       Json.mkObj <| [("module", Json.str m.module.toString), ("source", Json.str m.source), ("outcome", Json.str o),
         ("detail", detail)] ++ (if unstable.isEmpty then [] else [("unstable", Lean.toJson unstable)]))]
 
-/-- The exit code of an audit: 2 when it compared nothing, 1 on a confirmed mismatch, 3 when mismatches wait for
-confirmation, 6 when a module is nondeterministic (its keep is neither confirmed nor cleared, so the audit does not
-pass), else 0. -/
+/-- The exit code of an audit: 1 on a confirmed mismatch; 2 (`UNKNOWN`) when it compared nothing; 3 when mismatches
+wait for confirmation; 2 when a module is not comparable or its difference is unconfirmed (the audit compared less than
+every kept module, and its record's verdict is `unknown`, `auditVerdict`); 6 when a module is nondeterministic (its keep
+is neither confirmed nor cleared, so the audit does not pass); else 0. -/
 public def CleanCounts.exitCode (c : CleanCounts) : UInt32 :=
-  if c.compared == 0 then 2 else if c.differ > 0 then 1 else if !c.confirm.isEmpty then 3
+  if c.differ > 0 then 1 else if c.compared == 0 then 2 else if !c.confirm.isEmpty then 3
+  else if c.notComparable > 0 || c.unconfirmed > 0 then 2
   else if c.nondeterministic > 0 then 6 else 0
 
 /-- The reason a disable gives for the confirmed mismatches of `ms`, found by `what` (an audit of a commit, or an
@@ -1262,10 +1286,13 @@ One fresh compile of the bound module on the build service: the request `service
 its result, by the digests in the answer (nothing is downloaded), and the action that ran. It runs again when a worker
 refuses the runtime of the keep (exit code 78) or has another compiler (`RemoteExec.RunResult.otherCompiler`),
 `runtimeProbeAttempts` times in all, and takes no other runtime or compiler. An answer from the service's cache is no
-fresh compile. `yield?` is asked every 100 ms.
+fresh compile. `yield?` is asked every 100 ms. With `log?` (`LAKE_REMOTE_EXEC_LOG`), each run writes its own line of
+kind `lean` for the module there, as a build's compile does (`RemoteOutcome.ofRun`: `executed` or `cached`; a run that
+gives no result writes its error): the clean audit's confirming compiles (`confirmOnService`) show there that they ran.
+A line that cannot be written leaves no result.
 -/
-def BoundPick.send (b : BoundPick) (service : ServiceCompile) (sent : SentFiles) (yield? : BaseIO Bool) :
-    IO (Except SampleOutcome (CompileResult × String)) := do
+def BoundPick.send (b : BoundPick) (service : ServiceCompile) (sent : SentFiles) (yield? : BaseIO Bool)
+    (log? : Option FilePath := none) : IO (Except SampleOutcome (CompileResult × String)) := do
   let nc (why : String) : Except SampleOutcome (CompileResult × String) := .error (.notComparable why)
   let digests : Std.HashMap String RemoteExec.Digest := .ofList sent.toList
   let demanded (i : Json) : Json :=
@@ -1273,7 +1300,15 @@ def BoundPick.send (b : BoundPick) (service : ServiceCompile) (sent : SentFiles)
     | some d => i.setObjVal! "expectedDigest" (Lean.toJson d)
     | none => i
   let params := service.params.setObjVal! "inputs" (.arr ((requestInputs service).map demanded))
+  let target := b.plan.module.toString
   for _ in [0:runtimeProbeAttempts] do
+    let start ← RemoteLogStart.now
+    -- the run's line, or why it could not be written
+    let logged (o : RemoteOutcome) : IO (Option String) := do
+      let some path := log? | return none
+      match ← (appendRemoteLog path "lean" target start o).toBaseIO with
+      | .ok () => return none
+      | .error e => return some (remoteLineAppendFailure target e)
     let run ← BaseIO.asTask (prio := .dedicated) (RemoteExec.execute service.client params)
     while !(← IO.hasFinished run) do
       if ← yield? then return .error (.interrupted "a build of the workspace started, so the audit stopped")
@@ -1281,9 +1316,12 @@ def BoundPick.send (b : BoundPick) (service : ServiceCompile) (sent : SentFiles)
     let r ← match run.get with
       | .ok r => pure r
       | .error e =>
+        if let some why ← logged (RemoteOutcome.ofError e) then return nc why
         if e.message.startsWith "staged input " then
           return .error (.stale s!"the client refused to send other bytes than those checked: {e.message}")
         return nc s!"the build service gave no result of its compile: {e.codeText}: {e.message}"
+    let outputs := service.outputs.filterMap fun (ext, rel) => (r.outputs.find? (·.rel == rel)).map (ext, ·.digest)
+    if let some why ← logged (RemoteOutcome.ofRun r outputs) then return nc why
     if r.exitCode == 78 || r.otherCompiler then continue
     if r.cached then return nc "the build service answered its compile from its cache, so nothing ran"
     let printed : LeanStreams :=
@@ -1330,9 +1368,10 @@ def BoundPick.onCopies (b : BoundPick) (store : Store) (dir : FilePath) (yield? 
 The fresh compiles of a keep of the build service, each the request that a build would send from the workspace
 (`BoundPick.send`): that is the module's own place there, since the client copies every input under fixed names. A request from
 copies would be another action: a copy has no executable bit, and holds no `needs` file that the compile was not seen to
-read. The three must be one action, so a changed executable bit leaves the difference unconfirmed.
+read. The three must be one action, so a changed executable bit leaves the difference unconfirmed. With `log?`, each
+compile writes its line of `LAKE_REMOTE_EXEC_LOG` (`BoundPick.send`).
 -/
-def BoundPick.onService (b : BoundPick) (store : Store) (yield? : BaseIO Bool) :
+def BoundPick.onService (b : BoundPick) (store : Store) (yield? : BaseIO Bool) (log? : Option FilePath := none) :
     IO (Except SampleOutcome FreshCompiles) := do
   let nc (why : String) : Except SampleOutcome FreshCompiles := .error (.notComparable why)
   let service ← match b.plan.service? with
@@ -1351,7 +1390,7 @@ def BoundPick.onService (b : BoundPick) (store : Store) (yield? : BaseIO Bool) :
     | .error o => return .error o
   let ran ← IO.mkRef (none : Option String)
   let send : IO (Except SampleOutcome CompileResult) := do
-    let (r, action) ← match ← b.send service sent yield? with
+    let (r, action) ← match ← b.send service sent yield? log? with
       | .ok r => pure r
       | .error o => return .error o
     let first := (← ran.get).getD action
@@ -1370,6 +1409,47 @@ def BoundPick.onService (b : BoundPick) (store : Store) (yield? : BaseIO Bool) :
       holdAt b.plan.module "send"
       send
     secondLost := "the second compile gave no result", placeLost := "the third compile gave no result"}
+
+/--
+The two confirming compiles of the clean audit in Lake mode (`lake usage audit clean`) for a kept module whose keep was
+decided for the build service: `plan` is its compile under the pin of that route (`Module.sampledPlan`), and each compile
+is the request that a build would send, run past the service's cache and stored nowhere (`BoundPick.onService`); the two
+must be one action. A compile on this machine could not confirm such a keep: a service compile's identity binds the
+launcher and the runtime of its route (`CompileSpec.launcher?`), so a local one is always of another identity. The entry
+`name` of `store` is the clean build's entry of the module, of the keep's identity: its file checks say which files the
+request sends. With `log?` (`LAKE_REMOTE_EXEC_LOG`), each compile writes its own line there, `executed` or `cached`, so
+that a reader of the log sees that both ran (an answer from the service's cache confirms nothing). Gives both results,
+or why there are none.
+-/
+public def confirmOnService (store : Store) (name : EntryName) (plan : CompilePlan) (log? : Option FilePath := none) :
+    IO (Except String (CompileResult × CompileResult)) := do
+  let some spec := plan.spec? | return .error "it has no usage spec now"
+  let entry ← match ← store.readEntry name with
+    | .ok e => pure e
+    | .error _ => return .error s!"its clean entry {name} cannot be read from the store"
+  let checks ← match entry.reads with
+    | none => pure #[]
+    | some h =>
+      let bytes ← match ← store.readBlob h with
+        | .ok b => pure b
+        | .error e => return .error s!"the file checks of its clean entry {name} cannot be read: {e}"
+      match ((String.fromUTF8? bytes).elim (.error "not UTF-8") Json.parse) >>= ReadCheck.fromJsonSet? with
+      | .ok cs => pure cs
+      | .error e => return .error s!"the file checks of its clean entry {name} cannot be read: {e}"
+  let b : BoundPick := {name, entry, plan, spec, checks}
+  let said (o : SampleOutcome) : String := match o with
+    | .notComparable why | .stale why | .interrupted why => why
+    | o => s!"it ended as {o.verdict}"
+  let fresh ← match ← b.onService store (pure false) log? with
+    | .ok fresh => pure fresh
+    | .error o => return .error (said o)
+  let r1 ← match ← fresh.first with
+    | .ok r => pure r
+    | .error o => return .error (said o)
+  let r2 ← match ← fresh.second with
+    | .ok r => pure r
+    | .error o => return .error s!"{fresh.secondLost}: {said o}"
+  return .ok (r1, r2)
 
 /--
 The audit of one sampled module, bound to the build that kept it (`bindPick`). It is stale unless each input is the file
@@ -1640,9 +1720,6 @@ public def SampleCounts.exitCode (c : SampleCounts) : UInt32 :=
   | "nondeterministic" => 6
   | "messagesConfirmed" => 7
   | _ => 2
-
-/-- What is said of the modules whose difference is unconfirmed. -/
-public def differenceLeft : String := "difference found, not confirmed"
 
 /-- The summary line: `usage audit: N kept modules recompiled, D differ, S stale, X not comparable`; for a sample that is
 `UNKNOWN`, `usage audit: UNKNOWN: compared N of T kept modules (S stale, X not comparable, D differ)`. The modules that a person has to look at

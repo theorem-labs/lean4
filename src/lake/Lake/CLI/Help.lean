@@ -449,7 +449,10 @@ audit clean
            and every cache off, whose store entries give the parts each compile
            made; or --clean-manifest, an external builder's clean build (every
            manifest must be of <SHA>). A mismatch is compiled twice more (in
-           Lake mode by Lake; else the two --confirm-manifest files), and only
+           Lake mode by Lake: a keep decided for the build service there,
+           under the pin of its route, past the service's cache, each compile
+           with its own line of LAKE_REMOTE_EXEC_LOG; a keep decided here,
+           here; else the two --confirm-manifest files), and only
            the parts those compiles made are compared: when the two agree with
            each other and differ from the kept outputs, on a part where the
            clean compile differs too, it is confirmed and the cutoff is disabled
@@ -458,13 +461,21 @@ audit clean
            fresh compiles differ is named beside a confirmed mismatch
            (`; nondeterministic: <parts>`) and hides no wrong part. When they
            differ from each other and confirm nothing, or the clean compile gave
-           the kept part, the module is nondeterministic. Prints one line per
-           mismatch, nondeterministic or not comparable module, then `usage
-           audit: <N> kept modules recompiled, <D> differ`. With --audit-run,
+           the kept part, the module is nondeterministic. When the two cannot
+           be had (the route cannot be taken here, the service gives no result
+           or answers from its cache) or are of another identity, the
+           difference stays unconfirmed: `usage audit: difference found, not
+           confirmed: <module>: <parts>; <why>`, and nothing is disabled.
+           Prints one line per mismatch, nondeterministic, unconfirmed or not
+           comparable module, then `usage audit: <N> kept modules recompiled,
+           <D> differ`, and `usage audit: UNKNOWN: <X> not comparable, <U>
+           difference found, not confirmed` when some were. With --audit-run,
            each --manifest is the builder whose manifest of <SHA> the --staging
            store holds, and the audit records its result as `ctl/audits/<ID>`
-           in the --target store, once. Exits 0, 1 (confirmed, and the cutoff
-           is off now), 2 (`UNKNOWN`: nothing could be compared), 3 (mismatches
+           in the --target store, once (an unconfirmed module counts as not
+           comparable there). Exits 0, 1 (confirmed, and the cutoff
+           is off now), 2 (`UNKNOWN`: nothing could be compared, or a module is
+           not comparable or its difference unconfirmed), 3 (mismatches
            wait for --confirm-manifest: `usage audit: needs confirmation:
            <module>`), 4 (a record of the run is there), 5 (confirmed, but the
            disable was not written: the control moved, could not be read, or

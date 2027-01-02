@@ -138,8 +138,10 @@ run m5 "$work" usage audit clean --commit "$commit" --manifest "$work/cut-none.j
 
 st=$(fresh_store m6)
 run m6 "$work" usage audit clean --commit "$commit" --manifest "$work/cut.json" --clean-manifest "$work/clean-id.json" --store "$st"
-[ $rc = 0 ] && has m6 "usage audit: not comparable: B: identity 0000" && has m6 "2 kept modules recompiled, 0 differ" &&
-  ok "m6: a clean compile of another identity is not comparable" || fail "m6: exit $rc: $(cat "$work/m6.out")"
+# The audit does not pass, though nothing differs: UNKNOWN, exit 2 (before, exit 0 read as a pass).
+[ $rc = 2 ] && has m6 "usage audit: not comparable: B: identity 0000" && has m6 "2 kept modules recompiled, 0 differ" &&
+  has m6 "usage audit: UNKNOWN: 1 not comparable, 0 difference found, not confirmed" &&
+  ok "m6: a clean compile of another identity is not comparable: UNKNOWN, exit 2" || fail "m6: exit $rc: $(cat "$work/m6.out")"
 
 run m7 "$work" usage audit clean --commit 1111111111111111111111111111111111111111 --manifest "$work/cut.json" \
   --clean-manifest "$work/clean.json" --store "$(fresh_store m7)"
@@ -404,9 +406,11 @@ ingest i7 --evidence "$work/ev-tc.json" --commit "$commit" --run 77 --attempt 1
 b_v1=$(act v1entry "$st" "$(act field "$work/ev.json" modules B entry)")
 act edit "$work/ev.json" "$work/ev-v1.json" "m['modules']['B']['entry'] = '$b_v1'"
 ingest i8 --evidence "$work/ev-v1.json" --commit "$commit" --run 77 --attempt 1
-[ $rc = 0 ] && has i8 "usage audit: not comparable: B: its entry $b_v1 has version 1" &&
-  has i8 "2 kept modules recompiled, 0 differ" && [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
-  ok "i8: a version-1 entry is refused: B not comparable, nothing written" || fail "i8: exit $rc: $(cat "$work/i8.out")"
+[ $rc = 2 ] && has i8 "usage audit: not comparable: B: its entry $b_v1 has version 1" &&
+  has i8 "2 kept modules recompiled, 0 differ" && has i8 "usage audit: UNKNOWN: 1 not comparable" &&
+  [ "$(digest "$st/ctl/cutoff")" = "$before" ] &&
+  ok "i8: a version-1 entry is refused: B not comparable, UNKNOWN (exit 2), nothing written" ||
+  fail "i8: exit $rc: $(cat "$work/i8.out")"
 for bad in "--run 78 --attempt 1 --commit $commit" "--run 77 --attempt 2 --commit $commit" \
     "--run 77 --attempt 1 --commit 1111111111111111111111111111111111111111"; do
   # shellcheck disable=SC2086

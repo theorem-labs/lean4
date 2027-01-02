@@ -8,6 +8,7 @@ prelude
 public import Lake.Build.Usage.Audit
 public import Lake.Config.Workspace
 import Lake.Build.Run
+import Lake.Build.RemoteExec
 import Lake.Build.Usage.Decide
 import Lake.Build.Usage.DecisionFile
 import Lake.Build.Usage.Messages
@@ -688,13 +689,13 @@ public structure CleanLakeMode where
 /--
 The clean build of Lake mode: `lake build` in a child process in the workspace at `root`, with a store of its own whose
 control is off (every module compiles, `cutoff-disabled`), no artifact cache and no remote cache, its decisions in
-`dir`. Gives each module's compile identity from those decisions, and the store, where the build recorded each
-compile's entry: the parts the compile itself made, so that a module's code-generation outputs, which its build
-directory also holds when another module needed them, are not taken for the compile's. A tree that has a build
-directory (`buildDir`) is refused: a clean build starts from nothing. So is a decision file with a line that cannot be
-read: the module it is of would be missing from the audit.
+`dir`. Gives each module's compile identity and route (`DecisionRecord.route`) from those decisions, and the store, where
+the build recorded each compile's entry: the parts the compile itself made, so that a module's code-generation outputs,
+which its build directory also holds when another module needed them, are not taken for the compile's. A tree that has a
+build directory (`buildDir`) is refused: a clean build starts from nothing. So is a decision file with a line that cannot
+be read: the module it is of would be missing from the audit.
 -/
-def cleanBuild (lake root buildDir dir : FilePath) : IO (NameMap Sha256 × Store) := do
+def cleanBuild (lake root buildDir dir : FilePath) : IO (NameMap Sha256 × NameMap DecisionRoute × Store) := do
   if ← buildDir.pathExists then
     throw <| IO.userError s!"a clean build needs a tree without a build directory, and {buildDir} exists"
   let cache := dir / "cache"
@@ -717,15 +718,23 @@ def cleanBuild (lake root buildDir dir : FilePath) : IO (NameMap Sha256 × Store
     throw <| IO.userError s!"{decisions}: {"; ".intercalate read.unreadableText.toList}"
   let identities : NameMap Sha256 := read.builds.foldl (init := {}) fun m b =>
     b.last.foldl (init := m) fun m n l => l.record.identity.elim m (m.insert n ·)
-  return (identities, store)
+  let routes : NameMap DecisionRoute := read.builds.foldl (init := {}) fun m b =>
+    b.last.foldl (init := m) fun m n l => l.record.route.elim m (m.insert n ·)
+  return (identities, routes, store)
 
-/-- The entry of module `n` that `store` holds for the compile identity `identity`, as an audit compares it. -/
-def entryCompile? (store : Store) (n : Name) (identity : Sha256) : IO (Option CompileParts) := do
+/-- The name of the entry of module `n` that `store` holds for the compile identity `identity`. -/
+def cleanEntryName? (store : Store) (n : Name) (identity : Sha256) : IO (Option EntryName) := do
   let .ok names ← store.lookup identity | return none
   for name in names do
     if let .ok e ← store.readEntry name then
-      if e.module == n then return some (CompileParts.ofEntry e)
+      if e.module == n then return some name
   return none
+
+/-- The entry of module `n` that `store` holds for the compile identity `identity`, as an audit compares it. -/
+def entryCompile? (store : Store) (n : Name) (identity : Sha256) : IO (Option CompileParts) := do
+  let some name ← cleanEntryName? store n identity | return none
+  let .ok e ← store.readEntry name | return none
+  return some (CompileParts.ofEntry e)
 
 /-- A fresh compile (`Module.recompileInto`) as an audit compares it: the identity of the spec it used, and each of
 `among` that it made, with its SHA-256; a part it did not make is left out. -/
@@ -751,10 +760,14 @@ differs too (`confirmAgainstFirst`), is confirmed, which disables the store's cu
 store identity read before the audit, not on its generation: a confirmed wrong keep turns the cutoff off whatever else
 changed meanwhile).
 - Lake mode (`lake`): a clean build of the workspace, which must be at `SHA` (`cleanBuild`); the clean side is each
-  kept module's entry in that build's store (the parts its compile made), the fresh compiles are
-  `Module.recompileInto`, and the parts compared are `lakeAuditedParts` (the contribution record included). A module's
-  code-generation outputs are not the compile's: the clean build's entries and the fresh compiles leave them out, and
-  the code-generation job reads the contribution record, which is compared.
+  kept module's entry in that build's store (the parts its compile made), and the parts compared are
+  `lakeAuditedParts` (the contribution record included). The fresh compiles of a keep decided for the build service
+  run there, under the pin of its route (`Module.sampledPlan`, `confirmOnService`): the route of the clean build's
+  decision, whose identity is the keep's, so it binds the same launcher and runtime. Each is past the service's cache,
+  stored nowhere, and writes its own line of `LAKE_REMOTE_EXEC_LOG`. A route that this audit cannot take
+  (`Module.routePin`) is named, and the difference stays unconfirmed. A keep decided on this machine is compiled again
+  here (`Module.recompileInto`). A module's code-generation outputs are not the compile's: the clean build's entries
+  and the fresh compiles leave them out, and the code-generation job reads the contribution record, which is compared.
 - Manifest mode (`--clean-manifest FILE`, an external builder's clean build, same format): the fresh compiles are
   `--confirm-manifest A --confirm-manifest B`; without them, each mismatch prints `usage audit: needs confirmation:` and
   the command exits 3. The parts compared are `auditedParts`. Every manifest must be of `SHA`.
@@ -762,11 +775,13 @@ Each `M` is a manifest file or a shared store's manifest URL; with `--audit-run 
 `M` is the builder whose manifest of `SHA` the staging store holds, and the audit writes its record `ctl/audits/ID` in
 the target store (`AuditRecord`, created once). The parts on which the two fresh compiles agree decide first
 (`confirmMismatch`): a part on which they differ from each other is named beside a confirmed mismatch and hides no wrong
-part. Exits: 0 nothing confirmed and nothing nondeterministic; 1 confirmed, and the cutoff is off now; 2 `UNKNOWN`,
-nothing compared; 3 mismatches wait for confirmation; 4 a record of the run is there already; 5 confirmed, but the
-disable was not written (the control moved, could not be read, or the store refused); 6 nothing confirmed and a module
-nondeterministic (its keep neither confirmed nor cleared, so the audit does not pass), or with `--audit-run`, nothing
-confirmed but no record written (`usage audit: no record: <why>`).
+part. A difference that the fresh compiles cannot confirm or clear stays unconfirmed (`usage audit: difference found,
+not confirmed: <Module>: <parts>; <why>`), and disables nothing. Exits: 0 every kept module compared, nothing confirmed
+and nothing nondeterministic; 1 confirmed, and the cutoff is off now; 2 `UNKNOWN`: nothing compared, or a module not
+comparable or with its difference unconfirmed; 3 mismatches wait for confirmation; 4 a record of the run is there
+already; 5 confirmed, but the disable was not written (the control moved, could not be read, or the store refused); 6
+nothing confirmed and a module nondeterministic (its keep neither confirmed nor cleared, so the audit does not pass), or
+with `--audit-run`, nothing confirmed but no record written (`usage audit: no record: <why>`).
 -/
 public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Option String) (json : Bool)
     (lakeMode? : Option CleanLakeMode) : IO UInt32 := do
@@ -828,20 +843,55 @@ public def auditCleanCli (sel : StoreSelection) (args : CliArgs) (commit? : Opti
         throw <| IO.userError s!"{cmd}: the workspace is at {head}, not {commit}; a clean build is of the audited commit"
       let among := lakeAuditedParts
       IO.FS.withTempDir fun dir => do
-        let (identities, cleanStore) ← cleanBuild lm.lake lm.ws.root.dir (lm.ws.root.dir / lm.ws.root.buildDir) dir
+        let (identities, routes, cleanStore) ← cleanBuild lm.lake lm.ws.root.dir (lm.ws.root.dir / lm.ws.root.buildDir) dir
         let clean (n : Name) : IO (Option CompileParts) := do
           let some identity := identities.find? n | return none
           entryCompile? cleanStore n identity
         -- each fresh compile in a build of its own: one that fails is a result too, which makes every compared part
         -- with one digest that is no part's (two failures agree, and differ from any compile that made its parts)
         let failed : Sha256 := sha256Bytes "a fresh compile that failed".toUTF8
+        let log? := lm.ws.lakeEnv.remoteExec?.bind (·.log?)
         let confirm (n : Name) : IO (Except String (CompileParts × CompileParts)) := do
           let some mod := lm.ws.findModule? n | return .error "it is not a module of this workspace"
-          let one (k : String) : IO CompileParts := do
-            match ← (lm.ws.runBuild (mod.recompileInto (dir / "fresh" / n.toString / k)) lm.cfg).toBaseIO with
-            | .ok r => freshCompile r among
-            | .error _ => return {identity := identities.find? n, parts := among.map (·, some failed)}
-          return .ok (← one "1", ← one "2")
+          -- A keep decided for the build service is confirmed there, under the pin of its route: the route of the clean
+          -- build's decision, whose identity is the keep's (`compareClean`), so it binds the same launcher and runtime.
+          -- A compile on this machine would be of another identity (`confirmOnService`)
+          let route? := routes.find? n
+          let onService := match route? with
+            | some (.service ..) => true
+            | _ => false
+          if onService then
+            let plan ← match ← (lm.ws.runBuild (mod.sampledPlan route?) lm.cfg).toBaseIO with
+              | .ok plan => pure plan
+              | .error e => return .error s!"its compile under its keep's route could not be gathered: {e}"
+            if let some why := plan.refusal? then return .error s!"its keep's route cannot be taken here: {why}"
+            let some identity := identities.find? n | return .error "its compile identity is not known"
+            let some name ← cleanEntryName? cleanStore n identity | return .error "it has no clean compile"
+            let asParts (r : CompileResult) : CompileParts :=
+              {identity := plan.spec?.map compileIdentity
+               parts := match r with
+                 | .ok ps => ps.filter (among.contains ·.1)
+                 | .error _ => among.map (·, some failed)}
+            return (← confirmOnService cleanStore name plan log?).map fun (r1, r2) => (asParts r1, asParts r2)
+          -- A keep decided on this machine is compiled again here; each compile writes its line of `LAKE_REMOTE_EXEC_LOG`
+          -- (`local`, or `error` with code `local` when it fails), as a build's local compile does
+          let one (k : String) : IO (Except String CompileParts) := do
+            let start ← RemoteLogStart.now
+            let (parts, line) ← match ← (lm.ws.runBuild (mod.recompileInto (dir / "fresh" / n.toString / k)) lm.cfg).toBaseIO with
+              | .ok r => pure (← freshCompile r among, ({result := "local", exitCode? := some 0} : RemoteOutcome))
+              | .error _ =>
+                pure ({identity := identities.find? n, parts := among.map (·, some failed)}, RemoteOutcome.error "local")
+            if let some path := log? then
+              if let .error e ← (appendRemoteLog path "lean" n.toString start line).toBaseIO then
+                return .error (remoteLineAppendFailure n.toString e)
+            return .ok parts
+          let f1 ← match ← one "1" with
+            | .ok f => pure f
+            | .error why => return .error why
+          let f2 ← match ← one "2" with
+            | .ok f => pure f
+            | .error why => return .error why
+          return .ok (f1, f2)
         auditKept kept clean (some confirm) among
     | none, none => throw <| IO.userError s!"{cmd}: no workspace here for a clean build, and no --clean-manifest"
   let counts ← printAudit json ms
@@ -900,14 +950,16 @@ where
       | .ok r => pure r
       | .error e => return ← noRecord s!"the target's ctl/cutoff cannot be read again: {e}"
     let unchanged := c1.generation == c0.generation && c1.changedAt == c0.changedAt
+    -- the record's format has no count of its own for a difference left unconfirmed: it is counted as not comparable,
+    -- so that the record says what was not compared and its verdict is not `pass`
+    let notComparable := counts.notComparable + counts.unconfirmed
     let r : AuditRecord := {
       run, attempt, target := target.rootName, disableGeneration := c0.generation, disableAt := c0.changedAt, commit,
       toolchain, compiler, staging := stagingRoot, stagingCreated := nonce, stagingGeneration := sc.generation,
       manifestSha256 := (sha256Bytes bytes).hex, manifestBuilder := builder, kept := counts.kept,
-      compared := counts.compared, notComparable := counts.notComparable, differ := counts.differ,
+      compared := counts.compared, notComparable, differ := counts.differ,
       nondeterministic := counts.nondeterministic,
-      verdict := auditVerdict counts.kept counts.compared counts.notComparable counts.differ counts.nondeterministic
-        unchanged
+      verdict := auditVerdict counts.kept counts.compared notComparable counts.differ counts.nondeterministic unchanged
       recordedAt := rfc3339OfSecs (← wallClockSecs).toNat }
     match ← target.createObject s!"ctl/audits/{run}" (canonicalJson r.toJson).toUTF8 with
     | .ok true =>

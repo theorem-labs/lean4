@@ -13,6 +13,7 @@ def kindOf : CleanOutcome → String
   | .needsConfirmation _ => "needsConfirmation"
   | .confirmed .. => "confirmed"
   | .nondeterministic _ => "nondeterministic"
+  | .unconfirmed .. => "unconfirmed"
 
 def h (n : Nat) : Option Sha256 := some (sha256Bytes (toString n).toUTF8)
 def id0 : Option Sha256 := h 0
@@ -47,9 +48,9 @@ def keptNoIR : CompileParts := {identity := id0, parts := #[("olean", h 1), ("ir
 #guard kindOf (confirmMismatch keptNoIR #["ir.qcontrib"] {identity := id0, parts := #[("olean", h 1), ("ir.qcontrib", h 5)]}
   {identity := id0, parts := #[("olean", h 1), ("ir.qcontrib", h 5)]} among) == "confirmed"
 
--- a fresh compile of another identity
+-- a fresh compile of another identity says nothing of the keep: the difference stays unconfirmed
 #guard kindOf (confirmMismatch kept #["olean"] {identity := h 9, parts := #[("olean", h 2)]}
-  {identity := id0, parts := #[("olean", h 2)]} among) == "notComparable"
+  {identity := id0, parts := #[("olean", h 2)]} among) == "unconfirmed"
 
 -- a wrong olean that both fresh compiles agree on, beside an ilean that is another one in each: confirmed on the olean,
 -- the ilean named, exit 1
@@ -97,3 +98,23 @@ def differsOf (c : CompileParts) : Array String := match compareClean kept2 (som
   {identity := id0, parts := #[("olean", h 2), ("ilean", h 7)]} {identity := id0, parts := #[("olean", h 2), ("ilean", h 8)]}
   among2) == (#["usage audit: differs: B: olean (confirmed); nondeterministic: ilean",
   "usage audit: 1 kept modules recompiled, 1 differ"], 1)
+-- a difference left unconfirmed, and a module not comparable beside one that is the same: UNKNOWN, exit 2, never a
+-- pass (exit 0) and never a disable (exit 1)
+def auditedMs (ms : Array CleanModule) : Array String × UInt32 :=
+  (CleanCounts.lines (CleanCounts.of ms) ms, (CleanCounts.of ms).exitCode)
+#guard audited (confirmMismatch kept #["olean"] {identity := h 9, parts := #[("olean", h 2)]}
+  {identity := h 9, parts := #[("olean", h 2)]} among) ==
+  (#["usage audit: difference found, not confirmed: B: olean; a fresh compile is of another identity",
+    "usage audit: UNKNOWN: no kept module could be compared (1 kept, 0 not comparable, 1 difference found, not confirmed)"], 2)
+#guard auditedMs #[{module := `A, source := "m", outcome := .same},
+    {module := `B, source := "m", outcome := .unconfirmed #["olean"] "its fresh compiles: no result"}] ==
+  (#["usage audit: difference found, not confirmed: B: olean; its fresh compiles: no result",
+    "usage audit: 1 kept modules recompiled, 0 differ",
+    "usage audit: UNKNOWN: 0 not comparable, 1 difference found, not confirmed"], 2)
+#guard auditedMs #[{module := `A, source := "m", outcome := .same},
+    {module := `B, source := "m", outcome := .notComparable "x"}] ==
+  (#["usage audit: not comparable: B: x", "usage audit: 1 kept modules recompiled, 0 differ",
+    "usage audit: UNKNOWN: 1 not comparable, 0 difference found, not confirmed"], 2)
+-- the control: every kept module the same passes, exit 0
+#guard auditedMs #[{module := `A, source := "m", outcome := .same}, {module := `B, source := "m", outcome := .same}] ==
+  (#["usage audit: 2 kept modules recompiled, 0 differ"], 0)
